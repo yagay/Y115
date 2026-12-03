@@ -16,12 +16,13 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(account.isNotBlank() && UserSessionManager.uid == account && UserSessionManager.cookie.isNotBlank()) { "请先登录115，或账号已经切换" }
     }
     suspend fun owned(record: PreviewRecord): Boolean {
-        requireAccount(record.account)
+        val session=SessionGuard.capture(record.account)
         if (record.cid.isBlank() || record.cid == "0" || record.cid == record.parent || !record.name.startsWith("Y115-preview-")) return false
         var offset = 0
         val seen = mutableSetOf<List<String>>()
         while (offset < 10000) {
             val page = repo.getFiles(cid = record.parent, limit = 200, offset = offset, fcMix = 1)
+            session.requireValid()
             check(page.isSuccess) { "无法验证临时目录归属" }
             if (page.fileBeanList.any { it.fileId.isBlank() && it.categoryId == record.cid && it.name == record.name }) return true
             val ids = page.fileBeanList.map { it.fileId.ifBlank { it.categoryId } }
@@ -71,7 +72,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         record.copy(submitted = true).also(store::put)
     }
     suspend fun scan(record: PreviewRecord, stopWhen:((PreviewEntry)->Boolean)?=null): PreviewScan {
-        requireAccount(record.account)
+        val session=SessionGuard.capture(record.account)
         val entries = mutableListOf<PreviewEntry>()
         val queue = ArrayDeque<Pair<String, String>>().apply { add(record.cid to "") }
         val visited = mutableSetOf<String>()
@@ -84,7 +85,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val seen = mutableSetOf<List<String>>()
             while (offset < 5000 && entries.size < 5000) {
                 val page = repo.getFiles(cid = cid, limit = 200, offset = offset, fcMix = 1)
-                requireAccount(record.account)
+                session.requireValid()
                 check(page.isSuccess) { "读取云端文件失败" }
                 val items = page.fileBeanList
                 if (items.isEmpty()) break

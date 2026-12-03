@@ -26,11 +26,11 @@ class SeedIndex(context: Context) {
         else prefs.getString(key(account,hash),null)?.takeIf(::valid)
     suspend fun resolve(repo:FileRepository,account:String,hash:String):TorrentFileBean? {
         val sha = sha(account,hash) ?: return null
-        check(UserSessionManager.uid == account && UserSessionManager.cookie.isNotBlank()) { "账号已切换或未登录" }
+        val session=SessionGuard.capture(account)
         val sign = repo.getOfflineSign().sign
         check(sign.isNotBlank()) { "无法获取115签名" }
         val bean = repo.getOfflineTorrentTaskList(sha,sign,account)
-        check(UserSessionManager.uid == account) { "账号已切换" }
+        session.requireValid()
         if(!bean.state || !bean.infoHash.equals(hash,true) || bean.torrentFileListWeb.isEmpty()) return null
         return bean.copy(fileSizeString=bean.fileSize.formatFileSize(),
             torrentFileListWeb=bean.torrentFileListWeb.map { it.copy(sizeString=it.size.formatFileSize()) })

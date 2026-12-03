@@ -58,7 +58,7 @@ class MagnetActivity : ComponentActivity() {
     private var showRetention by mutableStateOf(false)
     private var forgetRecord by mutableStateOf<PreviewRecord?>(null)
     private var job: Job? = null
-    private val prefs by lazy { getSharedPreferences("y115_filter", 0) }
+    private val prefs by lazy { FilterPreferences(this) }
     private var expectedSeedHash = ""
     private var dhtConsentLink by mutableStateOf<String?>(null)
     private var localMetadata by mutableStateOf<LocalMagnetMetadata?>(null)
@@ -79,8 +79,8 @@ class MagnetActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         PreviewUse.screenOpened()
         store = PreviewStore(this); service = PreviewRepository(repo, store)
-        videoOnly = prefs.getBoolean("video_only", true)
-        minMiB = prefs.getInt("min_mib", 100).coerceIn(0, 500)
+        val options=prefs.read()
+        videoOnly=options.videoOnly;minMiB=options.minMiB
         expectedSeedHash = savedInstanceState?.getString("expectedSeedHash").orEmpty()
         input = savedInstanceState?.getString("input") ?: intent.getStringArrayListExtra("magnets")?.joinToString("\n").orEmpty()
         setContent { Y115Theme(settings) {
@@ -121,11 +121,10 @@ class MagnetActivity : ComponentActivity() {
     }
     override fun onDestroy() { PreviewUse.screenClosed(); super.onDestroy() }
     private fun updateRecords() { records = store.records(account) }
-    private fun savePrefs() { prefs.edit().putBoolean("video_only",videoOnly).putInt("min_mib",minMiB).apply() }
-    private fun applySelection() {
-        selected = entries.filter {
-            overrides[it.file.fileId] ?: MagnetFilter.matches(it.file.name, it.file.size.toLongOrNull() ?: -1, minMiB, videoOnly, it.file.isVideo == 1)
-        }.map { it.file.fileId }.toSet()
+    private fun savePrefs()=prefs.write(videoOnly,minMiB)
+    private fun PreviewEntry.selectable()=SelectableFile(file.fileId,file.name,file.size.toLongOrNull()?:-1,file.isVideo==1,file.fileId.isNotBlank())
+    private fun applySelection(){
+        selected=SelectionPolicy.defaults(entries.map{it.selectable()},minMiB,videoOnly,overrides)
     }
     private fun runTask(block: suspend () -> Unit) {
         if (busy) return
@@ -146,7 +145,7 @@ class MagnetActivity : ComponentActivity() {
         val scan = service.scan(item,stopWhen=if(fastFirst) { entry ->
             val f=entry.file
             f.pickCode.isNotBlank() && MagnetFilter.isVideo(f.name,f.isVideo==1) &&
-                (overrides[f.fileId] ?: MagnetFilter.matches(f.name,f.size.toLongOrNull() ?: -1,minMiB,videoOnly,f.isVideo==1))
+                SelectionPolicy.selected(entry.selectable(),minMiB,videoOnly,overrides[f.fileId])
         } else null)
         entries = scan.files
         applySelection()
