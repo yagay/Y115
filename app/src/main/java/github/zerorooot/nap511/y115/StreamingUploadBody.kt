@@ -16,8 +16,11 @@ class StreamingUploadBody(
     override fun contentLength()=size
     override fun isOneShot()=true
     override fun writeTo(sink:BufferedSink) {
-        source().use { input ->
-            UploadStreamPolicy.copy(input,size,{job?.ensureActive();guard()},{bytes,n->sink.write(bytes,0,n)},progress)
-        }
+        try {
+            source().use { input ->
+                UploadStreamPolicy.copy(input,size,{job?.ensureActive();guard()},{bytes,n->sink.write(bytes,0,n)},progress)
+            }
+        } catch (e: java.io.IOException) { throw e }
+        catch (e: Exception) { throw java.io.IOException("上传已停止或本地文件不可读",e) }
     }
 }
