@@ -36,7 +36,7 @@ object HlsWarmup {
     fun interceptor(onHit:()->Unit)=Interceptor { chain ->
         val r=chain.request()
         val p=if(r.method=="GET"&&r.url.isHttps&&r.header("User-Agent")==ConfigKeyUtil.USER_AGENT&&
-            r.header("Cookie")==UserSessionManager.cookie&&
+            UserSessionManager.cookie.isNotBlank()&&r.header("Cookie")==UserSessionManager.cookie&&
             r.header("Accept-Encoding").let{it==null||it.equals("identity",true)}&&
             r.headers.names().all{it.lowercase(java.util.Locale.ROOT) in setOf("user-agent","cookie","accept-encoding")}){
                 find(r.url.toString())
@@ -74,7 +74,7 @@ object HlsWarmup {
                         val received=SystemClock.elapsedRealtime()
                         val date=res.headers["Date"]?.let{runCatching{java.time.ZonedDateTime.parse(it,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()}.getOrNull()}
                         val rawAge=res.header("Age")
-                        val age=if(rawAge==null)0L else rawAge.toLongOrNull()?:-1L
+                        val age=if(res.headers.values("Age").size>1)-1L else if(rawAge==null)0L else rawAge.toLongOrNull()?:-1L
                         val apparent=if(date!=null)((System.currentTimeMillis()-date).coerceAtLeast(0)+999)/1000 else 0L
                         val currentAge=if(age<0)-1L else maxOf(age,apparent)
                         val responseDelay=(res.receivedResponseAtMillis-res.sentRequestAtMillis).coerceAtLeast(0)
