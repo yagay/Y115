@@ -278,7 +278,7 @@ class MagnetActivity : ComponentActivity() {
         val params = LaunchVideoParams(video, VideoAttributeBean(isAutoRotate = cfg.autoRotateEnabled,
             videoLinkMode = cfg.videoLinkMode, autoJumpRetry = cfg.autoJumpRetry, hideLoading = cfg.hideLoadingView,
             positionAfterAt = cfg.positionAfterAt, automaticSubtitle = cfg.automaticSubtitle, videoRepeatMode = cfg.videoRepeatMode,
-            holdSpeedEnabled = cfg.holdSpeedEnabled, seekSeconds = cfg.seekSeconds, controlHideSeconds = cfg.controlHideSeconds),
+            holdSpeedEnabled = cfg.holdSpeedEnabled, seekSeconds = cfg.seekSeconds, controlHideSeconds = cfg.controlHideSeconds, mediaPrefixEnabled=cfg.mediaPrefixEnabled),
             extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
             queue.map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name) }, first.parent)
         session.requireValid()

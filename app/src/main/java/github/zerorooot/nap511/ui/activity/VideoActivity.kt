@@ -233,7 +233,7 @@ class VideoActivity : AppCompatActivity() {
                 }
             }
         }
-        ExoPlayerInitializer.initGSYExoPlayerWithOkHttp { url, contentType, errorBody ->
+        ExoPlayerInitializer.initGSYExoPlayerWithOkHttp(launchVideoParams.videoAttribute.mediaPrefixEnabled) { url, contentType, errorBody ->
             viewModel.handleInterceptorError(
                 currentPositionMs = videoPlayer.currentPositionWhenPlaying,
                 url = url,
@@ -656,6 +656,7 @@ class VideoActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        viewModel.stopMediaPrefetch()
         if (::videoPlayer.isInitialized) {
             videoPlayer.endTemporarySpeed()
             videoPlayer.onVideoPause()
@@ -745,7 +746,9 @@ class VideoActivity : AppCompatActivity() {
         captchaDialog?.dismiss()
         captchaDialog = null
         if (::videoPlayer.isInitialized) videoPlayer.endTemporarySpeed()
+        viewModel.stopMediaPrefetch()
         GSYVideoManager.releaseAllVideos()
+        github.zerorooot.nap511.y115.PlaybackPrefix.clear()
         super.onDestroy()
     }
 }

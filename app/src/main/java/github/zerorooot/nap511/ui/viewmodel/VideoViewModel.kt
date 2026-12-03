@@ -364,6 +364,9 @@ class VideoViewModel @Inject constructor(
     private val reloadingVideo = AtomicBoolean(false)
     private var retriesForEpisode = 0
     private var prefetchJob:Job?=null
+    private var warmJob:Job?=null
+    private var warmPick=""
+    private var lastWarmMs=0L
     private var prefetchPick=""
     private var lastPrefetchMs=0L
     private var loadGeneration=0L
@@ -382,6 +385,7 @@ class VideoViewModel @Inject constructor(
      * @param params 启动视频播放所需参数（包含视频信息、播放列表等）
      */
     fun initParams(params: LaunchVideoParams) {
+        stopMediaPrefetch()
         prefetchJob?.cancel()
         prefetchPick=""
         loadGeneration++
@@ -491,6 +495,7 @@ class VideoViewModel @Inject constructor(
      */
     private fun loadVideoAt(targetIndex: Int) {
         val generation=++loadGeneration
+        stopMediaPrefetch()
         lastStablePosition=0L
         // Let an in-flight prefetch of the requested file finish; cancel unrelated work.
         if(prefetchPick!=videoList.getOrNull(targetIndex)?.pickCode)prefetchJob?.cancel()
@@ -700,6 +705,8 @@ class VideoViewModel @Inject constructor(
         }
         val generation=++loadGeneration
         val resume=if(positionMs>0)positionMs else lastStablePosition.coerceAtLeast(0L)
+        stopMediaPrefetch()
+        _uiState.value.videoInfo?.videoUrl?.let(github.zerorooot.nap511.y115.PlaybackPrefix::discard)
         prefetchJob?.cancel()
         playbackResolver.invalidate(file)
         viewModelScope.launch {
@@ -741,7 +748,34 @@ class VideoViewModel @Inject constructor(
     fun observePlayback(position:Long,duration:Long) {
         if(_uiState.value.isLoadingEpisode)return
         if(position>=0)lastStablePosition=position
-        if(duration>0 && duration-position in 1L..30000L)prefetchNext()
+        if(duration>0 && duration-position in 1L..30000L){
+            prefetchNext()
+            warmNext()
+        }
+    }
+
+    fun stopMediaPrefetch(){
+        warmJob?.cancel();warmJob=null;warmPick=""
+    }
+
+    private fun warmNext(){
+        if(!launchVideoParams.videoAttribute.mediaPrefixEnabled||reloadingVideo.get()||_uiState.value.isLoadingEpisode)return
+        val context=getApplication<Application>()
+        if(!github.zerorooot.nap511.y115.PlaybackPrefix.unmetered(context))return
+        val next=_uiState.value.fileBeanIndex+1
+        val file=videoList.getOrNull(next)?:return
+        val now=SystemClock.elapsedRealtime()
+        if(warmJob?.isActive==true||(warmPick==file.pickCode&&now-lastWarmMs<25000))return
+        warmPick=file.pickCode;lastWarmMs=now
+        warmJob=viewModelScope.launch {
+            try{
+                withTimeoutOrNull(15000){
+                    val resolved=playbackResolver.resolve(file,next,forceTranscode=videoLinkMode)
+                    if(resolved.sourceMode=="original"&&github.zerorooot.nap511.y115.PlaybackPrefix.warm(context,resolved.videoUrl))
+                        github.zerorooot.nap511.y115.DiagnosticReport.event(context,"player","prefix_ready")
+                }
+            }catch(e:CancellationException){throw e}catch(_:Exception){/* never interrupt the current video */}
+        }
     }
 
     private fun prefetchNext() {

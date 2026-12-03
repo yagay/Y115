@@ -17,14 +17,17 @@ import java.io.File
 object ExoPlayerInitializer {
 
     fun initGSYExoPlayerWithOkHttp(
+        prefixEnabled:Boolean=false,
         onErrorInterceptor: (url: String, contentType: MediaType, errorBody: String) -> Boolean
     ) {
-        val customOkHttpClient = OkHttpClient.Builder()
+        val baseClient = OkHttpClient.Builder()
             .addNetworkInterceptor { chain ->
                 val req = chain.request()
                 val trusted = req.url.isHttps && (req.url.host == "115.com" || req.url.host.endsWith(".115.com"))
                 chain.proceed(if (trusted) req else req.newBuilder().removeHeader("Cookie").build())
             }
+            .build()
+        val customOkHttpClient = baseClient.newBuilder()
             .addInterceptor(VideoErrorInterceptor { url, contentType, errorBody ->
                 onErrorInterceptor(url, contentType, errorBody)
             })
@@ -51,12 +54,19 @@ object ExoPlayerInitializer {
                 mapHeadData: Map<String?, String?>?,
                 allowCrossProtocolRedirects: Boolean
             ): DataSource.Factory {
-                val okHttpDataSourceFactory = OkHttpDataSource.Factory(customOkHttpClient)
-                mapHeadData?.let {
-                    @Suppress("UNCHECKED_CAST")
-                    okHttpDataSourceFactory.setDefaultRequestProperties(it as Map<String, String>)
+                fun factory(client:OkHttpClient):OkHttpDataSource.Factory {
+                    val result=OkHttpDataSource.Factory(client)
+                    if(userAgent!=null)result.setUserAgent(userAgent)
+                    if(listener!=null)result.setTransferListener(listener)
+                    mapHeadData?.let{
+                        result.setDefaultRequestProperties(it.entries.mapNotNull{e->e.key?.let{k->e.value?.let{v->k to v}}}.toMap())
+                    }
+                    return result
                 }
-                return okHttpDataSourceFactory
+                val normal=factory(customOkHttpClient)
+                if(!prefixEnabled)return normal
+                val quiet=factory(baseClient)
+                return DataSource.Factory { github.zerorooot.nap511.y115.PrefixDataSource(normal,quiet) }
             }
 
             @OptIn(UnstableApi::class)

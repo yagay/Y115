@@ -141,6 +141,7 @@ class DataStoreSettingsRepository @Inject constructor(
                 holdSpeedEnabled = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_HOLD_SPEED)] ?: true,
                 seekSeconds = (pref[intPreferencesKey(ConfigKeyUtil.Y115_SEEK_SECONDS)] ?: 10).coerceIn(5,60),
                 controlHideSeconds = (pref[intPreferencesKey(ConfigKeyUtil.Y115_CONTROL_HIDE)] ?: 3).coerceIn(1,15),
+                mediaPrefixEnabled = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MEDIA_PREFIX)] ?: false,
                 dynamicColorEnabled = pref[booleanPreferencesKey(ConfigKeyUtil.DYNAMIC_COLOR)]
                     ?: default.dynamicColorEnabled,
                 themeMode = pref[stringPreferencesKey(ConfigKeyUtil.THEME_MODE)]
