@@ -1148,64 +1148,94 @@ fun LoginWebViewScreen(
     onCookieCaptured: ((String) -> Unit)? = null,
     onClick: () -> Unit
 ) {
-    BaseWebViewScreen(
-        topAppBarActionButtonOnClick = onClick,
-        webViewClient = { loginWebViewClient(it, onCookieCaptured) },
-        loadUrl = "https://115.com/"
-    )
-}
-
-fun loginWebViewClient(
-    webView: WebView,
-    onCookieCaptured: ((String) -> Unit)? = null
-): WebViewClient {
-    return object : RequestInspectorWebViewClient(webView) {
-        override fun shouldInterceptRequest(
-            view: WebView, webViewRequest: WebViewRequest
-        ): WebResourceResponse? {
-            var cookie: String? = null
-            val urlList = setOf(
-                "https://115.com/storage/netdisk",
-                "https://115.com/storage/allfiles",
-                "https://115.com/storage/netdisk?cid=0&mode=wangpan",
-                "https://115.com/?cid=0&offset=0&mode=wangpan",
-                "https://my.115.com/?ct=guide&ac=status"
-            )
-
-//            for ((_, it) in urlList.withIndex()) {
-//                if (it == webViewRequest.url) {
-//                    cookie = CookieManager.getInstance().getCookie(it)
-//                    XLog.d("$it cookie $cookie")
-//                    break
-//                }
-//            }
-            val url = webViewRequest.url
-            if (url in urlList) {
-                cookie = CookieManager.getInstance().getCookie(url)
-                XLog.v("$url cookie $cookie")
-            }
-
-            if (cookie != null) {
-                onCookieCaptured?.invoke(cookie)
-            }
-            return super.shouldInterceptRequest(view, webViewRequest)
-        }
-
-        override fun onPageFinished(view: WebView?, url: String?) {
-            super.onPageFinished(view, url)
-            url?.let {
-                val cookie = CookieManager.getInstance().getCookie(it)
-                if (!cookie.isNullOrBlank()) {
-                    XLog.d("loginWebViewClient onPageFinished cookie length: ${cookie.length}")
-                }
-            }
-            // 登录页面也注入诊断，防止登录也白屏
-            view?.evaluateJavascript(
-                "(function() { return {url: window.location.href, title: document.title, elements: document.getElementsByTagName('*').length}; })();"
-            ) { result -> XLog.v("LOGIN_DIAG_DATA: $result") }
+    // Authentication uses a normal WebView, not the legacy desktop compatibility layer.
+    val official="https://115.com/"
+    var web by remember { mutableStateOf<WebView?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var message by remember { mutableStateOf("请在115官网完成登录，再点击完成登录") }
+    var ready by remember { mutableStateOf(false) }
+    val cookies=remember { CookieManager.getInstance() }
+    fun isOfficial(address:android.net.Uri?):Boolean {
+        val host=address?.host.orEmpty().lowercase(java.util.Locale.ROOT)
+        return address?.scheme=="https"&&(host=="115.com"||host.endsWith(".115.com"))
+    }
+    fun updateCookieState(){
+        val cookie=cookies.getCookie("https://my.115.com/").orEmpty()
+        val names=cookie.split(';').mapNotNull{pair->
+            val name=pair.substringBefore('=').trim()
+            name.takeIf{pair.contains('=')&&pair.substringAfter('=').isNotBlank()}
+        }.toSet()
+        ready=names.containsAll(setOf("UID","CID","SEID"))
+    }
+    LaunchedEffect(web){
+        if(web==null)return@LaunchedEffect
+        while(true){
+            updateCookieState()
+            kotlinx.coroutines.delay(1000)
         }
     }
-
+    github.zerorooot.nap511.y115.Y115Page("115 网页登录",onBack=onClick) {
+        androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()) {
+            androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                horizontalArrangement=androidx.compose.foundation.layout.Arrangement.SpaceBetween) {
+                androidx.compose.material3.TextButton(onClick={loading=true;message="正在重新加载官网";web?.reload()}){Text("刷新网页")}
+                androidx.compose.material3.TextButton(onClick={
+                    updateCookieState()
+                    if(!ready){message="未检测到完整登录凭证，请先在网页内完成登录"}
+                    else{
+                        val cookie=cookies.getCookie("https://my.115.com/").orEmpty()
+                        cookies.flush()
+                        message="正在验证登录凭证，如未进入网盘可重试"
+                        onCookieCaptured?.invoke(cookie)
+                    }
+                }){Text("完成登录")}
+            }
+            Text(message,Modifier.padding(horizontal=12.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
+            if(ready)Text("已检测到登录凭证，点击完成登录进行验证",Modifier.padding(horizontal=12.dp),color=MaterialTheme.colorScheme.primary,
+                style=MaterialTheme.typography.bodySmall)
+            if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+            AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={context->
+                WebView(context).apply {
+                    web=this
+                    WebView.setWebContentsDebuggingEnabled(false)
+                    settings.javaScriptEnabled=true
+                    settings.domStorageEnabled=true
+                    settings.loadWithOverviewMode=true
+                    settings.useWideViewPort=true
+                    settings.allowFileAccess=false
+                    settings.allowContentAccess=false
+                    settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    settings.setSupportMultipleWindows(false)
+                    cookies.setAcceptCookie(true)
+                    cookies.setAcceptThirdPartyCookies(this,true)
+                    webChromeClient=object:WebChromeClient(){
+                        override fun onProgressChanged(view:WebView?,newProgress:Int){loading=newProgress<100}
+                    }
+                    webViewClient=object:WebViewClient(){
+                        override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean =
+                            request.isForMainFrame&&!isOfficial(request.url)
+                        override fun onPageStarted(view:WebView?,url:String?,favicon:Bitmap?){loading=true}
+                        override fun onPageFinished(view:WebView?,url:String?){
+                            loading=false
+                            if(isOfficial(url?.let(android.net.Uri::parse)))updateCookieState()
+                        }
+                        override fun onReceivedError(view:WebView?,request:WebResourceRequest?,error:WebResourceError?){
+                            if(request?.isForMainFrame==true){loading=false;message="官网加载失败，请检查网络或更新 Android System WebView 后刷新"}
+                        }
+                        override fun onReceivedHttpError(view:WebView?,request:WebResourceRequest?,errorResponse:WebResourceResponse?){
+                            if(request?.isForMainFrame==true){loading=false;message="官网请求失败（HTTP ${errorResponse?.statusCode ?: 0}），请刷新重试"}
+                        }
+                    }
+                    loadUrl(official)
+                }
+            },onRelease={view->
+                web=null
+                view.stopLoading()
+                view.removeAllViews()
+                view.destroy()
+            })
+        }
+    }
 }
 
 @Composable

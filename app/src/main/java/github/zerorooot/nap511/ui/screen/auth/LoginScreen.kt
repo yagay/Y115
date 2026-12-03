@@ -126,6 +126,12 @@ fun LoginScreen(
     val toastProvider = LocalToastProvider.current
     val uid = UserSessionManager.uid
 
+    if(selectedTab==1){
+        androidx.activity.compose.BackHandler{selectedTab=0}
+        LoginWebViewScreen(onCookieCaptured={onLoginSuccess(LoginCredential.Cookie(it))},onClick={selectedTab=0})
+        return
+    }
+
     Scaffold { padding ->
         Column(
             modifier = Modifier
@@ -156,7 +162,7 @@ fun LoginScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                Text("欢迎使用nap511", style = MaterialTheme.typography.headlineMedium)
+                Text("欢迎使用 Y115", style = MaterialTheme.typography.headlineMedium)
             }
 
             // 中部核心登录卡片
@@ -193,12 +199,8 @@ fun LoginScreen(
                             0 -> AccountPasswordForm(onLoginSuccess = onLoginSuccess)
 
                             1 -> {
-                                WebLoginCardSection(
-                                    onLoginSuccess = onLoginSuccess,
-                                    onClick = {
-                                        selectedTab = 0
-                                    }
-                                )
+                                // The web login is a full-screen route, not a dialog over this form.
+                                Text("正在打开网页登录")
                             }
                         }
                     }
@@ -591,30 +593,7 @@ fun WebLoginCardSection(
     onLoginSuccess: (LoginCredential) -> Unit = {},
     onClick: () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = { onClick.invoke() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false, // 关键：禁用默认宽度限制，实现全屏
-        )
-    ) {
-        val view = LocalView.current
-        // 配置 Dialog 独立 Window 的系统栏属性
-        DisposableEffect(view) {
-            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-            //清除 Dialog 默认的变暗蒙层（解决状态栏和全屏内容整体发灰）
-            dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            onDispose {}
-        }
-
-        LoginWebViewScreen(
-            onCookieCaptured = { cookie ->
-                onLoginSuccess(LoginCredential.Cookie(cookie))
-            }
-        ) {
-            onClick.invoke()
-        }
-    }
-
+    LoginWebViewScreen(onCookieCaptured={onLoginSuccess(LoginCredential.Cookie(it))},onClick=onClick)
 }
 
 // ==========================================
