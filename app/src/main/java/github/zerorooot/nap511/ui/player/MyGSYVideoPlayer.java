@@ -49,7 +49,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
      * 抽屉类型枚举：选集、倍速、画面比例、字幕、循环模式
      */
     public enum DrawerType {
-        EPISODE, SPEED, SCALE, SUBTITLE, REPEAT, QUALITY
+        EPISODE, SPEED, SCALE, SUBTITLE, REPEAT, QUALITY, MEDIA_INFO
     }
 
     /**
@@ -226,7 +226,14 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         }
 
         View quality = findViewById(R.id.switchQuality);
-        if (quality != null) quality.setOnClickListener(v -> openDrawer(DrawerType.QUALITY, "视频画质"));
+        if (quality != null) {
+            quality.setOnClickListener(v -> openDrawer(DrawerType.QUALITY, "视频画质"));
+            quality.setOnLongClickListener(v -> {
+                openDrawer(DrawerType.MEDIA_INFO, "媒体信息");
+                return true;
+            });
+            quality.setContentDescription("视频画质，长按查看媒体信息");
+        }
 
         // 抽屉关闭按钮事件
         if (closeDrawer != null) {

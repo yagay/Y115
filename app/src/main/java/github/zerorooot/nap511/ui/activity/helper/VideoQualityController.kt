@@ -29,6 +29,10 @@ class VideoQualityController(private val view:MyGSYVideoPlayer,private val vm:Vi
     private var choices=listOf<Choice>()
     private var lastSource=""
     private val adapter=VideoOptionAdapter(emptyList(),-1){index,_->
+        if(index==rows.lastIndex && rows.lastOrNull()=="媒体信息 · 查看当前播放参数"){
+            view.openDrawer(MyGSYVideoPlayer.DrawerType.MEDIA_INFO,"媒体信息")
+            return@VideoOptionAdapter
+        }
         when(index){
             0->{
                 selectedHeight=null
@@ -121,7 +125,7 @@ class VideoQualityController(private val view:MyGSYVideoPlayer,private val vm:Vi
     }
     private fun updateRows(){
         val next=listOf("原画（原始文件）",if(source()=="transcode")"最高可用转码画质" else "转码 · 加载可用画质")+
-            choices.map{QualityPolicy.label(it.format.resolution)}
+            choices.map{QualityPolicy.label(it.format.resolution)}+listOf("媒体信息 · 查看当前播放参数")
         val index=when{
             source()=="original"->0
             source()=="transcode"&&selectedHeight==null->1

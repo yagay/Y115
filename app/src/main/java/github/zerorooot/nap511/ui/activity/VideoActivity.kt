@@ -228,7 +228,10 @@ class VideoActivity : AppCompatActivity() {
                         val manager=videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
                         val player=manager?.mediaPlayer as? ExoPlayer
                         if(player?.isPlaying==true)viewModel.observePlayback(player.currentPosition,player.duration)
-                        if(::videoDrawerController.isInitialized)videoDrawerController.qualityController.refresh()
+                        if(::videoDrawerController.isInitialized){
+                            videoDrawerController.qualityController.refresh()
+                            videoDrawerController.mediaInfoController.refresh()
+                        }
                     }
                 }
             }
@@ -288,14 +291,13 @@ class VideoActivity : AppCompatActivity() {
 
         // 绑定 GSY 播放回调并开始播放
         videoPlayer.setVideoAllCallBack(gSYErrorCallBack)
-        videoPlayer.startPlayLogic()
-
         // ----------------------------------------------------
         // 6. 控制器初始化（字幕与侧边抽屉）
         // ----------------------------------------------------
         subtitlePanelController = SubtitlePanelController(this, videoPlayer, viewModel, toastProvider)
         videoDrawerController =
             VideoDrawerController(this, videoPlayer, viewModel, subtitlePanelController)
+        videoPlayer.startPlayLogic()
 
         // 若传入了本地字幕列表，默认加载并应用首条本地字幕
         if (launchVideoParams.localSubtitleItem.isNotEmpty()) {
@@ -363,6 +365,7 @@ class VideoActivity : AppCompatActivity() {
                                     videoPlayer.hideAllDrawers()
                                 }
                                 videoDrawerController.qualityController.beforeSourceChange(event.isEpisodeSwitch)
+                                videoDrawerController.mediaInfoController.beforeSourceChange()
                                 pendingResumeMs = event.resumePositionMs
                                 videoPlayer.playNext(event.videoUrl, event.title)
                                 if (event.videoUrl.isEmpty()) {
@@ -588,7 +591,10 @@ class VideoActivity : AppCompatActivity() {
             super.onPrepared(url, *objects)
             github.zerorooot.nap511.y115.DiagnosticReport.event(this@VideoActivity,"player","prepared")
             viewModel.onEpisodeLoaded()
-            if(::videoDrawerController.isInitialized)videoDrawerController.qualityController.prepared()
+            if(::videoDrawerController.isInitialized){
+                videoDrawerController.qualityController.prepared()
+                videoDrawerController.mediaInfoController.prepared()
+            }
             if (pendingResumeMs > 0) {
                 val manager = videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
                 (manager?.mediaPlayer as? ExoPlayer)?.seekTo(pendingResumeMs)
@@ -603,6 +609,7 @@ class VideoActivity : AppCompatActivity() {
 
         override fun onPlayError(url: String?, vararg objects: Any?) {
             github.zerorooot.nap511.y115.DiagnosticReport.event(this@VideoActivity,"player","play_error")
+            if(::videoDrawerController.isInitialized)videoDrawerController.mediaInfoController.failed()
             viewModel.onEpisodeLoadError()
             // 如果验证码弹窗正在显示，忽略播放错误回调，避免在验证码处理过程中退出 Activity
             if (captchaDialog?.isShowing == true) {
