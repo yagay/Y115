@@ -28,8 +28,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.core.view.updateLayoutParams
-import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -172,6 +170,7 @@ class VideoActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         github.zerorooot.nap511.y115.PreviewUse.videoOpened()
         setContentView(R.layout.activity_video)
+        installPlayerSafeArea()
 
         // ----------------------------------------------------
         // 1. 沉浸式全屏与刘海屏适配
@@ -245,31 +244,6 @@ class VideoActivity : AppCompatActivity() {
         }
         // 设置 GSYVideoPlayer 使用 Exo2PlayerManager 作为播放引擎内核
         PlayerFactory.setPlayManager(Exo2PlayerManager::class.java)
-
-        // ----------------------------------------------------
-        // 4. 动态为顶部控制栏 (layout_top) 设置系统边距避让 (WindowInsets)
-        // ----------------------------------------------------
-        val layoutTop = videoPlayer.findViewById<View>(R.id.layout_top)
-        val baseTopHeight = (56 * resources.displayMetrics.density).toInt() // 56dp 标准原始高度
-        ViewCompat.setOnApplyWindowInsetsListener(videoPlayer) { _, insets ->
-            val isPortrait =
-                resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-            val topInset = if (isPortrait) {
-                // 即使状态栏已隐藏，getInsetsIgnoringVisibility 依然能准确获取状态栏高度
-                val statusBars =
-                    insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())
-                val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-                maxOf(statusBars.top, cutout.top)
-            } else {
-                0 // 横屏下顶部不需要状态栏避让
-            }
-            // 增加顶部内边距，并将控件总高度增加 topInset，防止标题和按钮被刘海遮挡
-            layoutTop?.updatePadding(top = topInset)
-            layoutTop?.updateLayoutParams {
-                height = baseTopHeight + topInset
-            }
-            insets
-        }
 
         // ----------------------------------------------------
         // 5. 播放器属性设置与按钮点击监听绑定
@@ -657,6 +631,37 @@ class VideoActivity : AppCompatActivity() {
         }
     }
 
+    /** Reserve the same safe rectangle while transient bars are shown or hidden.
+     * The entire player (including subtitles, drawers and progress bars) shares it.
+     * Do not accumulate padding or assume a navigation bar is always at the bottom.
+     */
+    private fun installPlayerSafeArea() {
+        val root=findViewById<View>(R.id.video_safe_root)
+        ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
+            val bars=insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
+            val cutout=insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.displayCutout())
+            val safe=androidx.core.graphics.Insets.max(bars,cutout)
+            if(view.paddingLeft!=safe.left||view.paddingTop!=safe.top||
+                view.paddingRight!=safe.right||view.paddingBottom!=safe.bottom){
+                view.setPadding(safe.left,safe.top,safe.right,safe.bottom)
+                github.zerorooot.nap511.y115.UnifiedLog.event("player","safe_insets_applied")
+            }
+            // These insets have been applied by the root; preserve IME and other types.
+            WindowInsetsCompat.Builder(insets)
+                .setInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),androidx.core.graphics.Insets.NONE)
+                .setInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),androidx.core.graphics.Insets.NONE)
+                .build()
+        }
+        ViewCompat.requestApplyInsets(root)
+        root.post { ViewCompat.requestApplyInsets(root) }
+    }
+
+    override fun onConfigurationChanged(newConfig:Configuration){
+        super.onConfigurationChanged(newConfig)
+        val root=findViewById<View>(R.id.video_safe_root)
+        root?.post{ViewCompat.requestApplyInsets(root)}
+    }
+
     override fun onPause() {
         viewModel.stopMediaPrefetch()
         if (::videoPlayer.isInitialized) {
@@ -669,6 +674,7 @@ class VideoActivity : AppCompatActivity() {
     override fun onResume() {
         if (::videoPlayer.isInitialized) videoPlayer.onVideoResume()
         super.onResume()
+        findViewById<View>(R.id.video_safe_root)?.let{ViewCompat.requestApplyInsets(it)}
     }
 
     /**
