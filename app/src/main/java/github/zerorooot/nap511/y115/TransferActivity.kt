@@ -98,10 +98,9 @@ class TransferActivity : ComponentActivity() {
                 jobs = list.orEmpty().filter { account.isNotBlank() && "account:$account" in it.tags && recovery.visible(it) }
             }
         }
-        setContent { Nap511Theme {
-            Surface(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Text("本地传输任务",style=MaterialTheme.typography.headlineSmall)
+        setContent { Y115Theme(settings) {
+            Y115Page("本地传输任务",onBack={finish()}) {
+                Column(Modifier.fillMaxSize().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     Row { Text(status,Modifier.weight(1f)); TextButton(onClick={
                         DiagnosticReport.share(this@TransferActivity,"transfer",jobs.groupingBy{it.state.name}.eachCount().mapValues{it.value.toString()})
                     }) { Text("诊断摘要") } }
@@ -123,6 +122,7 @@ class TransferActivity : ComponentActivity() {
                         else -> true
                     } }
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        if(visible.isEmpty()) item { Text("当前没有符合条件的传输任务",style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(16.dp)) }
                         items(visible.sortedBy { if(it.state.isFinished) 1 else 0 },key={it.id.toString()}) { work ->
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -166,8 +166,7 @@ class TransferActivity : ComponentActivity() {
                             }
                         }
                     }
-                    TextButton(onClick={finish()}) { Text("返回") }
-                }
+                 }
             }
         } }
     }

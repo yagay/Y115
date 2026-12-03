@@ -45,7 +45,7 @@ class TorrentTaskActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         github.zerorooot.nap511.y115.PreviewUse.screenOpened()
         if (intent.action != Intent.ACTION_VIEW || source == null) { finish(); return }
-        setContent { Nap511Theme {
+        setContent { github.zerorooot.nap511.y115.Y115Theme(settingsRepository) {
             androidx.compose.ui.window.Dialog(onDismissRequest = { finish() },
                 properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
                 Surface(Modifier.fillMaxWidth(0.92f), shape = MaterialTheme.shapes.extraLarge) {

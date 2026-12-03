@@ -327,6 +327,10 @@ fun OfflineFileContent(
             scrollBehavior = scrollBehavior
         )
 
+        androidx.compose.material3.TextButton(
+            onClick={context.startActivity(github.zerorooot.nap511.y115.TransferActivity.centerIntent(context))},
+            modifier=Modifier.fillMaxWidth()
+        ){Text("本地上传 / 下载任务")}
         // PrimaryTabRow 顶部切换栏
         PrimaryTabRow(selectedTabIndex = pagerState.currentPage) {
             tabs.forEachIndexed { index, title ->

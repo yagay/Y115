@@ -83,7 +83,7 @@ class MagnetActivity : ComponentActivity() {
         minMiB = prefs.getInt("min_mib", 100).coerceIn(0, 500)
         expectedSeedHash = savedInstanceState?.getString("expectedSeedHash").orEmpty()
         input = savedInstanceState?.getString("input") ?: intent.getStringArrayListExtra("magnets")?.joinToString("\n").orEmpty()
-        setContent { Nap511Theme {
+        setContent { Y115Theme(settings) {
             if (intent.getBooleanExtra("external", false)) {
                 androidx.compose.ui.window.Dialog(onDismissRequest = { finish() },
                     properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
@@ -317,14 +317,17 @@ class MagnetActivity : ComponentActivity() {
                 }
             }
         }
-        Scaffold(topBar = { TopAppBar(title = { Text("磁力与临时目录") }, navigationIcon = {
-            TextButton(onClick = { finish() }) { Text("返回") }
-        }) }) { padding ->
-            Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Y115Page(if(record==null) "磁力工作台" else "选择文件",onBack={
+            if(record!=null && !busy) {record=null;entries=emptyList();selected=emptySet();overrides.clear();updateRecords()}
+            else finish()
+        },dialog=intent.getBooleanExtra("external",false)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (metadataBusy) TextButton(onClick={job?.cancel()}){Text("取消DHT解析")}
                 if (record == null) {
+                    LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = input, onValueChange = { input = it }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
                     Text("目标目录 ID：$dest · 优先查询已有资源或匹配种子")
@@ -353,7 +356,7 @@ class MagnetActivity : ComponentActivity() {
                         TextButton(enabled = !busy && account.isNotBlank(), onClick = { showRetention = true }) { Text("设置") }
                     }
                     Text("仅清理已确认完成、归属匹配且过期的独立目录；未选文件也会进入回收站。默认关闭。", style = MaterialTheme.typography.bodySmall)
-                    LazyColumn(Modifier.weight(1f)) {
+                    } }
                         if (links.size > 1) items(links) { link ->
                             Column {
                                 Text(link.take(90),style=MaterialTheme.typography.bodySmall)
@@ -375,6 +378,9 @@ class MagnetActivity : ComponentActivity() {
                         }
                     }
                 } else {
+                    val visibleEntries=entries.filter{(!selectedOnly || it.file.fileId in selected) && it.path.contains(fileSearch,true)}
+                    LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    item { Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = videoOnly, onCheckedChange = { videoOnly = it; overrides.clear(); applySelection(); savePrefs() }, enabled = !busy)
                         Text("仅保留视频 · 最小 $minMiB MiB")
@@ -391,7 +397,7 @@ class MagnetActivity : ComponentActivity() {
                         Checkbox(checked = autoRefresh, onCheckedChange = { autoRefresh = it })
                         Text("自动刷新")
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { autoRefresh = false; refresh() }, enabled = !busy) { Text("立即刷新") }
+                        TextButton(onClick = { refresh() }, enabled = !busy) { Text("立即刷新") }
                     }
                     cloudState?.takeIf { it.type == OfflineTaskType.DownloadingList }?.let {
                         LinearProgressIndicator(progress = { (it.task.percentDone / 100.0).toFloat().coerceIn(0f,1f) }, modifier = Modifier.fillMaxWidth())
@@ -408,8 +414,7 @@ class MagnetActivity : ComponentActivity() {
                             else message="请选择1–100个可下载文件"
                         }) { Text("下载所选") }
                     }
-                    val visibleEntries=entries.filter{(!selectedOnly || it.file.fileId in selected) && it.path.contains(fileSearch,true)}
-                    LazyColumn(Modifier.weight(1f)) {
+                    } }
                         items(visibleEntries, key = { it.file.fileId }) { entry ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = entry.file.fileId in selected, enabled = !busy, onCheckedChange = {
@@ -423,7 +428,7 @@ class MagnetActivity : ComponentActivity() {
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = !busy && selected.isNotEmpty(), onClick = { play() }, modifier = Modifier.weight(1f)) { Text("直接播放") }
+                        Button(enabled = !busy && entries.any{it.file.fileId in selected && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name,it.file.isVideo==1)}, onClick = { play() }, modifier = Modifier.weight(1f)) { Text("直接播放") }
                         OutlinedButton(enabled = !busy && selected.isNotEmpty(), onClick = { showSave = true }, modifier = Modifier.weight(1f)) { Text("保存所选") }
                     }
                     Row {

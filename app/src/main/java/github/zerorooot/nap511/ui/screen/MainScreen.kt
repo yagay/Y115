@@ -36,6 +36,10 @@ import github.zerorooot.nap511.ui.viewmodel.AudioViewModel
 import github.zerorooot.nap511.ui.viewmodel.FileViewModel
 import github.zerorooot.nap511.ui.viewmodel.OfflineFileViewModel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import github.zerorooot.nap511.ui.components.bar.Y115Navigation
+import github.zerorooot.nap511.ui.components.bar.isY115Destination
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +84,9 @@ fun MainScreen(
     val backStack: NavBackStack<NavKey> = rememberNavBackStack(Route.MyFile)
 
     val currentRoute = backStack.lastOrNull() as? Route ?: Route.MyFile
+    val selecting by remember(fileViewModel) {
+        fileViewModel.contentState.map { it.isLongClickState || it.isCutState }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue=false)
 
 
     val menuItems = remember(settingUiState.logEnabled) {
@@ -111,6 +118,13 @@ fun MainScreen(
         if (backStack.contains(Route.Login)) {
             backStack.clear()
             backStack.add(route)
+            return
+        }
+
+        if (isY115Destination(route) && isY115Destination(currentRoute)) {
+            while(backStack.size>1) backStack.removeLastOrNull()
+            if(backStack.lastOrNull()!=Route.MyFile) { backStack.clear();backStack.add(Route.MyFile) }
+            if(route!=Route.MyFile) backStack.add(route)
             return
         }
 
@@ -180,7 +194,7 @@ fun MainScreen(
     }
 
     val isDrawerActive = drawerState.targetValue == DrawerValue.Open || drawerState.isOpen
-    val activeRoutes = remember(backStack.size) { backStack.filterIsInstance<Route>().toSet() }
+    val activeRoutes = backStack.filterIsInstance<Route>().toSet()
 
     ProvideSystemBars(
         currentRoute = currentRoute,
@@ -198,6 +212,8 @@ fun MainScreen(
                 navigateTo(route)
             }
         ) {
+            Y115Navigation(currentRoute, settingUiState.uid.isNotBlank() && settingUiState.cookie.isNotBlank() &&
+                !(currentRoute==Route.MyFile && selecting), onNavigate={navigateTo(it)}) {
             AppNavHost(
                 backStack = backStack,
                 onNavigate = { navigateTo(it) },
@@ -212,6 +228,7 @@ fun MainScreen(
                 onCloseDrawer = { scope.launch { drawerState.close() } },
                 onSetGesturesEnabled = { navGesturesEnabled = it }
             )
+            }
         }
     }
 

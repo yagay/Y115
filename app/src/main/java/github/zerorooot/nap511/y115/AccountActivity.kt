@@ -38,7 +38,7 @@ class AccountActivity:ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        setContent{Nap511Theme{Screen()}}
+        setContent{Y115Theme(settings){Screen()}}
         runTask {
             check(AccountRuntime.awaitReady()){"账号初始化失败"}
             active=settings.settingUiStateFlow.first{it.isLoaded}.uid
@@ -93,9 +93,8 @@ class AccountActivity:ComponentActivity() {
         } finally {if(!staged)AccountRuntime.switching.set(false)}
     }
     @Composable private fun Screen(){
-        Surface(Modifier.fillMaxSize()){
+        Y115Page("多账号管理",onBack={if(!busy)finish()}){
             Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                Text("多账号管理",style=MaterialTheme.typography.headlineSmall)
                 Text(status,style=MaterialTheme.typography.bodyMedium)
                 if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                 OutlinedTextField(value=credential,onValueChange={credential=it},label={Text("新增或更新账号 Cookie")},
@@ -117,8 +116,7 @@ class AccountActivity:ComponentActivity() {
                         }
                     }
                 }
-                TextButton(enabled=!busy,onClick={finish()}){Text("返回")}
-            }
+             }
         }
         confirm?.let{item->AlertDialog(onDismissRequest={confirm=null},title={Text("切换到此账号？")},
             text={Text("将先验证凭证，再冷重启应用。未完成的后台任务会阻止切换。")},

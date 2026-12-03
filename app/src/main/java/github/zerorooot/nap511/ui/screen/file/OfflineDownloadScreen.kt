@@ -1,212 +1,55 @@
 package github.zerorooot.nap511.ui.screen.file
 
-import android.content.res.Configuration
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import github.zerorooot.nap511.data.model.QuotaBean
 import github.zerorooot.nap511.ui.components.bar.BaseTopAppBar
 import github.zerorooot.nap511.ui.components.bar.TopAppBarActionButton
-import github.zerorooot.nap511.util.ConfigKeyUtil
 import github.zerorooot.nap511.util.handleText
-import github.zerorooot.nap511.platform.LocalToastProvider
-
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OfflineDownloadScreen(
-    path: String,
-    quotaBean: QuotaBean,
-    url: String,
-    onClick: () -> Unit,
-    onOpenMagnetHistory: () -> Unit = {},
-    onAddTask: (List<String>) -> Unit
-) {
-    val toastProvider = LocalToastProvider.current
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-
-    val containerSize = LocalWindowInfo.current.containerSize
-    val density = LocalDensity.current
-
-    val screenWidthDp = remember { with(density) { containerSize.width.toDp() } }
-    val screenHeightDp = remember { with(density) { containerSize.height.toDp() } }
-
-
-    val minHeightPercentage = 0.5f // 最小高度百分比
-    val maxHeightPercentage = 0.65f // 最大高度百分比
-
-    var urlText by remember { mutableStateOf(url) }
-    LaunchedEffect(url) {
-        urlText = url
-    }
-    var urlCount by remember {
-        mutableStateOf("链接")
-    }
-
-    fun handleUrl(url: String): List<String> {
-        val urlList = url.handleText().toList()
-        return urlList
-    }
-
-    fun onUrlTextChange(it: String) {
-        urlText = it
-        urlCount = if (it.isNotBlank()) {
-            "当前总共${handleUrl(it).size}个链接"
-        } else {
-            "链接"
-        }
-    }
-    LaunchedEffect(Unit) {
-        onUrlTextChange(urlText)
-    }
-
-    val onStartDownload = {
-        val urlList = handleUrl(urlText)
-        if (urlList.isEmpty()) {
-            toastProvider.showToast("请输入下载链接")
-        } else {
-            onAddTask.invoke(urlList)
-            val containsMagnets = urlList.any { it.startsWith("magnet:", true) }
-            urlText = if (containsMagnets) urlList.filterNot { it.startsWith("magnet:", true) }.joinToString("\n") else ""
-            onUrlTextChange(urlText)
-        }
-    }
-
-    Scaffold(
-        topBar = {
-            BaseTopAppBar(title = {
-                Text(text = ConfigKeyUtil.OFFLINE_DOWNLOAD)
-            }, navigationIcon = {
-                TopAppBarActionButton(
-                    imageVector = Icons.Rounded.Menu, description = "navigationIcon"
-                ) {
-                    onClick.invoke()
-                }
-            })
-        }
-    ) { innerPadding ->
-        if (isLandscape) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
-                    .padding(
-                        top = innerPadding.calculateTopPadding(),
-                        bottom = innerPadding.calculateBottomPadding()
-                    ),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = urlText,
-                    label = { Text(text = urlCount) },
-                    placeholder = { Text(text = "支持HTTP、HTTPS、FTP、磁力链和电驴链接，换行可添加多个") },
-                    onValueChange = ::onUrlTextChange,
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .fillMaxHeight()
-                )
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    OutlinedTextField(
-                        value = path,
-                        label = { Text(text = "离线位置") },
-                        readOnly = true,
-                        onValueChange = { },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(text = "本月配额：剩${quotaBean.surplus}/总${quotaBean.count}个")
-                    androidx.compose.material3.TextButton(onClick = onOpenMagnetHistory) { Text("磁力记录 / 临时目录") }
-                    Spacer(modifier = Modifier.height(20.dp))
-                    Button(
-                        onClick = onStartDownload, modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(text = "解析磁力 / 开始离线下载")
+fun OfflineDownloadScreen(path:String,quotaBean:QuotaBean,url:String,onClick:()->Unit,
+    onOpenMagnetHistory:()->Unit={},onAddTask:(List<String>)->Unit) {
+    var text by rememberSaveable { mutableStateOf(url) }
+    LaunchedEffect(url){if(url.isNotBlank())text=url}
+    val links=remember(text){text.handleText().toList()}
+    val magnets=links.filter{it.startsWith("magnet:",true)}
+    val other=links.filterNot{it.startsWith("magnet:",true)}
+    Scaffold(topBar={BaseTopAppBar(title={Text("磁力与离线")},navigationIcon={
+        TopAppBarActionButton(imageVector=Icons.Rounded.Menu,description="菜单"){onClick()}
+    })}) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),contentAlignment=Alignment.TopCenter) {
+            Column(Modifier.widthIn(max=700.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.secondaryContainer)){
+                    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        Text("115 离线配额",style=MaterialTheme.typography.labelLarge)
+                        Text("剩余 ${quotaBean.surplus} / ${quotaBean.count}",style=MaterialTheme.typography.headlineSmall)
+                        Text("保存位置：$path",style=MaterialTheme.typography.bodySmall)
                     }
                 }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
-                    .padding(
-                        top = innerPadding.calculateTopPadding(),
-                        bottom = innerPadding.calculateBottomPadding()
-                    )
-                    .imePadding(), horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                OutlinedTextField(
-                    value = urlText,
-                    label = { Text(text = urlCount) },
-                    placeholder = { Text(text = "支持HTTP、HTTPS、FTP、磁力链和电驴链接，换行可添加多个") },
-                    onValueChange = ::onUrlTextChange,
-                    modifier = Modifier
-                        //LocalConfiguration.current.screenWidthDp
-                        .width((maxHeightPercentage * screenWidthDp.value).dp)
-                        .heightIn(
-                            min = (minHeightPercentage * screenHeightDp.value).dp,
-                            max = (maxHeightPercentage * screenHeightDp.value).dp
-                        )
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(text = "本月配额：剩${quotaBean.surplus}/总${quotaBean.count}个")
-                    androidx.compose.material3.TextButton(onClick = onOpenMagnetHistory) { Text("磁力记录 / 临时目录") }
-                Spacer(modifier = Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    value = path,
-                    label = { Text(text = "离线位置") },
-                    readOnly = true,
-                    onValueChange = { },
-                    modifier = Modifier.width((maxHeightPercentage * screenWidthDp.value).dp)
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-                Button(
-                    onClick = onStartDownload,
-//                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(text = "解析磁力 / 开始离线下载")
-                }
+                OutlinedTextField(value=text,onValueChange={text=it},label={Text("粘贴链接")},
+                    placeholder={Text("磁力、HTTP、HTTPS、FTP、ED2K；支持多行")},
+                    supportingText={Text("${magnets.size} 条磁力 · ${other.size} 条其他链接")},
+                    modifier=Modifier.fillMaxWidth(),minLines=4,maxLines=8)
+                Button(onClick={onAddTask(magnets);text=other.joinToString("\n")},
+                    enabled=magnets.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("解析磁力并选择文件")}
+                OutlinedButton(onClick={onAddTask(other);text=magnets.joinToString("\n")},
+                    enabled=other.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("提交其他离线链接")}
+                HorizontalDivider()
+                ListItem(headlineContent={Text("磁力记录与临时目录")},
+                    supportingContent={Text("已有资源、DHT解析、种子匹配、历史恢复及自动清理")},
+                    trailingContent={TextButton(onClick=onOpenMagnetHistory){Text("打开")}})
             }
         }
     }

@@ -75,6 +75,9 @@ fun LazyListScope.downloadAria2PreferenceItems(
     onSaveConfig: (String, Any) -> Unit,
     onActionClick: (String) -> Unit
 ) {
+    item { PreferenceCategoryHeader("磁力与传输") }
+    item { PreferenceItem(title="磁力过滤与临时目录",summary="打开磁力工作台管理过滤、历史及清理",onClick={onActionClick("Y115Magnets")}) }
+    item { PreferenceItem(title="本地传输任务",summary="上传、下载、断点恢复与任务管理",onClick={onActionClick("Y115Transfers")}) }
     item { PreferenceCategoryHeader("Aria2 与离线配置") }
     item {
         EditTextPreferenceItem(

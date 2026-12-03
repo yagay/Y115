@@ -21,14 +21,14 @@ object DrawerMenuItems {
             Icons.Default.Terminal, ConfigKeyUtil.TERMINAL, Route.Terminal
         )
         return arrayListOf(
-            DrawerMenuItem(Icons.Default.Cloud, ConfigKeyUtil.MY_FILE, Route.MyFile),
+            DrawerMenuItem(Icons.Default.Cloud, "网盘", Route.MyFile),
             DrawerMenuItem(
                 Icons.Default.CloudDownload,
-                ConfigKeyUtil.OFFLINE_DOWNLOAD,
+                "磁力与离线",
                 Route.OfflineDownload
             ),
             DrawerMenuItem(
-                Icons.Default.CloudDone, ConfigKeyUtil.OFFLINE_LIST, Route.OfflineList
+                Icons.Default.CloudDone, "云端离线任务", Route.OfflineList
             ),
             // DrawerMenuItem(Icons.Default.Web, ConfigKeyUtil.WEB, Route.WebScreen),
             DrawerMenuItem(
@@ -37,7 +37,7 @@ object DrawerMenuItems {
             terminalMenuItem,
             DrawerMenuItem(
                 Icons.Default.Settings,
-                ConfigKeyUtil.ADVANCED_SETTINGS,
+                "设置",
                 Route.AdvancedSettings
             ),
             DrawerMenuItem(

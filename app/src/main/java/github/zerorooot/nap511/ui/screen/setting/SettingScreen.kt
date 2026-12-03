@@ -2,6 +2,8 @@ package github.zerorooot.nap511.ui.screen.setting
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -98,9 +100,9 @@ data class SettingCategoryData(
 )
 
 val SETTING_CATEGORIES = listOf(
-    SettingCategoryData("账号与安全", "用户ID、Cookie、安全操作密钥", Icons.Default.AccountCircle),
-    SettingCategoryData("下载与Aria2", "Aria2 RPC、离线下载保存目录", Icons.Default.CloudDownload),
-    SettingCategoryData("播放与媒体", "原文件画质、自动重试、缓冲提示", Icons.Default.PlayCircle),
+    SettingCategoryData("账号与安全", "多账号、登录验证、安全操作密钥", Icons.Default.AccountCircle),
+    SettingCategoryData("下载与Aria2", "离线目录、磁力过滤、本地传输、Aria2", Icons.Default.CloudDownload),
+    SettingCategoryData("播放与媒体", "原画播放、手势、倍速、自动隐藏", Icons.Default.PlayCircle),
     SettingCategoryData("大屏与扩展", "自适应网格总开关、单列最小宽度", Icons.Default.AspectRatio),
     SettingCategoryData("文件与缓存", "搜索模式、缓存清理、自动刷新", Icons.Default.Folder),
     SettingCategoryData("界面与体验", "动态取色、亮暗主题、FAB 位置", Icons.Default.Palette),
@@ -259,6 +261,8 @@ fun SettingScreen(
             onActionClick = { action ->
                 when (action) {
                     "Y115Accounts" -> context.startActivity(android.content.Intent(context,github.zerorooot.nap511.y115.AccountActivity::class.java))
+                    "Y115Transfers" -> context.startActivity(github.zerorooot.nap511.y115.TransferActivity.centerIntent(context))
+                    "Y115Magnets" -> context.startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(context,emptyList()))
                     "GenerateSyncQr" -> showSenderDialog = true
                     "ScanSyncQr" -> showReceiverDialog = true
                     else -> onActionClick(action)
@@ -292,12 +296,10 @@ fun SettingScreen(
             actions = actions
         )
     } else {
-        SettingContent(
-            uiState = uiState,
-            currentLocation = currentLocation,
-            onSaveScrollPosition = { index, offset -> viewModel.setLocation(index, offset) },
-            actions = actions
-        )
+        var category by rememberSaveable { mutableStateOf(-1) }
+        BackHandler(category>=0) { category=-1 }
+        if(category<0) CategoryListPane(SETTING_CATEGORIES,-1,actions.onDrawerClick){category=it}
+        else CategoryDetailPane(category,uiState,actions,onBack={category=-1})
     }
 }
 
@@ -464,6 +466,7 @@ private fun CategoryDetailPane(
     categoryIndex: Int,
     uiState: SettingUiState,
     actions: SettingActions,
+    onBack: (() -> Unit)? = null,
 ) {
     val category = SETTING_CATEGORIES.getOrNull(categoryIndex) ?: SETTING_CATEGORIES[0]
     val fabArray = stringArrayResource(R.array.floatingActionButtonPosition)
@@ -474,16 +477,9 @@ private fun CategoryDetailPane(
         topBar = {
             BaseTopAppBar(
                 title = { Text(category.title) },
-//                navigationIcon = {
-//                    if (showBackButton) {
-//                        IconButton(onClick = onBack) {
-//                            Icon(
-//                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-//                                contentDescription = "返回"
-//                            )
-//                        }
-//                    }
-//                }
+                navigationIcon = {
+                    if(onBack!=null) TextButton(onClick=onBack){Text("返回")}
+                }
             )
         }
     ) { padding ->
