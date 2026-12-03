@@ -24,6 +24,7 @@ class AudioService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        github.zerorooot.nap511.y115.PreviewUse.audioOpened()
         createNotificationChannel()
 
         mediaSession = MediaSession(this, "AudioService").apply {
@@ -183,6 +184,7 @@ class AudioService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        github.zerorooot.nap511.y115.PreviewUse.audioClosed()
         mediaSession.release()
         super.onDestroy()
     }

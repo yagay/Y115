@@ -169,9 +169,7 @@ class SettingViewModel @Inject constructor(
                 val authResult = authRepository.checkLogin(cleanCookie)
 
                 authResult.onSuccess {
-                    val targetUid =
-                        payload.uid?.ifBlank { UserSessionManager.uid } ?: UserSessionManager.uid
-
+                    // Server-validated UID is authoritative; never trust UID in imported payload.
                     val message = if (!configJson.isNullOrBlank()) {
                         // 模式 2：应用设置与账号凭证一并原子更新
                         try {
@@ -183,8 +181,7 @@ class SettingViewModel @Inject constructor(
                         }
                     } else {
                         // 模式 1：仅更新账号凭据与全局会话
-                        UserSessionManager.updateSession(cleanCookie, targetUid)
-                        "账号凭据有效，账号已同步切换！"
+                        "账号凭据有效，当前账号已更新！"
                     }
                     toastProvider.showToast(message)
                 }.onFailure { err ->

@@ -43,6 +43,7 @@ class TorrentTaskActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        github.zerorooot.nap511.y115.PreviewUse.screenOpened()
         if (intent.action != Intent.ACTION_VIEW || source == null) { finish(); return }
         setContent { Nap511Theme {
             androidx.compose.ui.window.Dialog(onDismissRequest = { finish() },
@@ -68,11 +69,19 @@ class TorrentTaskActivity : ComponentActivity() {
         } }
     }
 
+    override fun onDestroy() {
+        github.zerorooot.nap511.y115.PreviewUse.screenClosed()
+        super.onDestroy()
+    }
+
     private fun runTask(block: suspend () -> Unit) {
         if (busy) return
         busy = true
         job = lifecycleScope.launch {
-            try { block() }
+            try {
+                check(github.zerorooot.nap511.y115.AccountRuntime.awaitReady()){"账号初始化或切换中"}
+                block()
+            }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { status = e.message ?: "种子处理失败" }
             finally { busy = false }

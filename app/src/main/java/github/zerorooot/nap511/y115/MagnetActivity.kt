@@ -92,6 +92,7 @@ class MagnetActivity : ComponentActivity() {
             } else Screen()
         } }
         lifecycleScope.launch {
+            if(!AccountRuntime.awaitReady()){message="账号初始化或切换中";return@launch}
             val state = settings.settingUiStateFlow.first { it.isLoaded }
             account = state.uid
             dest = intent.getStringExtra("cid")?.ifBlank { null } ?: state.defaultOfflineCid.ifBlank { "0" }
@@ -130,7 +131,7 @@ class MagnetActivity : ComponentActivity() {
         if (busy) return
         busy = true
         job = lifecycleScope.launch {
-            try { block() }
+            try { check(AccountRuntime.awaitReady()){"账号初始化或切换中"};block() }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { message = e.message ?: "操作失败" }
             finally { busy = false; updateRecords() }

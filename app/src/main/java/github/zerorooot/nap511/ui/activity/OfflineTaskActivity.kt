@@ -112,6 +112,7 @@ class OfflineTaskActivity : ComponentActivity() {
     private fun startOfflineTaskImmediately() {
         lifecycleScope.launch {
             try {
+                check(github.zerorooot.nap511.y115.AccountRuntime.awaitReady()){"账号初始化或切换中"}
                 withContext(NonCancellable) {
                     val workManager = WorkManager.getInstance(this@OfflineTaskActivity)
                     val workQuery = WorkQuery.Builder.fromStates(
@@ -174,6 +175,7 @@ class OfflineTaskActivity : ComponentActivity() {
     private fun handleText(text: String, tag: String) {
         lifecycleScope.launch {
             try {
+                check(github.zerorooot.nap511.y115.AccountRuntime.awaitReady()){"账号初始化或切换中"}
                 withContext(NonCancellable) {
                     val urlList = text.handleText()
 

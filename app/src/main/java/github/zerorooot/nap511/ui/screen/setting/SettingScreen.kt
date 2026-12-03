@@ -258,6 +258,7 @@ fun SettingScreen(
             onDrawerClick = onDrawerClick,
             onActionClick = { action ->
                 when (action) {
+                    "Y115Accounts" -> context.startActivity(android.content.Intent(context,github.zerorooot.nap511.y115.AccountActivity::class.java))
                     "GenerateSyncQr" -> showSenderDialog = true
                     "ScanSyncQr" -> showReceiverDialog = true
                     else -> onActionClick(action)

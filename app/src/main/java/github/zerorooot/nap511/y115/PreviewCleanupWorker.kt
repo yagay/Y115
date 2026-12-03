@@ -19,6 +19,7 @@ class PreviewCleanupWorker @AssistedInject constructor(
     private val repo: FileRepository, private val settings: SettingsRepository
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        if(!AccountRuntime.awaitReady()) return Result.retry()
         if (PreviewUse.busy()) return Result.success()
         val state = settings.settingUiStateFlow.first { it.isLoaded }
         if (state.uid.isBlank() || state.cookie.isBlank()) return Result.success()

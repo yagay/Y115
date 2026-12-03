@@ -38,7 +38,7 @@ object SplashScreenManager {
         var timeoutJob: Job? = null
         scope.launch(Dispatchers.IO) {
             runCatching {
-                FileCacheManager.loadAllCache()
+                if (github.zerorooot.nap511.y115.AccountRuntime.awaitReady()) FileCacheManager.loadAllCache()
             }
             isDataReady = true
             timeoutJob?.cancel()

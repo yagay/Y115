@@ -71,6 +71,7 @@ class UnzipQueueManager @Inject constructor(
         context: Context? = null
     ) {
         if (items.isEmpty()) return
+        check(!github.zerorooot.nap511.y115.AccountRuntime.switching.get()){"账号切换中"}
         enqueue(items)
 
         val targetContext = context?.applicationContext ?: appContext

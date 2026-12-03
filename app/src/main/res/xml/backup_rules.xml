@@ -1,13 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older that API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-<!--    适用于 Android 11 及以下 / API ≤ 30-->
-    <!-- 仅备份 DataStore 配置 (files/datastore) 和 SharedPref，自动排除 cache 目录及所有其他文件 -->
-    <include domain="file" path="datastore" />
-    <include domain="sharedpref" path="." />
+    <include domain="sharedpref" path="y115_filter.xml" />
 </full-backup-content>

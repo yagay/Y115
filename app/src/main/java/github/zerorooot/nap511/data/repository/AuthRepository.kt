@@ -31,6 +31,7 @@ interface AuthRepository {
      * 校验 115 登录凭证（Cookie）并同步 UserSession 与 Avatar 信息
      */
     suspend fun checkLogin(cookie: String): Result<AvatarBean>
+    suspend fun validateCookie(cookie:String):Result<AvatarBean> = Result.failure(UnsupportedOperationException("不支持独立验证"))
 
     /**
      * 校验 Aria2 连通性并保存配置
@@ -61,7 +62,7 @@ class DefaultAuthRepository(
     /**
      * 校验 115 登录凭证（Cookie）并同步 UserSession 与 Avatar 信息
      */
-    override suspend fun checkLogin(cookie: String): Result<AvatarBean> = withContext(Dispatchers.IO) {
+    override suspend fun validateCookie(cookie: String): Result<AvatarBean> = withContext(Dispatchers.IO) {
         val timestamp = System.currentTimeMillis() / 1000
         val avatarUrl = "https://my.115.com/?ct=ajax&ac=nav&_$timestamp"
         val ua = ConfigKeyUtil.USER_AGENT
@@ -92,16 +93,24 @@ class DefaultAuthRepository(
                     .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
                 val avatarBean = rawAvatarBean.copy(expireString = expireString)
 
-                // 纯内存态更新 UserSession
-                UserSessionManager.updateSession(cookie, avatarBean.userId)
-                // 链式顺序写 DataStore 进行持久化落盘
-                settingsRepository.saveData(ConfigKeyUtil.COOKIE, cookie)
-                settingsRepository.saveData(ConfigKeyUtil.UID, avatarBean.userId)
-                settingsRepository.saveData(ConfigKeyUtil.AVATAR_BEAN, gson.toJson(avatarBean))
-                XLog.d("DefaultAuthRepository: login validated")
-
+                check(avatarBean.userId.isNotBlank()) { "账号验证失败" }
                 avatarBean
             }
+        }
+    }
+
+    override suspend fun checkLogin(cookie:String):Result<AvatarBean> = withContext(Dispatchers.IO) {
+        validateCookie(cookie).mapCatching { avatar ->
+            val current=settingsRepository.getDataSuspend(ConfigKeyUtil.UID,"")
+            check(current.isBlank() || current==avatar.userId) { "请使用设置中的多账号管理切换账号" }
+            check(!github.zerorooot.nap511.y115.AccountRuntime.switching.get()){"账号切换中"}
+            settingsRepository.activateAccount(avatar.userId,cookie,gson.toJson(avatar),
+                settingsRepository.getDataSuspend(ConfigKeyUtil.DEFAULT_OFFLINE_CID,""),
+                settingsRepository.getDataSuspend(ConfigKeyUtil.DEFAULT_OFFLINE_PATH,""),
+                settingsRepository.getDataSuspend(ConfigKeyUtil.PASSWORD,""),
+                settingsRepository.getDataSuspend(ConfigKeyUtil.CURRENT_OFFLINE_TASK,""))
+            UserSessionManager.updateSession(cookie,avatar.userId)
+            avatar
         }
     }
 

@@ -77,9 +77,10 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
         // 长按/选中后剪切、复制、粘贴点击无效。回退到旧实现规避该回归。
         ComposeFoundationFlags.isNewContextMenuEnabled = false
         super.onCreate()
+        if (com.jakewharton.processphoenix.ProcessPhoenix.isPhoenixProcess(this)) return
 
-        // 同步初始化 FileCacheManager 单例目录，确保任何下游组件启动时缓存目录已就绪
-        FileCacheManager.init(File(this@NapApplication.cacheDir, "file_list_cache"))
+        // Never load the old unscoped directory cache into a new account.
+        FileCacheManager.init(File(this@NapApplication.cacheDir, "file_list_bootstrap/"+java.util.UUID.randomUUID().toString()))
 
         // 同步初始化 XLog 日志框架，确保在冷启动或独立 Activity 启动时 XLog 已就绪
         initLog()
@@ -89,16 +90,20 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
         // 避免测试抛出 Kotlin 的 UninitializedPropertyAccessException。
         if (::settingsRepository.isInitialized) {
             appScope.launch {
-                val settings = settingsRepository.settingUiStateFlow.first { it.isLoaded }
-                // 同步快速完成会话网络凭证初始化
-                val limit = settings.requestLimitCount.toIntOrNull() ?: 200
-                UserSessionManager.init(
-                    cookie = settings.cookie,
-                    uid = settings.uid,
-                    requestLimitCount = limit
-                )
-
-                FileCacheManager.saveRequestCache = settings.saveRequestCache
+                val runtime=github.zerorooot.nap511.y115.AccountRuntime
+                try {
+                    github.zerorooot.nap511.y115.AccountVault(this@NapApplication).applyPending(settingsRepository)
+                    val uid=settingsRepository.getDataSuspend(ConfigKeyUtil.UID,"")
+                    val cookie=settingsRepository.getDataSuspend(ConfigKeyUtil.COOKIE,"")
+                    val settings = settingsRepository.settingUiStateFlow.first { it.isLoaded && it.uid==uid && it.cookie==cookie }
+                    runtime.setNamespace(uid)
+                    FileCacheManager.init(File(this@NapApplication.cacheDir,"file_list_v2/"+runtime.namespace))
+                    FileCacheManager.saveRequestCache = settings.saveRequestCache
+                    UserSessionManager.init(cookie=cookie,uid=uid,requestLimitCount=settings.requestLimitCount.toIntOrNull() ?: 200)
+                } catch(e:Exception) {
+                    runtime.startupError.value=true
+                    UserSessionManager.clearSession()
+                } finally {runtime.ready.value=true}
             }
 
             // 持续同步 DataStore 中 saveRequestCache 设置至 FileCacheManager 单例
@@ -165,7 +170,7 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("thumbnail_cache"))
+                    .directory(cacheDir.resolve("thumbnail_v2/"+github.zerorooot.nap511.y115.AccountRuntime.namespace))
                     .maxSizePercent(0.20) // 占用 20% 的可用磁盘空间
                     .build()
             }

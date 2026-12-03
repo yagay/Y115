@@ -92,6 +92,7 @@ class TransferActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         lifecycleScope.launch {
+            if(!AccountRuntime.awaitReady()){status="账号初始化或切换中";return@launch}
             account = settings.settingUiStateFlow.first { it.isLoaded }.uid
             manager.getWorkInfosByTagLiveData(TransferWorker.TAG).observe(this@TransferActivity) { list ->
                 jobs = list.orEmpty().filter { account.isNotBlank() && "account:$account" in it.tags && recovery.visible(it) }

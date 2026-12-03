@@ -46,32 +46,7 @@ class LoginViewModel @Inject constructor(
                         val cookie = jsonObject.get(ConfigKeyUtil.COOKIE).asString
                         authRepository.checkLogin(cookie)
                             .onSuccess {
-                                //因为checkLogin里已经设置了
-                                jsonObject.remove(ConfigKeyUtil.AVATAR_BEAN)
-                                jsonObject.remove(ConfigKeyUtil.UID)
-                                jsonObject.remove(ConfigKeyUtil.COOKIE)
-                                jsonObject.entrySet().forEach { (key, element) ->
-                                    if (element.isJsonPrimitive) {
-                                        val primitive = element.asJsonPrimitive
-                                        when {
-                                            primitive.isBoolean -> settingsRepository.saveData(
-                                                key,
-                                                primitive.asBoolean
-                                            )
-
-                                            primitive.isString -> settingsRepository.saveData(
-                                                key,
-                                                primitive.asString
-                                            )
-
-                                            primitive.isNumber -> settingsRepository.saveData(
-                                                key,
-                                                primitive.asNumber
-                                            )
-                                        }
-                                    }
-                                }
-
+                                settingsRepository.importConfig(jsonObject)
                                 toastProvider.showToast("登录成功～")
                             }
                             .onFailure { toastProvider.showToast("验证失败: ${it.localizedMessage}") }

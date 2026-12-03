@@ -11,12 +11,15 @@ data class PreviewRecord(val account: String, val key: String, val hash: String,
 object PreviewUse {
     private val videos = AtomicInteger()
     private val screens = AtomicInteger()
+    private val audio = AtomicInteger()
+    fun audioOpened() { audio.incrementAndGet() }
+    fun audioClosed() { audio.updateAndGet{(it-1).coerceAtLeast(0)} }
     fun videoOpened() { videos.incrementAndGet() }
     fun videoClosed() { videos.updateAndGet { (it - 1).coerceAtLeast(0) } }
     fun screenOpened() { screens.incrementAndGet() }
     fun screenClosed() { screens.updateAndGet { (it - 1).coerceAtLeast(0) } }
     fun videoBusy() = videos.get() > 0
-    fun busy() = videoBusy() || screens.get() > 0
+    fun busy() = videoBusy() || screens.get() > 0 || audio.get() > 0
 }
 
 

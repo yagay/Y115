@@ -67,6 +67,9 @@ interface SettingsRepository {
      * 重置除登录凭证外的所有配置
      */
     suspend fun resetConfig()
+    suspend fun activateAccount(uid:String,cookie:String,avatar:String,cid:String,path:String,password:String,pending:String) {
+        error("此设置仓储不支持原子账号切换")
+    }
 }
 
 /**
@@ -199,9 +202,24 @@ class DataStoreSettingsRepository @Inject constructor(
     /**
      * 导入并解析 JsonObject 配置信息，存储至 DataStore
      */
+    override suspend fun activateAccount(uid:String,cookie:String,avatar:String,cid:String,path:String,password:String,pending:String) {
+        require(uid.isNotBlank() && cookie.isNotBlank())
+        dataStore.edit { p ->
+            p[stringPreferencesKey(ConfigKeyUtil.UID)]=uid
+            p[stringPreferencesKey(ConfigKeyUtil.COOKIE)]=cookie
+            p[stringPreferencesKey(ConfigKeyUtil.AVATAR_BEAN)]=avatar
+            p[stringPreferencesKey(ConfigKeyUtil.DEFAULT_OFFLINE_CID)]=cid
+            p[stringPreferencesKey(ConfigKeyUtil.DEFAULT_OFFLINE_PATH)]=path
+            p[stringPreferencesKey(ConfigKeyUtil.PASSWORD)]=password
+            p[stringPreferencesKey(ConfigKeyUtil.CURRENT_OFFLINE_TASK)]=pending
+        }
+    }
+
     override suspend fun importConfig(jsonObject: JsonObject) {
+        val protectedKeys=setOf(ConfigKeyUtil.COOKIE,ConfigKeyUtil.UID,ConfigKeyUtil.AVATAR_BEAN,
+            ConfigKeyUtil.DEFAULT_OFFLINE_CID,ConfigKeyUtil.DEFAULT_OFFLINE_PATH,ConfigKeyUtil.PASSWORD,ConfigKeyUtil.CURRENT_OFFLINE_TASK)
         jsonObject.entrySet().forEach { (key, element) ->
-            if (element.isJsonPrimitive) {
+            if (key !in protectedKeys && element.isJsonPrimitive) {
                 val primitive = element.asJsonPrimitive
                 when {
                     primitive.isBoolean -> saveData(key, primitive.asBoolean)
@@ -226,14 +244,7 @@ class DataStoreSettingsRepository @Inject constructor(
             }
         }
 
-        // 如果导入配置包含 Cookie / UID，同步更新 UserSessionManager
-        val newCookie =
-            if (jsonObject.has(ConfigKeyUtil.COOKIE)) jsonObject.get(ConfigKeyUtil.COOKIE).asString else null
-        val newUid =
-            if (jsonObject.has(ConfigKeyUtil.UID)) jsonObject.get(ConfigKeyUtil.UID).asString else null
-        if (!newCookie.isNullOrEmpty()) {
-            UserSessionManager.updateSession(newCookie, newUid ?: UserSessionManager.uid)
-        }
+
     }
 
     /**

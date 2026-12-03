@@ -76,6 +76,8 @@ class MainActivity : AppCompatActivity() {
         setContent {
             val settingUiState by settingsRepository.settingUiStateFlow
                 .collectAsStateWithLifecycle()
+            val accountReady by github.zerorooot.nap511.y115.AccountRuntime.ready.collectAsStateWithLifecycle()
+            val accountError by github.zerorooot.nap511.y115.AccountRuntime.startupError.collectAsStateWithLifecycle()
 
             // 3. 计算最终的主题配色模式
             val dynamicColor = settingUiState.dynamicColorEnabled
@@ -111,10 +113,14 @@ class MainActivity : AppCompatActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background,
                     ) {
-                        MainScreen(
-                            intent = intent,
-                            settingUiState = settingUiState
-                        )
+                        if (accountReady && !accountError && settingUiState.isLoaded) {
+                            MainScreen(intent = intent,settingUiState = settingUiState)
+                        } else {
+                            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(),contentAlignment=androidx.compose.ui.Alignment.Center) {
+                                if(accountError) androidx.compose.material3.Text("账号初始化失败，请重启应用；未自动清除任何账号")
+                                else androidx.compose.material3.CircularProgressIndicator()
+                            }
+                        }
                     }
                 }
             }

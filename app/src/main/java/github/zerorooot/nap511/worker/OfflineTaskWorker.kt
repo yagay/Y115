@@ -48,6 +48,7 @@ class OfflineTaskWorker @AssistedInject constructor(
     }
 
     override suspend fun doWork(): Result {
+        if(!github.zerorooot.nap511.y115.AccountRuntime.awaitReady()) return Result.retry()
         val listType = object : TypeToken<List<String?>?>() {}.type
         val a: List<String> = try {
             Gson().fromJson(inputData.getString("list").toString(), listType) ?: emptyList()

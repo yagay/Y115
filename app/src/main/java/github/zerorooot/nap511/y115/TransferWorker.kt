@@ -56,6 +56,7 @@ class TransferWorker @AssistedInject constructor(
     }
     override suspend fun doWork(): Result = transferMutex.withLock { performTransfer() }
     private suspend fun performTransfer(): Result {
+        if(!AccountRuntime.awaitReady()) return Result.retry()
         if (isStopped) return failure("任务已取消")
         val account = inputData.getString("account").orEmpty()
         val uri = inputData.getString("uri")?.let(Uri::parse) ?: return failure("文件位置缺失")
@@ -114,6 +115,8 @@ class TransferWorker @AssistedInject constructor(
         const val TAG = "y115-transfer"
         private val transferMutex=Mutex()
         fun enqueue(context: Context, data: Data, label: String): UUID {
+            check(AccountRuntime.ready.value && !AccountRuntime.switching.get() && !AccountRuntime.startupError.value){"账号初始化或切换中"}
+            check(data.getString("account")==UserSessionManager.uid){"账号已切换"}
             val key=if(data.getString("type")=="download") data.getString("recovery") ?: UUID.randomUUID().toString() else null
             val actual=if(key!=null) Data.Builder().putAll(data).putString("recovery",key).build() else data
             val builder=OneTimeWorkRequestBuilder<TransferWorker>().setInputData(actual)

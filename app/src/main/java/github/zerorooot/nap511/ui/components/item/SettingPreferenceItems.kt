@@ -25,15 +25,8 @@ fun LazyListScope.accountSecurityPreferenceItems(
 //        )
 //    }
     item {
-        EditTextPreferenceItem(
-            title = "账号 Cookie",
-            summary = "点击修改登录凭证",
-            value = uiState.cookie,
-            onValueSave = {
-                UserSessionManager.updateCookie(it)
-                onSaveConfig(ConfigKeyUtil.COOKIE, it)
-            }
-        )
+        PreferenceItem(title="多账号管理",summary="保存账号、验证凭证及安全冷重启切换",
+            onClick={onActionClick("Y115Accounts")})
     }
     item {
         EditTextPreferenceItem(

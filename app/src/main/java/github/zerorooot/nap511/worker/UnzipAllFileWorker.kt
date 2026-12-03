@@ -178,6 +178,7 @@ class UnzipAllFileWorker @AssistedInject constructor(
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        if(!github.zerorooot.nap511.y115.AccountRuntime.awaitReady()) return@withContext Result.retry()
         createNotificationChannel()
 
         val resultSummary = StringJoiner("\n")
