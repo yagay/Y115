@@ -1225,8 +1225,11 @@ fun LoginWebViewScreen(
                         }
                     }
                     webViewClient=object:WebViewClient(){
-                        override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean =
-                            request.isForMainFrame&&!isOfficial(request.url)
+                        override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean {
+                            val blocked=request.isForMainFrame&&!isOfficial(request.url)
+                            if(blocked)github.zerorooot.nap511.y115.UnifiedLog.event("web_login","navigation_blocked")
+                            return blocked
+                        }
                         override fun onPageStarted(view:WebView?,url:String?,favicon:Bitmap?){loading=true;github.zerorooot.nap511.y115.UnifiedLog.event("web_login","page_start")}
                         override fun onPageFinished(view:WebView?,url:String?){
                             loading=false

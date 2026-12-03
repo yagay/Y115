@@ -212,6 +212,7 @@ class MagnetActivity : ComponentActivity() {
         message="请选择需要离线的文件"
     }
     private fun inspectMagnet(link:String) = runTask {
+        UnifiedLog.event("magnet","lookup_start")
         unresolvedLink=null;lookupSucceeded=false;localConflict=false;matchingTasks=emptyList()
         message="正在查询已有目录、云任务和种子索引；不会提交新任务"
         when(val result=MagnetLookup(this@MagnetActivity,repo,store,service).find(account,link,dest)){
@@ -315,6 +316,7 @@ class MagnetActivity : ComponentActivity() {
         load(touched)
     } } }
     private fun play(startId: String? = null) = runTask {
+        UnifiedLog.event("magnet","play_request")
         val item = record
         check(item!=null || existingResource!=null){"没有活动文件列表"}
         val session=SessionGuard.capture(account)

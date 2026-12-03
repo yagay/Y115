@@ -391,9 +391,9 @@ fun AppNavHost(
             }
 
             entry<Route.LogScreen> {
-                val logViewModel: LogViewModel = viewModel()
-                LogScreen(isDualPane = isExpandedScreen, viewModel = logViewModel) {
-                    onOpenDrawer()
+                androidx.compose.runtime.LaunchedEffect(Unit){
+                    context.startActivity(android.content.Intent(context,github.zerorooot.nap511.y115.DiagnosticsActivity::class.java))
+                    onPopBack()
                 }
             }
 

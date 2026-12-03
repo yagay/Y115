@@ -80,8 +80,10 @@ object UnifiedLog {
     fun network(group:String)=Interceptor{chain->
         val request=chain.request()
         val start=SystemClock.elapsedRealtime()
-        val action="site"+LogSafety.site(request.url.host)+"."+LogSafety.operation(request.url.pathSegments,
-            request.url.queryParameter("ct"),request.url.queryParameter("ac"))+"."+LogSafety.symbol(request.method)
+        val invocation=request.tag(retrofit2.Invocation::class.java)
+        val operation=invocation?.method()?.name?.let(LogSafety::symbol) ?: LogSafety.operation(request.url.pathSegments,
+            request.url.queryParameter("ct"),request.url.queryParameter("ac"))
+        val action="site"+LogSafety.site(request.url.host)+"."+operation+"."+LogSafety.symbol(request.method)
         event(group,action+".start")
         try{chain.proceed(request).also{event(group,action,it.code,SystemClock.elapsedRealtime()-start)}}
         catch(t:Throwable){event(group,action,elapsed=SystemClock.elapsedRealtime()-start,error=t);throw t}

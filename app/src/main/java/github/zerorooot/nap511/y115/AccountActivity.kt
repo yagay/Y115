@@ -71,6 +71,7 @@ class AccountActivity:ComponentActivity() {
         credential=""
     }
     private fun switchTo(item:AccountSummary)=runTask{
+        UnifiedLog.event("account","switch_start")
         check(AccountRuntime.switching.compareAndSet(false,true)){"正在切换"}
         var staged=false
         try {
@@ -89,6 +90,7 @@ class AccountActivity:ComponentActivity() {
             staged=true
             credential=""
             status="正在重新启动应用"
+            UnifiedLog.event("account","switch_staged")
             ProcessPhoenix.triggerRebirth(this@AccountActivity)
         } finally {if(!staged)AccountRuntime.switching.set(false)}
     }
