@@ -38,6 +38,7 @@ class TorrentTaskActivity : ComponentActivity() {
     private var cid = "0"
     private var job: Job? = null
     private var uploaded = false
+    private var uploadedHash = ""
     private val source: Uri? get() = intent.data
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,6 +53,7 @@ class TorrentTaskActivity : ComponentActivity() {
                         Text(status)
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (!busy && torrent == null && !uploaded) Button(onClick = { source?.let(::parse) }) { Text("上传并解析") }
+                        if (!busy && torrent == null && uploadedHash.isNotBlank()) TextButton(onClick = { retryParse() }) { Text("重新读取文件清单") }
                         TextButton(onClick = { job?.cancel(); finish() }) { Text("关闭") }
                     }
                 }
@@ -114,6 +116,8 @@ class TorrentTaskActivity : ComponentActivity() {
             val result = fileRepository.uploadFile(tmp, cid, name, "application/x-bittorrent")
             check(result.state) { result.message.ifBlank { "种子上传失败" } }
             uploaded = true
+            uploadedHash = localHash
+            github.zerorooot.nap511.y115.SeedIndex(this@TorrentTaskActivity).put(account,localHash,sha)
             status = "正在请求115解析"
             check(UserSessionManager.uid == account)
             val sign = fileRepository.getOfflineSign().sign
@@ -125,11 +129,18 @@ class TorrentTaskActivity : ComponentActivity() {
         } finally { tmp.delete() }
     }
 
+    private fun retryParse() = runTask {
+        torrent = github.zerorooot.nap511.y115.SeedIndex(this@TorrentTaskActivity).resolve(fileRepository,account,uploadedHash)
+        check(torrent != null) { "115尚未返回清单，请稍后重新读取或从网盘打开种子" }
+        status = "请选择需要离线的文件"
+    }
+
     private fun submit(hash: String, path: String, wanted: String) = runTask {
         check(account.isNotBlank() && UserSessionManager.uid == account) { "账号已切换" }
         check(hash.isNotBlank() && wanted.isNotBlank())
         val result = fileRepository.addOfflineTorrentTask(hash, wanted, path, account, fileRepository.getOfflineSign().sign)
         check(result.state) { result.errorMsg.ifBlank { result.message } }
+        uploadedHash = ""
         status = "已提交所选文件，请到离线任务查看进度和在线播放"
     }
 }

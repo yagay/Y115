@@ -594,6 +594,7 @@ class VideoActivity : AppCompatActivity() {
 
         override fun onPrepared(url: String?, vararg objects: Any?) {
             super.onPrepared(url, *objects)
+            github.zerorooot.nap511.y115.DiagnosticReport.event(this@VideoActivity,"player","prepared")
             viewModel.onEpisodeLoaded()
             if (pendingResumeMs > 0) {
                 val manager = videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
@@ -608,6 +609,7 @@ class VideoActivity : AppCompatActivity() {
         }
 
         override fun onPlayError(url: String?, vararg objects: Any?) {
+            github.zerorooot.nap511.y115.DiagnosticReport.event(this@VideoActivity,"player","play_error")
             viewModel.onEpisodeLoadError()
             // 如果验证码弹窗正在显示，忽略播放错误回调，避免在验证码处理过程中退出 Activity
             if (captchaDialog?.isShowing == true) {

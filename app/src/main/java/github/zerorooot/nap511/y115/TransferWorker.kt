@@ -48,7 +48,10 @@ class TransferWorker @AssistedInject constructor(
             else ForegroundInfo(notificationId,notification)
     }
     override suspend fun getForegroundInfo() = info()
-    private fun failure(reason: String) = Result.failure(workDataOf("message" to reason.take(500)))
+    private fun failure(reason: String):Result {
+        DiagnosticReport.event(applicationContext,"transfer","failed")
+        return Result.failure(workDataOf("message" to reason.take(500)))
+    }
     override suspend fun doWork(): Result {
         val account = inputData.getString("account").orEmpty()
         val uri = inputData.getString("uri")?.let(Uri::parse) ?: return failure("文件位置缺失")
@@ -74,6 +77,7 @@ class TransferWorker @AssistedInject constructor(
                         setForegroundAsync(info(bytes,total,"下载 ${bytes/1048576} MiB"))
                     }
                 }
+                DiagnosticReport.event(applicationContext,"transfer","download_complete")
                 Result.success(workDataOf("message" to "下载完成","bytes" to count))
             } else if (type == "upload") {
                 // A killed upload may already have succeeded remotely. Never silently resubmit it.
@@ -94,6 +98,7 @@ class TransferWorker @AssistedInject constructor(
                     val result = repo.uploadFile(tmp,cid,title,applicationContext.contentResolver.getType(uri) ?: "application/octet-stream")
                     check(result.state) { result.message.ifBlank { "上传失败，请检查网盘" } }
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(cid)
+                    DiagnosticReport.event(applicationContext,"transfer","upload_complete")
                     Result.success(workDataOf("message" to "上传完成"))
                 } finally { tmp.delete() }
             } else failure("未知任务")

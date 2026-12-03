@@ -60,6 +60,9 @@ class MagnetActivity : ComponentActivity() {
     private var job: Job? = null
     private val prefs by lazy { getSharedPreferences("y115_filter", 0) }
     private var expectedSeedHash = ""
+    private var cachedTorrent by mutableStateOf<TorrentFileBean?>(null)
+    private var matchingTasks by mutableStateOf(emptyList<PreviewTaskState>())
+    private var showMatches by mutableStateOf(false)
     private val seedPicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if(uri != null && expectedSeedHash.isNotBlank()) {
             startActivity(Intent(this,github.zerorooot.nap511.ui.activity.TorrentTaskActivity::class.java)
@@ -164,6 +167,39 @@ class MagnetActivity : ComponentActivity() {
         message = "$status · 已发现 ${entries.size} 个文件" +
             if (scan.truncated) "（达到扫描上限）" else ""
     }
+    private fun inspectMagnet(link:String) = runTask {
+        val hash=MagnetIdentity.hash(link)
+        check(hash.isNotBlank() && account.isNotBlank() && UserSessionManager.uid==account) { "请先登录并输入有效磁力" }
+        val previous=store.records(account).firstOrNull{it.hash==hash && it.parent==dest}
+        if(previous!=null && service.owned(previous)) {
+            openRecord(previous.copy(touched=System.currentTimeMillis()).also(store::put))
+            load(record!!)
+            return@runTask
+        }
+        message="查询115现有离线任务和已验证的种子索引（不会提交新任务）"
+        matchingTasks=service.existingTasks(account,hash)
+        if(matchingTasks.isNotEmpty()) {
+            showMatches=true
+            message="找到已有离线资源，不需要立即重复提交"
+            DiagnosticReport.event(this@MagnetActivity,"magnet","existing_task")
+            return@runTask
+        }
+        cachedTorrent=SeedIndex(this@MagnetActivity).resolve(repo,account,hash)
+        if(cachedTorrent!=null) {
+            message="已取得匹配的种子清单，可以在提交前过滤"
+            DiagnosticReport.event(this@MagnetActivity,"magnet","seed_hit")
+        } else {
+            message="本次有限范围内未找到现有任务或可解析种子；可选择匹配种子，或明确提交云下载"
+            DiagnosticReport.event(this@MagnetActivity,"magnet","metadata_unavailable")
+        }
+    }
+    private fun submitCachedTorrent(hash:String,path:String,wanted:String) = runTask {
+        check(UserSessionManager.uid==account && hash.isNotBlank() && wanted.matches(Regex("[0-9]+(,[0-9]+)*"))) { "账号或选择无效" }
+        val result=repo.addOfflineTorrentTask(hash,wanted,path,account,repo.getOfflineSign().sign)
+        check(result.state){result.errorMsg.ifBlank{result.message}}
+        message="已提交选中的种子文件，请在离线任务查看；保存位置由115种子接口决定"
+        DiagnosticReport.event(this@MagnetActivity,"magnet","selected_submit")
+    }
     private fun submit(link: String) = runTask {
         message = "提交云下载；不会自动删除原有网盘文件"
         val item = service.prepare(account, link, dest)
@@ -260,7 +296,7 @@ class MagnetActivity : ComponentActivity() {
                 if (record == null) {
                     OutlinedTextField(value = input, onValueChange = { input = it }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
-                    Text("目标目录 ID：$dest · 普通磁力先云下载再过滤")
+                    Text("目标目录 ID：$dest · 优先查询已有资源或匹配种子")
                     if (account.isBlank() || UserSessionManager.uid != account) TextButton(onClick = {
                         startActivity(Intent(this@MagnetActivity, github.zerorooot.nap511.MainActivity::class.java)); finish()
                     }) { Text("打开网盘登录") }
@@ -270,7 +306,8 @@ class MagnetActivity : ComponentActivity() {
                         })
                     }) { Text("账号验证") }
                     if (links.size == 1) {
-                        Button(onClick = { submit(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("云下载后过滤") }
+                        Button(onClick = { inspectMagnet(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("查询已有资源 / 预解析") }
+                        OutlinedButton(onClick = { submit(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("云下载后过滤（新建任务）") }
                         OutlinedButton(enabled = !busy && MagnetIdentity.hash(links.first()).isNotBlank(), onClick = {
                             expectedSeedHash = MagnetIdentity.hash(links.first())
                             seedPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))
@@ -286,7 +323,13 @@ class MagnetActivity : ComponentActivity() {
                     Text("仅清理已确认完成、归属匹配且过期的独立目录；未选文件也会进入回收站。默认关闭。", style = MaterialTheme.typography.bodySmall)
                     LazyColumn(Modifier.weight(1f)) {
                         if (links.size > 1) items(links) { link ->
-                            TextButton(enabled = !busy && account.isNotBlank(), onClick = { submit(link) }) { Text(link.take(90)) }
+                            Column {
+                                Text(link.take(90),style=MaterialTheme.typography.bodySmall)
+                                Row {
+                                    TextButton(enabled = !busy && account.isNotBlank(), onClick = { inspectMagnet(link) }) { Text("查询") }
+                                    TextButton(enabled = !busy && account.isNotBlank(), onClick = { submit(link) }) { Text("云下载") }
+                                }
+                            }
                         }
                         item { Text("历史临时目录", style = MaterialTheme.typography.titleMedium) }
                         items(records, key = { it.cid }) { item ->
@@ -376,6 +419,29 @@ class MagnetActivity : ComponentActivity() {
             text = { Text("不会删除网盘目录或取消云下载。再次提交同一磁力可能消耗配额，请先检查现有任务。") },
             confirmButton = { TextButton(onClick = { store.remove(item); updateRecords(); forgetRecord = null }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
+        cachedTorrent?.let { bean ->
+            github.zerorooot.nap511.ui.dialog.CreateSelectTorrentFileDialog(bean) { hash,path,wanted ->
+                cachedTorrent=null
+                if(wanted.isNotBlank()) submitCachedTorrent(hash,path,wanted)
+            }
+        }
+        if(showMatches) AlertDialog(onDismissRequest={showMatches=false},
+            title={Text("已有115离线任务")},
+            text={Column {
+                Text("仅查询，不会自动移动或清理原有文件。")
+                matchingTasks.take(10).forEach { item ->
+                    val task=item.task
+                    Text(task.name,style=MaterialTheme.typography.bodyMedium)
+                    val cid=task.fileId.takeIf{it.matches(Regex("[0-9]{1,32}")) && it!="0"}
+                    Text(if(item.type==OfflineTaskType.CompletedList) "已完成" else "下载中 ${task.percentDone.toInt()}%")
+                    if(cid!=null) TextButton(onClick={
+                        showMatches=false
+                        startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.MainActivity::class.java)
+                            .setAction(Intent.ACTION_VIEW).setData(android.net.Uri.parse("nap511://detail/jump?param=$cid")))
+                    }) {Text("打开已有资源目录")}
+                }
+            }},
+            confirmButton={TextButton(onClick={showMatches=false}){Text("关闭")}})
         if (showSave) AlertDialog(onDismissRequest = { showSave = false }, title = { Text("保存选中文件？") },
             text = { Text("移动到目标目录，不保留子目录结构。未选文件仍留在临时目录。") },
             confirmButton = { TextButton(onClick = { showSave = false; save() }) { Text("确认") } },

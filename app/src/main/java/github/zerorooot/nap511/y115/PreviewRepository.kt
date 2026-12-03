@@ -31,6 +31,24 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         return false
     }
+    suspend fun existingTasks(account:String,hash:String):List<PreviewTaskState> {
+        requireAccount(account)
+        require(hash.matches(Regex("[0-9a-fA-F]{40}")))
+        val sign=repo.getOfflineSign().sign
+        check(sign.isNotBlank()) { "无法获取115签名" }
+        val matches=mutableListOf<PreviewTaskState>()
+        for(type in listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList)) {
+            for(page in 1..5) {
+                requireAccount(account)
+                val result=repo.getOfflineTaskList(account,sign,page,type)
+                check(result.state) { "读取离线任务失败" }
+                matches.addAll(result.tasks.filter{it.infoHash.equals(hash,true)}.map{PreviewTaskState(it,type)})
+                if(result.tasks.isEmpty() || (result.pageCount>0 && page>=result.pageCount))break
+            }
+        }
+        requireAccount(account)
+        return matches.distinctBy { it.task.infoHash+":"+it.task.fileId+":"+it.task.wpPathId+":"+it.type.name }
+    }
     suspend fun prepare(account: String, magnet: String, dest: String): PreviewRecord = submitLock.withLock {
         requireAccount(account)
         val hash = MagnetIdentity.hash(magnet)
