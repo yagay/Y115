@@ -102,10 +102,13 @@ class VideoErrorInterceptor(
             } catch (e: Exception) {
                 ""
             }
+            // Some CDNs label valid HLS playlists as text/plain.
+            if (response.isSuccessful && errorBody.trimStart('\uFEFF', ' ', '\r', '\n', '\t').startsWith("#EXTM3U")) return response
             // 回调业务层通知（比如提取 JSON 里的 code 和 msg）
             if (onErrorCallback.invoke(url, contentType, errorBody)) {
                 // 这会让 ExoPlayer 在 open() 阶段直接捕获网络源头错误，阻止其继续尝试解码 JSON/HTML
-                throw HandledVideoException("Invalid video Content-Type: '$contentType', Error Body: $errorBody")
+                response.close()
+                throw HandledVideoException("Invalid video Content-Type: '$contentType'")
             }
         }
 
@@ -131,7 +134,12 @@ class VideoErrorInterceptor(
 }
 
 fun parseOssErrorWithDom(xmlString: String): OssError {
-    val factory = DocumentBuilderFactory.newInstance()
+    val factory = DocumentBuilderFactory.newInstance().apply {
+        setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        setFeature("http://xml.org/sax/features/external-general-entities", false)
+        setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+        isExpandEntityReferences = false
+    }
     val builder = factory.newDocumentBuilder()
     val doc = builder.parse(xmlString.byteInputStream())
     doc.documentElement.normalize()

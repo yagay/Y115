@@ -76,7 +76,8 @@ data class VideoInfoBean(
     val index: Int = -1,
 
     @SerializedName("download_url")
-    private val rawDownloadUrl: Any? = null
+    private val rawDownloadUrl: Any? = null,
+    val sourceMode: String = ""
 ) {
     val downloadUrl: String
         get() = when (rawDownloadUrl) {

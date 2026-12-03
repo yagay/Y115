@@ -141,10 +141,9 @@ class MagnetActivity : ComponentActivity() {
         check(chosen.isNotEmpty()) { "没有可播放的已选视频" }
         val first = chosen.first()
         val cfg = settings.settingUiStateFlow.first { it.isLoaded }
-        val video = if (cfg.videoLinkMode) repo.video(first.file.pickCode).copy(index = 0) else
-            VideoInfoBean(index = 0, fileName = first.file.name, pickCode = first.file.pickCode,
-                fileId = first.file.fileId, parentId = first.parent, fileSize = first.file.size,
-                videoUrl = "http://115.com/api/video/m3u8/${first.file.pickCode}.m3u8")
+        val video = PlaybackResolver(repo).resolve(
+            VideoBean(pickCode = first.file.pickCode, fileId = first.file.fileId, name = first.file.name),
+            0, forceTranscode = cfg.videoLinkMode).copy(parentId = first.parent, fileSize = first.file.size)
         val params = LaunchVideoParams(video, VideoAttributeBean(isAutoRotate = cfg.autoRotateEnabled,
             videoLinkMode = cfg.videoLinkMode, autoJumpRetry = cfg.autoJumpRetry, hideLoading = cfg.hideLoadingView,
             positionAfterAt = cfg.positionAfterAt, automaticSubtitle = cfg.automaticSubtitle, videoRepeatMode = cfg.videoRepeatMode),

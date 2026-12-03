@@ -371,6 +371,7 @@ class VideoActivity : AppCompatActivity() {
                                     currentOrientationState = OrientationState.PENDING
                                     videoPlayer.hideAllDrawers()
                                 }
+                                pendingResumeMs = event.resumePositionMs
                                 videoPlayer.playNext(event.videoUrl, event.title)
                                 if (event.videoUrl.isEmpty()) {
                                     toastProvider.showToast("获取视频链接失败，视频可能被删除，请刷新重试！")
@@ -568,6 +569,8 @@ class VideoActivity : AppCompatActivity() {
     /**
      * GSYVideoPlayer 播放器全局异常错误监听回调
      */
+    private var pendingResumeMs = 0L
+
     private val gSYErrorCallBack = object : GSYSampleCallBack() {
         /**
          * 播放完成回调（GSY 在 AUTO_COMPLETE 态回调，仅当前 media listener 会收到）
@@ -592,6 +595,11 @@ class VideoActivity : AppCompatActivity() {
         override fun onPrepared(url: String?, vararg objects: Any?) {
             super.onPrepared(url, *objects)
             viewModel.onEpisodeLoaded()
+            if (pendingResumeMs > 0) {
+                val manager = videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
+                (manager?.mediaPlayer as? ExoPlayer)?.seekTo(pendingResumeMs)
+                pendingResumeMs = 0L
+            }
             val rawW = videoPlayer.currentVideoWidth
             val rawH = videoPlayer.currentVideoHeight
             if (rawW > 0 && rawH > 0) {
@@ -618,7 +626,7 @@ class VideoActivity : AppCompatActivity() {
             super.onPlayError(url, objects)
             // 解析错误码获取对应中文或可读性强的错误描述
             val errorStatus =
-                if (objects[2] != null && videoPlayer.gsyVideoManager.player is Exo2PlayerManager) {
+                if (objects.getOrNull(2) is Int && videoPlayer.gsyVideoManager.player is Exo2PlayerManager) {
                     val code = (objects[2] as Int)
                     VideoErrorMapper.getErrorMessage(code)
                 } else {
@@ -626,7 +634,9 @@ class VideoActivity : AppCompatActivity() {
                 }
             val title = viewModel.uiState.value.videoInfo?.fileName ?: ""
             XLog.e("$title 播放失败 $errorStatus")
-            viewModel.back(videoPlayer.currentPositionWhenPlaying, errorStatus)
+            if (!viewModel.rePlayNewVideo(videoPlayer.currentPositionWhenPlaying)) {
+                viewModel.back(videoPlayer.currentPositionWhenPlaying, errorStatus)
+            }
         }
     }
 

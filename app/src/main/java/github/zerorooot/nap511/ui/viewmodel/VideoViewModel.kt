@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.MediaType
 import java.io.File
 import javax.inject.Inject
@@ -62,7 +64,8 @@ sealed class VideoUiEvent {
     data class PlayNext(
         val videoUrl: String,
         val title: String,
-        val isEpisodeSwitch: Boolean = true
+        val isEpisodeSwitch: Boolean = true,
+        val resumePositionMs: Long = 0L
     ) : VideoUiEvent()
 
     /** 显示 Toast 提示消息事件 */
@@ -356,8 +359,9 @@ class VideoViewModel @Inject constructor(
     private val videoHistoryMap = mutableMapOf<String, VideoBean>()
 
     /** 标记是否正在重新加载获取新视频地址，防止重复发起 */
-    @Volatile
-    private var isReloadingVideo = false
+    private val reloadingVideo = AtomicBoolean(false)
+    private var retriesForEpisode = 0
+    private val playbackResolver by lazy { github.zerorooot.nap511.y115.PlaybackResolver(fileRepository) }
 
     /** 进入视频播放页面时的初始星标状态快照 (fileId -> isStar)，用于状态抵消与差分计算 */
     private val initialStarMap = mutableMapOf<String, Boolean>()
@@ -372,6 +376,7 @@ class VideoViewModel @Inject constructor(
      */
     fun initParams(params: LaunchVideoParams) {
         lastEmittedTargetLandscape = null
+        retriesForEpisode = 0
         launchVideoParams = params
         videoList.clear()
         videoList.addAll(params.videoList)
@@ -446,7 +451,7 @@ class VideoViewModel @Inject constructor(
     ) {
         // 防抖与重复点击拦截：正在加载中或已处于目标集，直接忽略，避免死锁假死
         // —— 拆为两条判定：单集循环重播/回绕当前集需要放行「同索引」这一条，加载中则一律拦截
-        if (_uiState.value.isLoadingEpisode) return
+        if (_uiState.value.isLoadingEpisode || reloadingVideo.get()) return
         if (!allowSameIndex && targetIndex == _uiState.value.fileBeanIndex) return
         // 仅手动切集才清零循环闸门：自动动作自身不清零，否则防紧密循环会自我失效
         if (!autoTriggered) lastAutoRepeatAtMs = 0L
@@ -482,6 +487,7 @@ class VideoViewModel @Inject constructor(
             _uiState.update { it.copy(isLoadingEpisode = false) }
             return
         }
+        retriesForEpisode = 0
         val videoName = fileBean.name
         val listSize = videoList.size
         _uiState.update { currentState ->
@@ -499,27 +505,13 @@ class VideoViewModel @Inject constructor(
 
         viewModelScope.launch {
             runCatching {
-                val pickCode = fileBean.pickCode
-                val name = fileBean.name
-                val video = if (videoLinkMode) {
-                    fileRepository.video(pickCode)
-                } else {
-                    // 直链模式初始宽高统一置 0，由底层解码器解析真实物理尺寸与旋转角度后精准自适应
-                    VideoInfoBean(
-                        width = 0,
-                        height = 0,
-                        index = targetIndex,
-                        fileName = name,
-                        pickCode = pickCode,
-                        videoUrl = "http://115.com/api/video/m3u8/${pickCode}.m3u8"
-                    )
-                }
+                val video = playbackResolver.resolve(fileBean, targetIndex, forceTranscode = videoLinkMode)
                 _uiState.update {
                     it.copy(videoInfo = video)
                 }
                 _uiEvent.emit(
                     VideoUiEvent.PlayNext(
-                        video.videoUrl,
+                        video.videoUrl.ifBlank { video.downloadUrl },
                         video.fileName,
                         isEpisodeSwitch = true
                     )
@@ -531,6 +523,7 @@ class VideoViewModel @Inject constructor(
                     emitOrientationRequestIfNeed(visualWidth, visualHeight)
                 }
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 XLog.e("加载视频失败 pickCode: ${fileBean.pickCode}", e)
                 toastProvider.showToast("加载视频失败，请重试")
                 // 防假死：网络异常时重置 loading 状态
@@ -674,26 +667,38 @@ class VideoViewModel @Inject constructor(
     /**
      * 当视频地址错误或失效时，重新从服务器获取新链接并重新播放
      */
-    fun rePlayNewVideo() {
-        if (isReloadingVideo) return
-        isReloadingVideo = true
-        toastProvider.showToast("视频地址错误！正在重新获取新链接")
+    fun rePlayNewVideo(positionMs: Long = 0L): Boolean {
+        if (!autoJumpRetry) return false
+        if (!reloadingVideo.compareAndSet(false, true)) return true
+        if (retriesForEpisode >= 2) {
+            reloadingVideo.set(false)
+            return false
+        }
+        retriesForEpisode++
+        val currentIndex = _uiState.value.fileBeanIndex
+        val file = videoList.getOrNull(currentIndex)
+        if (file == null) {
+            reloadingVideo.set(false)
+            return false
+        }
         viewModelScope.launch {
             try {
-                val currentInfo = _uiState.value.videoInfo ?: return@launch
-                val video = fileRepository.video(currentInfo.pickCode)
-                _uiEvent.emit(
-                    VideoUiEvent.PlayNext(
-                        videoUrl = video.downloadUrl,
-                        title = video.fileName.ifBlank { "获取视频链接失败，视频可能被删除，请刷新重试" },
-                        isEpisodeSwitch = false
-                    )
-                )
-            } catch (_: Exception) {
+                _uiState.update { it.copy(isLoadingEpisode = true) }
+                toastProvider.showToast("播放失败，正在重新解析115转码流")
+                val video = playbackResolver.resolve(file, currentIndex, forceTranscode = true)
+                if (_uiState.value.fileBeanIndex != currentIndex) return@launch
+                _uiState.update { it.copy(videoInfo = video) }
+                _uiEvent.emit(VideoUiEvent.PlayNext(video.videoUrl, video.fileName,
+                    isEpisodeSwitch = false, resumePositionMs = positionMs.coerceAtLeast(0)))
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                _uiState.update { it.copy(isLoadingEpisode = false) }
+                toastProvider.showToast("重新获取播放地址失败，请重试")
             } finally {
-                isReloadingVideo = false
+                reloadingVideo.set(false)
             }
         }
+        return true
     }
 
     /**
@@ -822,18 +827,9 @@ class VideoViewModel @Inject constructor(
     fun handleInterceptorError(
         currentPositionMs: Long, url: String, contentType: MediaType, errorBody: String
     ): Boolean {
-        XLog.e(
-            "GSY Player 网络请求 $url 失败: [$contentType] -> Body: ${
-                errorBody.replace(
-                    "\n", ""
-                )
-            }"
-        )
+        XLog.e("GSY Player 请求失败，内容类型：$contentType")
         if (errorBody.isEmpty()) {
-            if (!videoLinkMode && autoJumpRetry) {
-                rePlayNewVideo()
-                return true
-            }
+            if (rePlayNewVideo(currentPositionMs)) return true
 
             back(
                 currentPositionMs = currentPositionMs,

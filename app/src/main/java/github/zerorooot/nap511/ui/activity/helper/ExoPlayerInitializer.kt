@@ -20,6 +20,11 @@ object ExoPlayerInitializer {
         onErrorInterceptor: (url: String, contentType: MediaType, errorBody: String) -> Boolean
     ) {
         val customOkHttpClient = OkHttpClient.Builder()
+            .addNetworkInterceptor { chain ->
+                val req = chain.request()
+                val trusted = req.url.isHttps && (req.url.host == "115.com" || req.url.host.endsWith(".115.com"))
+                chain.proceed(if (trusted) req else req.newBuilder().removeHeader("Cookie").build())
+            }
             .addInterceptor(VideoErrorInterceptor { url, contentType, errorBody ->
                 onErrorInterceptor(url, contentType, errorBody)
             })

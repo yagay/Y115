@@ -239,19 +239,9 @@ class FileOpener(
         val settings = settingUiState()
         val video = withContext(Dispatchers.IO) {
             try {
-                if (settings.videoLinkMode) {
-                    fileRepository.video(fileBean.pickCode).copy(index = fileBeanIndex)
-                } else {
-                    // 直链模式初始宽高统一置 0，由底层解码器解析真实物理尺寸与旋转角度后精准自适应
-                    VideoInfoBean(
-                        width = 0,
-                        height = 0,
-                        index = fileBeanIndex,
-                        fileName = fileBean.name,
-                        pickCode = fileBean.pickCode,
-                        videoUrl = "http://115.com/api/video/m3u8/${fileBean.pickCode}.m3u8"
-                    )
-                }
+                github.zerorooot.nap511.y115.PlaybackResolver(fileRepository).resolve(
+                    VideoBean(pickCode = fileBean.pickCode, fileId = fileBean.fileId, name = fileBean.name),
+                    fileBeanIndex, forceTranscode = settings.videoLinkMode)
             } catch (e: CancellationException) {
                 // 页面离开导致的协程取消不是业务失败：原样抛出，交给协程层收尾，
                 // 否则会被下面的 Exception 分支吞成 video == null，误弹「获取视频播放信息失败」
