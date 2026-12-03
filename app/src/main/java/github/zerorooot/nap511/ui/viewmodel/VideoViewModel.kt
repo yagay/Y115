@@ -371,6 +371,10 @@ class VideoViewModel @Inject constructor(
     private var lastPrefetchMs=0L
     private var loadGeneration=0L
     private var lastStablePosition=0L
+    // Manual source selection applies only to the current episode.
+    var manualPlaybackSource:String?=null
+        private set
+    private var manualSwitching=false
     private val playbackResolver by lazy { github.zerorooot.nap511.y115.PlaybackResolver(fileRepository) }
 
     /** 进入视频播放页面时的初始星标状态快照 (fileId -> isStar)，用于状态抵消与差分计算 */
@@ -392,6 +396,8 @@ class VideoViewModel @Inject constructor(
         lastStablePosition=0
         lastEmittedTargetLandscape = null
         retriesForEpisode = 0
+        manualPlaybackSource=null
+        manualSwitching=false
         launchVideoParams = params
         videoList.clear()
         videoList.addAll(params.videoList)
@@ -495,6 +501,8 @@ class VideoViewModel @Inject constructor(
      */
     private fun loadVideoAt(targetIndex: Int) {
         val generation=++loadGeneration
+        manualPlaybackSource=null
+        manualSwitching=false
         stopMediaPrefetch()
         lastStablePosition=0L
         // Let an in-flight prefetch of the requested file finish; cancel unrelated work.
@@ -689,7 +697,47 @@ class VideoViewModel @Inject constructor(
     /**
      * 当视频地址错误或失效时，重新从服务器获取新链接并重新播放
      */
+    fun selectPlaybackSource(source:String,positionMs:Long) {
+        if(source!="original"&&source!="transcode")return
+        if(manualSwitching||reloadingVideo.get()||_uiState.value.isLoadingEpisode){
+            toastProvider.showToast("视频正在加载，请稍后再切换")
+            return
+        }
+        val index=_uiState.value.fileBeanIndex
+        val file=videoList.getOrNull(index)?:return
+        if(_uiState.value.videoInfo?.sourceMode==source){
+            manualPlaybackSource=source
+            return
+        }
+        val generation=++loadGeneration
+        manualSwitching=true
+        stopMediaPrefetch();prefetchJob?.cancel()
+        _uiState.update{it.copy(isLoadingEpisode=true)}
+        val resume=positionMs.coerceAtLeast(0)
+        viewModelScope.launch{
+            try{
+                val info=withTimeoutOrNull(20000){
+                    playbackResolver.resolve(file,index,forceTranscode=source=="transcode",fresh=true,originalOnly=source=="original")
+                }?:error("获取画质地址超时")
+                if(generation!=loadGeneration||_uiState.value.fileBeanIndex!=index)return@launch
+                manualPlaybackSource=source
+                retriesForEpisode=0
+                _uiState.update{it.copy(videoInfo=info)}
+                github.zerorooot.nap511.y115.UnifiedLog.event("player",if(source=="original")"quality_original" else "quality_transcode")
+                _uiEvent.emit(VideoUiEvent.PlayNext(info.videoUrl,info.fileName,isEpisodeSwitch=false,resumePositionMs=resume))
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                if(generation==loadGeneration){
+                    _uiState.update{it.copy(isLoadingEpisode=false)}
+                    github.zerorooot.nap511.y115.UnifiedLog.event("player","quality_source_failed",error=e)
+                    toastProvider.showToast("无法切换播放来源，保留当前视频")
+                }
+            }finally{if(generation==loadGeneration)manualSwitching=false}
+        }
+    }
+
     fun rePlayNewVideo(positionMs: Long = 0L): Boolean {
+        if(manualSwitching)return true
         if (!autoJumpRetry) return false
         if (!reloadingVideo.compareAndSet(false, true)) return true
         if (retriesForEpisode >= 2) {
@@ -713,8 +761,10 @@ class VideoViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 _uiState.update { it.copy(isLoadingEpisode = true) }
-                toastProvider.showToast("播放失败，正在重新解析115转码流")
-                val video = withTimeoutOrNull(20000) { playbackResolver.resolve(file, currentIndex, forceTranscode = true,fresh=true) }
+                val manual=manualPlaybackSource
+                val force=manual=="transcode" || (manual==null && (videoLinkMode || retriesForEpisode>=2 || _uiState.value.videoInfo?.sourceMode=="transcode"))
+                toastProvider.showToast(if(force)"播放失败，正在重新解析115转码流" else "播放失败，正在重新获取原画地址")
+                val video = withTimeoutOrNull(20000) { playbackResolver.resolve(file, currentIndex, forceTranscode = force,fresh=true,originalOnly=manual=="original" || !force) }
                     ?: error("重新解析超时")
                 if (generation!=loadGeneration || _uiState.value.fileBeanIndex != currentIndex) return@launch
                 _uiState.update { it.copy(videoInfo = video) }

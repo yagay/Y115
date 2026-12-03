@@ -26,13 +26,14 @@ class PlaybackResolver(private val repo:FileRepository) {
         val url=raw.toHttpUrlOrNull()?:return ""
         return if(url.isHttps)raw else if(url.host=="115.com"||url.host.endsWith(".115.com"))url.newBuilder().scheme("https").build().toString() else ""
     }
-    suspend fun resolve(file:VideoBean,index:Int,forceTranscode:Boolean=false,fresh:Boolean=false):VideoInfoBean=withContext(Dispatchers.IO) {
+    suspend fun resolve(file:VideoBean,index:Int,forceTranscode:Boolean=false,fresh:Boolean=false,originalOnly:Boolean=false):VideoInfoBean=withContext(Dispatchers.IO) {
         require(file.pickCode.isNotBlank()){"视频提取码缺失"}
         val key=Key(session(),file.pickCode,file.fileId,forceTranscode)
         val lock=locks[(key.hashCode() and Int.MAX_VALUE)%locks.size]
         lock.withLock {
             check(session()==key.session){"账号凭证已变化"}
-            if(!fresh)cache.get(key)?.let{return@withLock it.copy(index=index,fileName=file.name.ifBlank{it.fileName})}
+            require(!originalOnly||!forceTranscode)
+            if(!fresh)cache.get(key)?.takeIf{!originalOnly||it.sourceMode=="original"}?.let{return@withLock it.copy(index=index,fileName=file.name.ifBlank{it.fileName})}
             else cache.remove(key)
             val fallback=VideoInfoBean(index=index,fileName=file.name,pickCode=file.pickCode,fileId=file.fileId,
                 videoUrl="https://115.com/api/video/m3u8/${file.pickCode}.m3u8",sourceMode="transcode")
@@ -45,6 +46,7 @@ class PlaybackResolver(private val repo:FileRepository) {
                     cache.put(key,result);return@withLock result
                 }
             }
+            check(!originalOnly){"无法获取原画地址，未切换转码"}
             val parsed=try{repo.video(file.pickCode)}catch(e:CancellationException){throw e}catch(_:Exception){null}
             check(session()==key.session){"账号凭证已变化"}
             val address=parsed?.let{secureAddress(it.videoUrl)}.orEmpty()
