@@ -112,6 +112,7 @@
             android:theme="@style/Theme.Nap511" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".y115.AccountActivity" android:exported="false" android:theme="@style/Theme.Nap511" />
         <activity android:name=".y115.OpenAuthorizationActivity" android:exported="false" android:theme="@style/Theme.Nap511" />
+        <activity android:name=".y115.DiagnosticsActivity" android:exported="false" android:theme="@style/Theme.Nap511" />
         <activity android:name=".y115.TransferActivity" android:exported="false"
             android:theme="@style/Theme.Nap511" />
         <activity

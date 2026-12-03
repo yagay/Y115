@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1165,7 +1166,9 @@ fun LoginWebViewScreen(
             val name=pair.substringBefore('=').trim()
             name.takeIf{pair.contains('=')&&pair.substringAfter('=').isNotBlank()}
         }.toSet()
-        ready=names.containsAll(setOf("UID","CID","SEID"))
+        val next=names.containsAll(setOf("UID","CID","SEID"))
+        if(next!=ready)github.zerorooot.nap511.y115.UnifiedLog.event("login",if(next)"cookie_ready" else "cookie_missing")
+        ready=next
     }
     LaunchedEffect(web){
         if(web==null)return@LaunchedEffect
@@ -1181,6 +1184,7 @@ fun LoginWebViewScreen(
                 androidx.compose.material3.TextButton(onClick={loading=true;message="正在重新加载官网";web?.reload()}){Text("刷新网页")}
                 androidx.compose.material3.TextButton(onClick={
                     updateCookieState()
+                    github.zerorooot.nap511.y115.UnifiedLog.event("login",if(ready)"web_submit" else "web_missing_cookie")
                     if(!ready){message="未检测到完整登录凭证，请先在网页内完成登录"}
                     else{
                         val cookie=cookies.getCookie("https://my.115.com/").orEmpty()
@@ -1210,19 +1214,27 @@ fun LoginWebViewScreen(
                     cookies.setAcceptThirdPartyCookies(this,true)
                     webChromeClient=object:WebChromeClient(){
                         override fun onProgressChanged(view:WebView?,newProgress:Int){loading=newProgress<100}
+                        override fun onConsoleMessage(message:ConsoleMessage?):Boolean{
+                            if(message?.messageLevel()==ConsoleMessage.MessageLevel.ERROR)
+                                github.zerorooot.nap511.y115.UnifiedLog.event("web_login","javascript_error",code=message.lineNumber())
+                            return true
+                        }
                     }
                     webViewClient=object:WebViewClient(){
                         override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean =
                             request.isForMainFrame&&!isOfficial(request.url)
-                        override fun onPageStarted(view:WebView?,url:String?,favicon:Bitmap?){loading=true}
+                        override fun onPageStarted(view:WebView?,url:String?,favicon:Bitmap?){loading=true;github.zerorooot.nap511.y115.UnifiedLog.event("web_login","page_start")}
                         override fun onPageFinished(view:WebView?,url:String?){
                             loading=false
+                            github.zerorooot.nap511.y115.UnifiedLog.event("web_login","page_finish")
                             if(isOfficial(url?.let(android.net.Uri::parse)))updateCookieState()
                         }
                         override fun onReceivedError(view:WebView?,request:WebResourceRequest?,error:WebResourceError?){
+                            github.zerorooot.nap511.y115.UnifiedLog.event("web_login",if(request?.isForMainFrame==true)"main_error" else "resource_error",code=error?.errorCode)
                             if(request?.isForMainFrame==true){loading=false;message="官网加载失败，请检查网络或更新 Android System WebView 后刷新"}
                         }
                         override fun onReceivedHttpError(view:WebView?,request:WebResourceRequest?,errorResponse:WebResourceResponse?){
+                            github.zerorooot.nap511.y115.UnifiedLog.event("web_login","http_error",code=errorResponse?.statusCode)
                             if(request?.isForMainFrame==true){loading=false;message="官网请求失败（HTTP ${errorResponse?.statusCode ?: 0}），请刷新重试"}
                         }
                     }

@@ -79,6 +79,7 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
         super.onCreate()
         if (com.jakewharton.processphoenix.ProcessPhoenix.isPhoenixProcess(this)) return
 
+        github.zerorooot.nap511.y115.UnifiedLog.init(this)
         // Never load the old unscoped directory cache into a new account.
         FileCacheManager.init(File(this@NapApplication.cacheDir, "file_list_bootstrap/"+java.util.UUID.randomUUID().toString()))
 
@@ -101,9 +102,12 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
                     FileCacheManager.saveRequestCache = settings.saveRequestCache
                     UserSessionManager.init(cookie=cookie,uid=uid,requestLimitCount=settings.requestLimitCount.toIntOrNull() ?: 200)
                 } catch(e:Exception) {
+                    github.zerorooot.nap511.y115.UnifiedLog.event("account","startup_failed",error=e)
                     runtime.startupError.value=true
                     UserSessionManager.clearSession()
-                } finally {runtime.ready.value=true}
+                } finally {runtime.ready.value=true
+                    github.zerorooot.nap511.y115.UnifiedLog.event("account",if(runtime.startupError.value)"startup_error" else "ready")
+                }
             }
 
             // 持续同步 DataStore 中 saveRequestCache 设置至 FileCacheManager 单例
@@ -139,21 +143,14 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
     }
 
     fun initLog() {
-        //log
-        val build = LogConfiguration.Builder().tag("XLOG")
-            .addInterceptor(object : AbstractFilterInterceptor() {
-                override fun reject(log: LogItem?): Boolean {
-                    return !isLogEnabled
+        val build=LogConfiguration.Builder().tag("XLOG").addInterceptor(AutoTagInterceptor())
+            .addInterceptor(object:AbstractFilterInterceptor(){
+                override fun reject(log:LogItem?):Boolean {
+                    if(log!=null)github.zerorooot.nap511.y115.UnifiedLog.event("legacy","call")
+                    return true
                 }
-            })
-            .addInterceptor(AutoTagInterceptor())
-            .build()
-        val print = FilePrinter
-            .Builder(this.cacheDir.absolutePath)
-            .cleanStrategy(FileLastModifiedCleanStrategy(7 * 24 * 60 * 60 * 1000))
-            .flattener(ClassicFlattener())
-            .build()
-        XLog.init(build, AndroidPrinter(true), print);
+            }).build()
+        XLog.init(build,AndroidPrinter(true))
     }
 
 

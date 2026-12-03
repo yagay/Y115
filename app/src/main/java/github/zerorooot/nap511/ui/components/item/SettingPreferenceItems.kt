@@ -459,6 +459,7 @@ fun LazyListScope.maintenanceBackupPreferenceItems(
     onRestartApp: () -> Unit
 ) {
     item { PreferenceCategoryHeader("系统维护与高级诊断") }
+    item { PreferenceItem(title="诊断日志中心",summary="查看运行事件、导出日志、搜索及清理",onClick={onActionClick("Y115Diagnostics")}) }
     item {
         PreferenceItem(
             title = "终端命令页面",
