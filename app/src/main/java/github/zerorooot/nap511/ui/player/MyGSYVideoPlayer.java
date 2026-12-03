@@ -78,7 +78,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     private int mIntrinsicRotation = 0;
     private int mCustomRotation = 0;
 
-    long forwardRewindIncrementMs = 15000;
+    long forwardRewindIncrementMs = 10000;
     private TextView batteryTextView;
     private TextView timeTextView;
     private View layoutStatusInfo;
@@ -303,10 +303,8 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
 
     public void forwardOrRewind(long time) {
         long totalTimeDuration = getDuration();
-        mSeekTimePosition = (int) (getGSYVideoManager().getCurrentPosition() + time);
-        if (mSeekTimePosition > totalTimeDuration) {
-            mSeekTimePosition = totalTimeDuration;
-        }
+        if (totalTimeDuration <= 0 || !mHadPlay) return;
+        mSeekTimePosition = Math.max(0L, Math.min(totalTimeDuration, getGSYVideoManager().getCurrentPosition() + time));
         String seekTime = CommonUtil.stringForTime(mSeekTimePosition);
         String totalTime = CommonUtil.stringForTime(totalTimeDuration);
         getGSYVideoManager().seekTo(mSeekTimePosition);
@@ -433,15 +431,15 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     @Override
     public void touchDoubleUp(MotionEvent event) {
         float x = event.getX();
-        DisplayMetrics displayMetrics = mContext.getResources().getDisplayMetrics();
-        int screenWidth = displayMetrics.widthPixels;
+        int screenWidth = getWidth();
+        if (screenWidth <= 0) return;
 
         if (x <= screenWidth * 0.3) {
             forwardOrRewind(forwardRewindIncrementMs * (-1));
-        } else if (x > screenWidth * 0.3 && x < screenWidth * 0.6) {
+        } else if (x > screenWidth * 0.3 && x < screenWidth * 0.7) {
             if (!mHadPlay) return;
             clickStartIcon();
-        } else if (x >= screenWidth * 0.6) {
+        } else if (x >= screenWidth * 0.7) {
             forwardOrRewind(forwardRewindIncrementMs);
         }
     }

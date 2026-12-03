@@ -24,13 +24,14 @@ class PreviewCleanupWorker @AssistedInject constructor(
         if (state.uid.isBlank() || state.cookie.isBlank()) return Result.success()
         if (UserSessionManager.uid != state.uid) delay(1500)
         if (UserSessionManager.uid != state.uid) return Result.retry()
+        if (TransferGuard.active(applicationContext,state.uid)) return Result.success()
         val store = PreviewStore(applicationContext)
         val days = store.retention(state.uid)
         if (days == 0) return Result.success()
         val cutoff = System.currentTimeMillis() - days * 86400000L
         val service = PreviewRepository(repo, store)
         for (item in store.records(state.uid).filter { it.touched < cutoff }) {
-            if (PreviewUse.busy() || UserSessionManager.uid != state.uid || store.retention(state.uid) != days) break
+            if (PreviewUse.busy() || UserSessionManager.uid != state.uid || store.retention(state.uid) != days || TransferGuard.active(applicationContext,state.uid)) break
             try { service.cleanup(item, automatic = true) } catch (e: CancellationException) { throw e } catch (_: Exception) { return Result.retry() }
         }
         return Result.success()

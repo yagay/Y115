@@ -390,6 +390,13 @@ fun FileScreen(
                 fileViewModel.openUnzipAllFileDialog()
             }
 
+            TopBarAction.BATCH_DOWNLOAD -> {
+                val state=fileViewModel.contentState.value
+                val chosen=state.fileBeanList.filter { it.uniqueId in state.selectedFileIds && !it.isFolder && it.pickCode.isNotBlank() }
+                if(chosen.isEmpty()) toastProvider.showToast("请选择可下载的文件")
+                else if(chosen.size>100) toastProvider.showToast("每次最多100个文件，请分批选择")
+                else context.startActivity(github.zerorooot.nap511.y115.TransferActivity.batchIntent(context,chosen))
+            }
             TopBarAction.BATCH_RENAME -> {
                 fileViewModel.onMultiSelectRename()
             }

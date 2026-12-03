@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.DocumentsContract
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +35,28 @@ class TransferActivity : ComponentActivity() {
     private var account by mutableStateOf("")
     private var jobs by mutableStateOf(emptyList<WorkInfo>())
     private val manager by lazy { WorkManager.getInstance(this) }
+    private val choices by lazy {
+        try { Gson().fromJson<List<BatchFile>>(intent.getStringExtra("batch"),object:TypeToken<List<BatchFile>>(){}.type) ?: emptyList() }
+        catch(_:Exception) { emptyList<BatchFile>() }
+    }
+    private val batchDirectory = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if(uri != null) lifecycleScope.launch {
+            var queued=0
+            try {
+                check(account.isNotBlank())
+                contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                val parent=DocumentsContract.buildDocumentUriUsingTree(uri,DocumentsContract.getTreeDocumentId(uri))
+                for(file in choices) {
+                    val target=withContext(Dispatchers.IO) {
+                        DocumentsContract.createDocument(contentResolver,parent,"application/octet-stream",file.name.substringAfterLast('/').substringAfterLast('\\'))
+                    } ?: error("无法创建目标文件")
+                    TransferWorker.enqueue(this@TransferActivity,workDataOf("type" to "download","account" to account,"uri" to target.toString(),"name" to file.name,"pick" to file.pick,"fid" to file.fid,"size" to file.size),file.name)
+                    queued++
+                }
+                status="已加入 $queued 个下载任务"
+            } catch(e:CancellationException){throw e} catch(_:Exception){status="已加入 $queued 个任务，剩余文件创建失败"}
+        }
+    }
     private val upload = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) lifecycleScope.launch {
             var queued=0
@@ -73,11 +98,14 @@ class TransferActivity : ComponentActivity() {
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     Text("本地传输任务",style=MaterialTheme.typography.headlineSmall)
-                    Text(status)
+                    Row { Text(status,Modifier.weight(1f)); TextButton(onClick={
+                        DiagnosticReport.share(this@TransferActivity,"transfer",jobs.groupingBy{it.state.name}.eachCount().mapValues{it.value.toString()})
+                    }) { Text("诊断摘要") } }
                     if(!intent.getBooleanExtra("center",false)) Button(enabled=account.isNotBlank(),onClick={
                         if(intent.hasExtra("cid")) upload.launch(arrayOf("*/*"))
+                        else if(choices.isNotEmpty()) batchDirectory.launch(null)
                         else download.launch(intent.getStringExtra("name") ?: "download")
-                    }) { Text(if(intent.hasExtra("cid")) "选择上传文件" else "选择保存位置") }
+                    }) { Text(if(intent.hasExtra("cid")) "选择上传文件" else if(choices.isNotEmpty()) "批量下载 ${choices.size} 个文件" else "选择保存位置") }
                     Text("传输由系统后台任务管理；下载可安全重试，上传结果未知时不会重复提交。",style=MaterialTheme.typography.bodySmall)
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         items(jobs.sortedBy { if(it.state.isFinished) 1 else 0 },key={it.id.toString()}) { work ->
@@ -112,7 +140,9 @@ class TransferActivity : ComponentActivity() {
     private fun displayName(uri: Uri):String = contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
         if(it.moveToFirst()) it.getString(0) else null
     }?.substringAfterLast('/')?.substringAfterLast('\\')?.take(200)?.ifBlank { "upload" } ?: "upload"
+    data class BatchFile(val pick:String,val fid:String,val name:String,val size:Long)
     companion object {
+        fun batchIntent(context:Context,files:List<FileBean>)=Intent(context,TransferActivity::class.java).putExtra("batch",Gson().toJson(files.filter{!it.isFolder&&it.fileId.isNotBlank()&&it.pickCode.isNotBlank()}.take(100).map{BatchFile(it.pickCode,it.fileId,it.name,it.size.toLongOrNull()?:-1L)}))
         fun centerIntent(context:Context)=Intent(context,TransferActivity::class.java).putExtra("center",true)
         fun uploadIntent(context:Context,cid:String)=Intent(context,TransferActivity::class.java).putExtra("cid",cid)
         fun downloadIntent(context:Context,f:FileBean)=Intent(context,TransferActivity::class.java)

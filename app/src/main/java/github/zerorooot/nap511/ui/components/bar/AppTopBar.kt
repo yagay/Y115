@@ -109,6 +109,7 @@ enum class TopBarAction(
     DELETE("删除文件", Icons.Outlined.Delete, shortLabel = "删除"),
     UNZIP_ALL("解压文件", Icons.Outlined.FolderZip, shortLabel = "解压"),
     BATCH_RENAME("重新命名", Icons.Outlined.Edit, shortLabel = "命名"),
+    BATCH_DOWNLOAD("批量下载", Icons.Outlined.ArrowDownward, shortLabel = "下载"),
     TOGGLE_SELECT_ALL("全选/取消全选", Icons.Outlined.SelectAll, shortLabel = "全选"),
 
     CLEAR_ALL_RECYCLE("清空所有文件", Icons.Outlined.DeleteForever)

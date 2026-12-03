@@ -61,6 +61,7 @@ fun FileMultiSelectBottomBar(
         TopBarAction.TOP,
         TopBarAction.STAR,
         TopBarAction.UNZIP_ALL,
+        TopBarAction.BATCH_DOWNLOAD,
     )
 
     var overflowMenuExpanded by remember { mutableStateOf(false) }

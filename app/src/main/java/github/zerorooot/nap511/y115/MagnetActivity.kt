@@ -46,6 +46,8 @@ class MagnetActivity : ComponentActivity() {
     private var busy by mutableStateOf(false)
     private var cloudState by mutableStateOf<PreviewTaskState?>(null)
     private var autoRefresh by mutableStateOf(true)
+    private var fileSearch by mutableStateOf("")
+    private var selectedOnly by mutableStateOf(false)
     private var lastTaskCheck = 0L
     private var message by mutableStateOf("正在读取账号")
     private var videoOnly by mutableStateOf(true)
@@ -131,6 +133,7 @@ class MagnetActivity : ComponentActivity() {
     private fun openRecord(item: PreviewRecord) {
         record = item; entries = emptyList(); selected = emptySet(); overrides.clear()
         cloudState = null; lastTaskCheck = 0L
+        fileSearch = ""; selectedOnly = false
     }
     private suspend fun load(item: PreviewRecord) {
         val scan = service.scan(item)
@@ -190,21 +193,24 @@ class MagnetActivity : ComponentActivity() {
         record = touched
         load(touched)
     } }
-    private fun play() = runTask {
+    private fun play(startId: String? = null) = runTask {
         val item = record ?: return@runTask
         check(UserSessionManager.uid == account)
-        val chosen = entries.filter { it.file.fileId in selected && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }
+        val chosen = entries.filter { (it.file.fileId in selected || it.file.fileId == startId) && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }
         check(chosen.isNotEmpty()) { "没有可播放的已选视频" }
-        val first = chosen.first()
+        val requestedIndex = chosen.indexOfFirst { it.file.fileId == startId }.coerceAtLeast(0)
+        val queue = if(requestedIndex >= 500) chosen.drop(requestedIndex).take(500) else chosen.take(500)
+        val index = queue.indexOfFirst { it.file.fileId == startId }.coerceAtLeast(0)
+        val first = queue[index]
         val cfg = settings.settingUiStateFlow.first { it.isLoaded }
         val video = PlaybackResolver(repo).resolve(
             VideoBean(pickCode = first.file.pickCode, fileId = first.file.fileId, name = first.file.name),
-            0, forceTranscode = cfg.videoLinkMode).copy(parentId = first.parent, fileSize = first.file.size)
+            index, forceTranscode = cfg.videoLinkMode).copy(parentId = first.parent, fileSize = first.file.size)
         val params = LaunchVideoParams(video, VideoAttributeBean(isAutoRotate = cfg.autoRotateEnabled,
             videoLinkMode = cfg.videoLinkMode, autoJumpRetry = cfg.autoJumpRetry, hideLoading = cfg.hideLoadingView,
             positionAfterAt = cfg.positionAfterAt, automaticSubtitle = cfg.automaticSubtitle, videoRepeatMode = cfg.videoRepeatMode),
             extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
-            chosen.take(500).map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name) }, first.parent)
+            queue.map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name) }, first.parent)
         store.put(item.copy(touched = System.currentTimeMillis()))
         startActivity(Intent(this, VideoActivity::class.java).putExtra("bean", Gson().toJson(params)))
         message = if (chosen.size > 500) "播放队列上限500项" else "已打开播放器"
@@ -225,6 +231,7 @@ class MagnetActivity : ComponentActivity() {
         message = "已提交选中文件移动，未选文件留在临时目录。"
     }
     private fun cleanup() = record?.let { item -> runTask {
+        check(!TransferGuard.active(this,account)) { "仍有传输任务，暂不清理" }
         check(service.cleanup(item)) { "未确认任务完成或目录归属，已跳过清理" }
         record = null; entries = emptyList(); selected = emptySet(); overrides.clear()
         message = "已将临时目录移入回收站"
@@ -314,19 +321,33 @@ class MagnetActivity : ComponentActivity() {
                         LinearProgressIndicator(progress = { (it.task.percentDone / 100.0).toFloat().coerceIn(0f,1f) }, modifier = Modifier.fillMaxWidth())
                     }
                     Text("已选 ${selected.size}/${entries.size} · ${entries.filter { it.file.fileId in selected }.sumOf { it.file.size.toLongOrNull()?.coerceAtLeast(0) ?: 0L } / 1048576} MiB")
+                    OutlinedTextField(value=fileSearch,onValueChange={fileSearch=it},label={Text("搜索文件")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Checkbox(checked=selectedOnly,onCheckedChange={selectedOnly=it})
+                        Text("仅显示已选")
+                        Spacer(Modifier.weight(1f))
+                        TextButton(enabled=!busy && selected.isNotEmpty(),onClick={
+                            val files=entries.filter{it.file.fileId in selected}.map{it.file}.filter{it.pickCode.isNotBlank()}
+                            if(files.size in 1..100) startActivity(TransferActivity.batchIntent(this@MagnetActivity,files))
+                            else message="请选择1–100个可下载文件"
+                        }) { Text("下载所选") }
+                    }
+                    val visibleEntries=entries.filter{(!selectedOnly || it.file.fileId in selected) && it.path.contains(fileSearch,true)}
                     LazyColumn(Modifier.weight(1f)) {
-                        items(entries, key = { it.file.fileId }) { entry ->
+                        items(visibleEntries, key = { it.file.fileId }) { entry ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = entry.file.fileId in selected, enabled = !busy, onCheckedChange = {
                                     overrides[entry.file.fileId] = it; applySelection()
                                 })
-                                Column { Text(entry.path); Text("${(entry.file.size.toLongOrNull() ?: 0) / 1048576} MiB", style = MaterialTheme.typography.bodySmall) }
+                                Column(Modifier.weight(1f)) { Text(entry.path); Text("${(entry.file.size.toLongOrNull() ?: 0) / 1048576} MiB", style = MaterialTheme.typography.bodySmall) }
+                                if(entry.file.pickCode.isNotBlank() && MagnetFilter.isVideo(entry.file.name,entry.file.isVideo==1))
+                                    TextButton(enabled=!busy,onClick={play(entry.file.fileId)}) { Text("播放") }
                             }
                             HorizontalDivider()
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = !busy && selected.isNotEmpty(), onClick = ::play, modifier = Modifier.weight(1f)) { Text("直接播放") }
+                        Button(enabled = !busy && selected.isNotEmpty(), onClick = { play() }, modifier = Modifier.weight(1f)) { Text("直接播放") }
                         OutlinedButton(enabled = !busy && selected.isNotEmpty(), onClick = { showSave = true }, modifier = Modifier.weight(1f)) { Text("保存所选") }
                     }
                     Row {
