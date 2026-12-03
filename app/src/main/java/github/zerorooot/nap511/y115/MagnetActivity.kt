@@ -37,6 +37,9 @@ class MagnetActivity : ComponentActivity() {
     private lateinit var service: PreviewRepository
     private var account by mutableStateOf("")
     private var dest by mutableStateOf("0")
+    private var playedFolder by mutableStateOf<PlayedRoot?>(null)
+    private var playedPending by mutableIntStateOf(0)
+    private var archiveJob:Job?=null
     private var input by mutableStateOf("")
     private var records by mutableStateOf(emptyList<PreviewRecord>())
     private var record by mutableStateOf<PreviewRecord?>(null)
@@ -125,8 +128,39 @@ class MagnetActivity : ComponentActivity() {
         outState.putBooleanArray("overrideValues", pairs.map { it.value }.toBooleanArray())
         super.onSaveInstanceState(outState)
     }
+    override fun onResume(){
+        super.onResume()
+        archiveJob?.cancel()
+        archiveJob=lifecycleScope.launch{
+            // VideoActivity may not have finished releasing its player when this screen resumes.
+            repeat(20){
+                if(account.isNotBlank()&&!PreviewUse.videoBusy()&&!busy){
+                    updateRecords()
+                    if(playedPending>0)archivePlayed()
+                    return@launch
+                }
+                delay(350)
+            }
+        }
+    }
     override fun onDestroy() { PreviewUse.screenClosed(); super.onDestroy() }
-    private fun updateRecords() { records = store.records(account) }
+    private fun updateRecords() {
+        records=store.records(account)
+        playedFolder=runCatching{store.playedRoot(account)}.getOrNull()
+        playedPending=runCatching{store.pendingPlayed(account).size}.getOrDefault(0)
+    }
+    private fun archivePlayed()=runTask{
+        check(!PreviewUse.videoBusy()&&!TransferGuard.active(this,account)){"请先结束播放及传输任务"}
+        val count=service.archivePlayed(account)
+        updateRecords()
+        record?.let{load(it)}
+        message="已归档 $count 个实际播放视频；待归档 $playedPending 个（等待任务完成或核实文件）"
+    }
+    private fun openPlayedFolder()=runTask{
+        val root=service.playedRoot(account)?:error("首次成功归档时自动创建文件夹")
+        startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.MainActivity::class.java)
+            .setAction(Intent.ACTION_VIEW).setData(android.net.Uri.parse("nap511://detail/jump?param="+root.cid)))
+    }
     private fun savePrefs()=prefs.write(videoOnly,minMiB)
     private fun PreviewEntry.selectable()=SelectableFile(file.fileId,file.name,file.size.toLongOrNull()?:-1,file.isVideo==1,file.fileId.isNotBlank())
     private fun applySelection(){
@@ -335,7 +369,8 @@ class MagnetActivity : ComponentActivity() {
             positionAfterAt = cfg.positionAfterAt, automaticSubtitle = cfg.automaticSubtitle, videoRepeatMode = cfg.videoRepeatMode,
             holdSpeedEnabled = cfg.holdSpeedEnabled, seekSeconds = cfg.seekSeconds, controlHideSeconds = cfg.controlHideSeconds, mediaPrefixEnabled=cfg.mediaPrefixEnabled),
             extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
-            queue.map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name) }, first.parent)
+            queue.map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name) }, first.parent,
+            previewRecordKey=item?.key,previewAccount=account.takeIf{item!=null})
         session.requireValid()
         item?.let{store.put(it.copy(touched = System.currentTimeMillis()))}
         startActivity(Intent(this, VideoActivity::class.java).putExtra("bean", Gson().toJson(params)))
@@ -350,9 +385,11 @@ class MagnetActivity : ComponentActivity() {
         val chosen = fresh.files.filter { it.file.fileId in selected }
         check(chosen.isNotEmpty() && chosen.size == selected.size && item.parent != item.cid) { "文件列表已变更，请刷新后重试" }
         session.requireValid()
+        check(!PreviewUse.videoBusy()){"请先关闭播放器"}
         val result = repo.removeAllFile(item.parent, chosen.map { it.file })
         session.requireValid()
         check(result.state) { result.errorMsg.ifBlank { result.message } }
+        store.clearPlayed(account,chosen.map{it.file.fileId}.toSet())
         github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(item.parent)
         val touched = item.copy(touched = System.currentTimeMillis()).also(store::put)
         record = touched
@@ -395,6 +432,12 @@ class MagnetActivity : ComponentActivity() {
                     OutlinedTextField(value = input, onValueChange = { input = it;unresolvedLink=null;lookupSucceeded=false;localConflict=false }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
                     Text("目标目录 ID：$dest · 优先查询已有资源或匹配种子")
+                    Text("只归档实际播放的视频；未播放资源保持原位。",style=MaterialTheme.typography.bodySmall)
+                    Text(playedFolder?.name ?: "首次成功归档时建立 Y115-已播放 文件夹",style=MaterialTheme.typography.bodySmall)
+                    Row{
+                        TextButton(enabled=!busy&&playedFolder!=null,onClick={openPlayedFolder()}){Text("打开已播放")}
+                        TextButton(enabled=!busy&&playedPending>0,onClick={archivePlayed()}){Text("归档待处理 ($playedPending)")}
+                    }
                     if (account.isBlank() || UserSessionManager.uid != account) TextButton(onClick = {
                         startActivity(Intent(this@MagnetActivity, github.zerorooot.nap511.MainActivity::class.java)); finish()
                     }) { Text("打开网盘登录") }
@@ -502,6 +545,7 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Row {
                         TextButton(enabled = !busy, onClick = { closeResource() }) { Text("返回记录") }
+                        if(playedPending>0)TextButton(enabled=!busy,onClick={archivePlayed()}){Text("待归档 ($playedPending)")}
                         if(record!=null) TextButton(enabled = !busy, onClick = { showCleanup = true }) { Text("清理临时目录") }
                         if (busy) TextButton(onClick = { job?.cancel(); message = "已停止本地等待；云下载可能继续" }) { Text("停止等待") }
                     }
@@ -524,7 +568,11 @@ class MagnetActivity : ComponentActivity() {
         forgetRecord?.let { item -> AlertDialog(onDismissRequest = { forgetRecord = null },
             title = { Text("移除本地记录？") },
             text = { Text("不会删除网盘目录或取消云下载。再次提交同一磁力可能消耗配额，请先检查现有任务。") },
-            confirmButton = { TextButton(onClick = { store.remove(item); updateRecords(); forgetRecord = null }) { Text("移除记录") } },
+            confirmButton = { TextButton(onClick = {
+                if(store.pendingPlayed(account).any{it.recordKey==item.key}) message="该记录仍有已播放视频待归档，请先处理"
+                else {store.remove(item);updateRecords()}
+                forgetRecord=null
+            }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
         confirmCloud?.let{link->AlertDialog(onDismissRequest={confirmCloud=null},
             title={Text("新建115云下载任务？")},

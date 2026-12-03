@@ -143,6 +143,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun prepare(account: String, magnet: String, dest: String): PreviewRecord = submitLock.withLock {
         val session=SessionGuard.capture(account)
         require(DirectoryScope.validId(dest)) { "无效目标目录" }
+        check(store.playedRoot(account)?.cid!=dest){"请勿把临时下载目标设置为已播放文件夹"}
         val hash = MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()) { "暂仅支持含有效 BTIH 的磁力链接" }
         val previous = store.records(account).firstOrNull { it.hash == hash && it.parent == dest }
