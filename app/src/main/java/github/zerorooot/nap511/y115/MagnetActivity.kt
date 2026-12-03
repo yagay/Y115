@@ -1,0 +1,241 @@
+package github.zerorooot.nap511.y115
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
+import com.google.gson.Gson
+import dagger.hilt.android.AndroidEntryPoint
+import github.zerorooot.nap511.data.model.*
+import github.zerorooot.nap511.data.network.client.UserSessionManager
+import github.zerorooot.nap511.data.repository.FileRepository
+import github.zerorooot.nap511.data.repository.SettingsRepository
+import github.zerorooot.nap511.ui.activity.VideoActivity
+import github.zerorooot.nap511.ui.navigation.extractSubtitles
+import github.zerorooot.nap511.ui.theme.Nap511Theme
+import github.zerorooot.nap511.util.ConfigKeyUtil
+import github.zerorooot.nap511.util.handleText
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import javax.inject.Inject
+
+@AndroidEntryPoint
+class MagnetActivity : ComponentActivity() {
+    @Inject lateinit var repo: FileRepository
+    @Inject lateinit var settings: SettingsRepository
+    private lateinit var store: PreviewStore
+    private lateinit var service: PreviewRepository
+    private var account by mutableStateOf("")
+    private var dest by mutableStateOf("0")
+    private var input by mutableStateOf("")
+    private var records by mutableStateOf(emptyList<PreviewRecord>())
+    private var record by mutableStateOf<PreviewRecord?>(null)
+    private var entries by mutableStateOf(emptyList<PreviewEntry>())
+    private var selected by mutableStateOf(setOf<String>())
+    private var overrides = mutableMapOf<String, Boolean>()
+    private var busy by mutableStateOf(false)
+    private var message by mutableStateOf("正在读取账号")
+    private var videoOnly by mutableStateOf(true)
+    private var minMiB by mutableIntStateOf(100)
+    private var retention by mutableIntStateOf(0)
+    private var showCleanup by mutableStateOf(false)
+    private var showSave by mutableStateOf(false)
+    private var job: Job? = null
+    private val prefs by lazy { getSharedPreferences("y115_filter", 0) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        PreviewUse.screenOpened()
+        store = PreviewStore(this); service = PreviewRepository(repo, store)
+        videoOnly = prefs.getBoolean("video_only", true)
+        minMiB = prefs.getInt("min_mib", 100).coerceIn(0, 500)
+        input = intent.getStringArrayListExtra("magnets")?.joinToString("\n").orEmpty()
+        setContent { Nap511Theme { Screen() } }
+        lifecycleScope.launch {
+            val state = settings.settingUiStateFlow.first { it.isLoaded }
+            account = state.uid
+            dest = intent.getStringExtra("cid")?.ifBlank { null } ?: state.defaultOfflineCid.ifBlank { "0" }
+            if (UserSessionManager.uid != account) delay(1000)
+            retention = store.retention(account)
+            updateRecords()
+            message = if (account.isBlank() || UserSessionManager.uid != account) "请先在主界面登录115" else "输入磁力，或恢复之前的临时目录"
+        }
+    }
+    override fun onDestroy() { PreviewUse.screenClosed(); super.onDestroy() }
+    private fun updateRecords() { records = store.records(account) }
+    private fun savePrefs() { prefs.edit().putBoolean("video_only",videoOnly).putInt("min_mib",minMiB).apply() }
+    private fun applySelection() {
+        selected = entries.filter {
+            overrides[it.file.fileId] ?: MagnetFilter.matches(it.file.name, it.file.size.toLongOrNull() ?: -1, minMiB, videoOnly, it.file.isVideo == 1)
+        }.map { it.file.fileId }.toSet()
+    }
+    private fun runTask(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        job = lifecycleScope.launch {
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { message = e.message ?: "操作失败" }
+            finally { busy = false; updateRecords() }
+        }
+    }
+    private fun openRecord(item: PreviewRecord) {
+        record = item; entries = emptyList(); selected = emptySet(); overrides.clear()
+    }
+    private suspend fun load(item: PreviewRecord) {
+        val scan = service.scan(item)
+        entries = scan.files; applySelection()
+        message = "已发现 ${entries.size} 个文件。云端仍可能继续产生文件，刷新可查看最新结果。" +
+            if (scan.truncated) " 已达到扫描上限，列表不完整。" else ""
+    }
+    private fun submit(link: String) = runTask {
+        message = "提交云下载；不会自动删除原有网盘文件"
+        val item = service.prepare(account, link, dest)
+        openRecord(item); updateRecords()
+        repeat(25) {
+            load(item)
+            if (entries.any { it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }) return@runTask
+            delay(3500)
+        }
+        message = "仍在等待云下载，可关闭并从记录恢复，或手动刷新。"
+    }
+    private fun resume(item: PreviewRecord) = runTask {
+        check(service.owned(item)) { "目录已移动、重命名或不存在，请通过网盘管理查看" }
+        openRecord(item.copy(touched = System.currentTimeMillis()).also(store::put))
+        load(record!!)
+    }
+    private fun refresh() = record?.let { item -> runTask { load(item) } }
+    private fun play() = runTask {
+        val item = record ?: return@runTask
+        check(UserSessionManager.uid == account)
+        val chosen = entries.filter { it.file.fileId in selected && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }
+        check(chosen.isNotEmpty()) { "没有可播放的已选视频" }
+        val first = chosen.first()
+        val cfg = settings.settingUiStateFlow.first { it.isLoaded }
+        val video = if (cfg.videoLinkMode) repo.video(first.file.pickCode).copy(index = 0) else
+            VideoInfoBean(index = 0, fileName = first.file.name, pickCode = first.file.pickCode,
+                fileId = first.file.fileId, parentId = first.parent, fileSize = first.file.size,
+                videoUrl = "http://115.com/api/video/m3u8/${first.file.pickCode}.m3u8")
+        val params = LaunchVideoParams(video, VideoAttributeBean(isAutoRotate = cfg.autoRotateEnabled,
+            videoLinkMode = cfg.videoLinkMode, autoJumpRetry = cfg.autoJumpRetry, hideLoading = cfg.hideLoadingView,
+            positionAfterAt = cfg.positionAfterAt, automaticSubtitle = cfg.automaticSubtitle, videoRepeatMode = cfg.videoRepeatMode),
+            extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
+            chosen.take(500).map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name) }, first.parent)
+        store.put(item.copy(touched = System.currentTimeMillis()))
+        startActivity(Intent(this, VideoActivity::class.java).putExtra("bean", Gson().toJson(params)))
+        message = if (chosen.size > 500) "播放队列上限500项" else "已打开播放器"
+    }
+    private fun save() = runTask {
+        val item = record ?: return@runTask
+        check(UserSessionManager.uid == account && service.owned(item)) { "临时目录已变更" }
+        val chosen = entries.filter { it.file.fileId in selected }
+        check(chosen.isNotEmpty() && item.parent != item.cid)
+        val result = repo.removeAllFile(item.parent, chosen.map { it.file })
+        check(result.state) { result.errorMsg.ifBlank { result.message } }
+        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(item.parent)
+        overrides.clear(); load(item)
+        message = "已提交选中文件移动，未选文件留在临时目录。"
+    }
+    private fun cleanup() = record?.let { item -> runTask {
+        check(service.cleanup(item)) { "未确认任务完成或目录归属，已跳过清理" }
+        record = null; entries = emptyList(); selected = emptySet(); overrides.clear()
+        message = "已将临时目录移入回收站"
+    } }
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable private fun Screen() {
+        val links = remember(input) { input.handleText().filter { it.startsWith("magnet:", true) }.distinct() }
+        Scaffold(topBar = { TopAppBar(title = { Text("磁力与临时目录") }, navigationIcon = {
+            TextButton(onClick = { finish() }) { Text("返回") }
+        }) }) { padding ->
+            Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(message, style = MaterialTheme.typography.bodyMedium)
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (record == null) {
+                    OutlinedTextField(value = input, onValueChange = { input = it }, label = { Text("磁力链接（可粘贴多个）") },
+                        modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
+                    Text("目标目录 ID：$dest · 普通磁力先云下载再过滤")
+                    if (links.size == 1) Button(onClick = { submit(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("解析并选择") }
+                    if (links.size > 1) {
+                        Text("共 ${links.size} 条链接，逐条选择，避免重复消耗云下载配额")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("临时目录自动清理：${if(retention == 0) "关闭" else "$retention 天"}", Modifier.weight(1f))
+                        TextButton(enabled = !busy && account.isNotBlank(), onClick = {
+                            retention = when(retention) { 0 -> 1; 1 -> 3; 3 -> 7; 7 -> 14; 14 -> 30; else -> 0 }
+                            store.setRetention(account, retention)
+                            if (retention > 0) PreviewCleanupWorker.schedule(this@MagnetActivity)
+                        }) { Text("切换") }
+                    }
+                    Text("仅清理已确认完成、归属匹配且过期的独立目录；未选文件也会进入回收站。默认关闭。", style = MaterialTheme.typography.bodySmall)
+                    LazyColumn(Modifier.weight(1f)) {
+                        if (links.size > 1) items(links) { link ->
+                            TextButton(enabled = !busy && account.isNotBlank(), onClick = { submit(link) }) { Text(link.take(90)) }
+                        }
+                        item { Text("历史临时目录", style = MaterialTheme.typography.titleMedium) }
+                        items(records, key = { it.cid }) { item ->
+                            OutlinedButton(enabled = !busy, onClick = { resume(item) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(item.name + if(item.submitted) "" else "（提交状态未知）")
+                            }
+                        }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = videoOnly, onCheckedChange = { videoOnly = it; overrides.clear(); applySelection(); savePrefs() }, enabled = !busy)
+                        Text("仅保留视频 · 最小 $minMiB MiB")
+                    }
+                    Slider(value = minMiB.toFloat(), onValueChange = { minMiB = it.toInt(); overrides.clear(); applySelection() },
+                        onValueChangeFinished = ::savePrefs, valueRange = 0f..500f, enabled = !busy)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(enabled = !busy, onClick = { overrides.clear(); applySelection() }) { Text("智能过滤") }
+                        TextButton(enabled = !busy, onClick = { entries.forEach { overrides[it.file.fileId] = true }; applySelection() }) { Text("全选") }
+                        TextButton(enabled = !busy, onClick = { entries.forEach { overrides[it.file.fileId] = it.file.fileId !in selected }; applySelection() }) { Text("反选") }
+                        TextButton(enabled = !busy, onClick = { refresh() }) { Text("刷新") }
+                    }
+                    Text("已选 ${selected.size}/${entries.size} · ${entries.filter { it.file.fileId in selected }.sumOf { it.file.size.toLongOrNull()?.coerceAtLeast(0) ?: 0L } / 1048576} MiB")
+                    LazyColumn(Modifier.weight(1f)) {
+                        items(entries, key = { it.file.fileId }) { entry ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = entry.file.fileId in selected, enabled = !busy, onCheckedChange = {
+                                    overrides[entry.file.fileId] = it; applySelection()
+                                })
+                                Column { Text(entry.path); Text("${(entry.file.size.toLongOrNull() ?: 0) / 1048576} MiB", style = MaterialTheme.typography.bodySmall) }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = !busy && selected.isNotEmpty(), onClick = ::play, modifier = Modifier.weight(1f)) { Text("直接播放") }
+                        OutlinedButton(enabled = !busy && selected.isNotEmpty(), onClick = { showSave = true }, modifier = Modifier.weight(1f)) { Text("保存所选") }
+                    }
+                    Row {
+                        TextButton(enabled = !busy, onClick = { record = null; entries = emptyList(); selected = emptySet(); overrides.clear(); updateRecords() }) { Text("返回记录") }
+                        TextButton(enabled = !busy, onClick = { showCleanup = true }) { Text("清理临时目录") }
+                        if (busy) TextButton(onClick = { job?.cancel(); message = "已停止本地等待；云下载可能继续" }) { Text("停止等待") }
+                    }
+                }
+            }
+        }
+        if (showSave) AlertDialog(onDismissRequest = { showSave = false }, title = { Text("保存选中文件？") },
+            text = { Text("移动到目标目录，不保留子目录结构。未选文件仍留在临时目录。") },
+            confirmButton = { TextButton(onClick = { showSave = false; save() }) { Text("确认") } },
+            dismissButton = { TextButton(onClick = { showSave = false }) { Text("取消") } })
+        if (showCleanup) AlertDialog(onDismissRequest = { showCleanup = false }, title = { Text("清理临时目录？") },
+            text = { Text("会将该独立目录及其中全部文件移入回收站。只有确认云下载完成和目录归属后才执行。") },
+            confirmButton = { TextButton(onClick = { showCleanup = false; cleanup() }) { Text("确认清理") } },
+            dismissButton = { TextButton(onClick = { showCleanup = false }) { Text("取消") } })
+    }
+    companion object {
+        fun intent(context: Context, links: List<String>, cid: String? = null) = Intent(context, MagnetActivity::class.java)
+            .putStringArrayListExtra("magnets", ArrayList(links.take(100))).apply { if (cid != null) putExtra("cid", cid) }
+    }
+}

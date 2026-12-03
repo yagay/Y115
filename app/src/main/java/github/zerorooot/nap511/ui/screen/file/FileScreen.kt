@@ -302,11 +302,17 @@ fun FileScreen(
 
 
     fun onMenuAria2Download(fileBean: FileBean) {
-        if (settingUiState.aria2Url.ifEmpty { ConfigKeyUtil.ARIA2_URL_DEFAULT_VALUE } == ConfigKeyUtil.ARIA2_URL_DEFAULT_VALUE) {
-            fileViewModel.openAria2Dialog()
-        } else {
-            fileViewModel.startSendAria2Service(fileBean)
-        }
+        android.app.AlertDialog.Builder(context)
+            .setTitle("下载文件")
+            .setItems(arrayOf("保存到本机", "发送到 Aria2")) { _, which ->
+                if (which == 0) {
+                    context.startActivity(github.zerorooot.nap511.y115.TransferActivity.downloadIntent(context, fileBean))
+                } else if (settingUiState.aria2Url.ifEmpty { ConfigKeyUtil.ARIA2_URL_DEFAULT_VALUE } == ConfigKeyUtil.ARIA2_URL_DEFAULT_VALUE) {
+                    fileViewModel.openAria2Dialog()
+                } else {
+                    fileViewModel.startSendAria2Service(fileBean)
+                }
+            }.show()
     }
 
     // ============================================================
@@ -584,7 +590,18 @@ fun FileScreen(
         onMusicDetailNav = { onNav(Route.MusicDetail) },
         onCancelCut = { fileViewModel.cancelCut() },
         onCutPaste = { fileViewModel.removeFile() },
-        onAddFolder = { fileViewModel.openCreateFolderDialog() })
+        onAddFolder = {
+            android.app.AlertDialog.Builder(context).setTitle("添加")
+                .setItems(arrayOf("新建文件夹", "上传本地文件", "磁力 / 临时目录")) { _, which ->
+                    when (which) {
+                        0 -> fileViewModel.openCreateFolderDialog()
+                        1 -> if (!fileViewModel.contentState.value.isQueryState) {
+                            context.startActivity(github.zerorooot.nap511.y115.TransferActivity.uploadIntent(context, fileViewModel.currentCid))
+                        } else toastProvider.showToast("请先进入目标文件夹")
+                        2 -> context.startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(context, emptyList(), fileViewModel.currentCid))
+                    }
+                }.show()
+        })
 
     val fileItemList = remember(
         contentState.fileBeanList,

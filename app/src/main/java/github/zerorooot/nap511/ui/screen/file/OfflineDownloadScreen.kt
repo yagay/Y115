@@ -49,6 +49,7 @@ fun OfflineDownloadScreen(
     quotaBean: QuotaBean,
     url: String,
     onClick: () -> Unit,
+    onOpenMagnetHistory: () -> Unit = {},
     onAddTask: (List<String>) -> Unit
 ) {
     val toastProvider = LocalToastProvider.current
@@ -152,11 +153,12 @@ fun OfflineDownloadScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(text = "本月配额：剩${quotaBean.surplus}/总${quotaBean.count}个")
+                    androidx.compose.material3.TextButton(onClick = onOpenMagnetHistory) { Text("磁力记录 / 临时目录") }
                     Spacer(modifier = Modifier.height(20.dp))
                     Button(
                         onClick = onStartDownload, modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(text = "开始离线下载")
+                        Text(text = "解析磁力 / 开始离线下载")
                     }
                 }
             }
@@ -187,6 +189,7 @@ fun OfflineDownloadScreen(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(text = "本月配额：剩${quotaBean.surplus}/总${quotaBean.count}个")
+                    androidx.compose.material3.TextButton(onClick = onOpenMagnetHistory) { Text("磁力记录 / 临时目录") }
                 Spacer(modifier = Modifier.height(12.dp))
 
                 OutlinedTextField(
@@ -201,7 +204,7 @@ fun OfflineDownloadScreen(
                     onClick = onStartDownload,
 //                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(text = "开始离线下载")
+                    Text(text = "解析磁力 / 开始离线下载")
                 }
             }
         }

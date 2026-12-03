@@ -1,0 +1,108 @@
+package github.zerorooot.nap511.y115
+
+import github.zerorooot.nap511.data.model.*
+import github.zerorooot.nap511.data.network.client.UserSessionManager
+import github.zerorooot.nap511.data.repository.FileRepository
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
+
+data class PreviewEntry(val file: FileBean, val parent: String, val path: String)
+data class PreviewScan(val files: List<PreviewEntry>, val truncated: Boolean)
+
+class PreviewRepository(private val repo: FileRepository, private val store: PreviewStore) {
+    private fun requireAccount(account: String) {
+        check(account.isNotBlank() && UserSessionManager.uid == account && UserSessionManager.cookie.isNotBlank()) { "请先登录115，或账号已经切换" }
+    }
+    suspend fun owned(record: PreviewRecord): Boolean {
+        requireAccount(record.account)
+        if (record.cid.isBlank() || record.cid == "0" || record.cid == record.parent || !record.name.startsWith("Y115-preview-")) return false
+        var offset = 0
+        val seen = mutableSetOf<List<String>>()
+        while (offset < 10000) {
+            val page = repo.getFiles(cid = record.parent, limit = 200, offset = offset, fcMix = 1)
+            check(page.isSuccess) { "无法验证临时目录归属" }
+            if (page.fileBeanList.any { it.fileId.isBlank() && it.categoryId == record.cid && it.name == record.name }) return true
+            val ids = page.fileBeanList.map { it.fileId.ifBlank { it.categoryId } }
+            if (ids.isEmpty() || !seen.add(ids)) return false
+            offset += ids.size
+            if (page.count > 0 && offset >= page.count) return false
+        }
+        return false
+    }
+    suspend fun prepare(account: String, magnet: String, dest: String): PreviewRecord = submitLock.withLock {
+        requireAccount(account)
+        val hash = MagnetIdentity.hash(magnet)
+        require(hash.isNotBlank()) { "暂仅支持含有效 BTIH 的磁力链接" }
+        val previous = store.records(account).firstOrNull { it.hash == hash && it.parent == dest && it.submitted }
+        if (previous != null && owned(previous)) return@withLock previous.copy(touched = System.currentTimeMillis()).also(store::put)
+        val name = "Y115-preview-${UUID.randomUUID().toString().take(12)}"
+        val folder = repo.createFolder(dest, name)
+        check(folder.state && folder.cid.isNotBlank() && folder.cid != dest) { "无法创建独立临时目录" }
+        val time = System.currentTimeMillis()
+        val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, dest, name, time, time)
+        store.put(record)
+        requireAccount(account)
+        // Existing repository updates the global 115 download destination. Do not retry an ambiguous submit.
+        val result = try { repo.addOfflineTask(listOf(magnet), record.cid, name) {} }
+        finally {
+            if (UserSessionManager.uid == account) runCatching { repo.setDownloadPath(dest) }
+        }
+        check(result.first) { result.second }
+        record.copy(submitted = true).also(store::put)
+    }
+    suspend fun scan(record: PreviewRecord): PreviewScan {
+        requireAccount(record.account)
+        val entries = mutableListOf<PreviewEntry>()
+        val queue = ArrayDeque<Pair<String, String>>().apply { add(record.cid to "") }
+        val visited = mutableSetOf<String>()
+        var truncated = false
+        while (queue.isNotEmpty() && visited.size < 200 && entries.size < 5000) {
+            requireAccount(record.account)
+            val (cid, prefix) = queue.removeFirst()
+            if (!visited.add(cid)) continue
+            var offset = 0
+            val seen = mutableSetOf<List<String>>()
+            while (offset < 5000 && entries.size < 5000) {
+                val page = repo.getFiles(cid = cid, limit = 200, offset = offset, fcMix = 1)
+                check(page.isSuccess) { "读取云端文件失败" }
+                val items = page.fileBeanList
+                if (items.isEmpty()) break
+                if (!seen.add(items.map { it.fileId.ifBlank { it.categoryId } })) { truncated = true; break }
+                for (f in items) {
+                    val path = if (prefix.isEmpty()) f.name else "$prefix/${f.name}"
+                    if (f.fileId.isBlank() && f.categoryId.isNotBlank() && f.categoryId != cid) queue.add(f.categoryId to path)
+                    else if (f.fileId.isNotBlank()) entries.add(PreviewEntry(f, cid, path))
+                    if (entries.size >= 5000) { truncated = true; break }
+                }
+                offset += items.size
+                if (page.count > 0 && offset >= page.count) break
+            }
+            if (offset >= 5000) truncated = true
+        }
+        return PreviewScan(entries.distinctBy { it.file.fileId }.sortedBy { it.path }, truncated || queue.isNotEmpty())
+    }
+    suspend fun finished(record: PreviewRecord): Boolean {
+        requireAccount(record.account)
+        if (!record.submitted || record.hash.isBlank()) return false
+        val sign = repo.getOfflineSign().sign
+        if (sign.isBlank()) return false
+        for (page in 1..20) {
+            requireAccount(record.account)
+            val result = repo.getOfflineTaskList(record.account, sign, page, OfflineTaskType.CompletedList)
+            if (!result.state) return false
+            if (result.tasks.any { it.status == 2 && it.infoHash.equals(record.hash, true) && (it.wpPathId == record.cid || it.fileId == record.cid) }) return true
+            if (result.tasks.isEmpty() || (result.pageCount > 0 && page >= result.pageCount)) break
+        }
+        return false
+    }
+    suspend fun cleanup(record: PreviewRecord): Boolean = submitLock.withLock {
+        requireAccount(record.account)
+        if (!finished(record) || !owned(record)) return@withLock false
+        requireAccount(record.account)
+        val result = repo.delete(record.parent, record.cid)
+        if (result.state) store.remove(record)
+        result.state
+    }
+    companion object { private val submitLock = Mutex() }
+}

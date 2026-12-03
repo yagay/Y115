@@ -70,7 +70,7 @@ enum class MenuItemAction(
     OFFLINE_CID("设为离线", Icons.Outlined.DownloadForOffline),
     UNZIP_FILE("解压文件", Icons.Outlined.FolderZip),
     FORCE_OPEN("强行打开", Icons.AutoMirrored.Outlined.OpenInNew),
-    ARIA2_DOWNLOAD("Aria2下载", Icons.Outlined.Download),
+    ARIA2_DOWNLOAD("下载文件", Icons.Outlined.Download),
     DELETE_FILE("删除文件", Icons.Outlined.Delete, isDestructive = true),
 
     // 回收站菜单项

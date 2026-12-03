@@ -240,15 +240,20 @@ fun AppNavHost(
                     path = path,
                     quotaBean = quotaBean,
                     url = urlText,
-                    onClick = { onOpenDrawer() }
+                    onClick = { onOpenDrawer() },
+                    onOpenMagnetHistory = {
+                        context.startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(context, emptyList(), fileViewModel.currentCid))
+                    }
                 ) { list ->
-                    offlineFileViewModel.addTask(
-                        list,
-                        fileViewModel.currentCid,
-                        path.substringAfterLast("/")
-                    ) { needVerify ->
-                        if (needVerify) {
-                            onNavigate(Route.VerifyMagnetLinkAccount)
+                    val magnets = list.filter { it.startsWith("magnet:", ignoreCase = true) }
+                    if (magnets.isNotEmpty()) {
+                        context.startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(context, magnets, fileViewModel.currentCid))
+                        if (magnets.size != list.size) toastProvider.showToast("本次仅处理磁力；其他链接请单独提交")
+                    } else {
+                        offlineFileViewModel.addTask(
+                            list, fileViewModel.currentCid, path.substringAfterLast("/")
+                        ) { needVerify ->
+                            if (needVerify) onNavigate(Route.VerifyMagnetLinkAccount)
                         }
                     }
                 }

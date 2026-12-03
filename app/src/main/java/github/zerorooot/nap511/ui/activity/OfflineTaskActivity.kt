@@ -97,8 +97,9 @@ class OfflineTaskActivity : ComponentActivity() {
         if (!text.isNullOrEmpty()) {
             val links = text.handleText()
             val magnets = links.filter { it.startsWith("magnet:", ignoreCase = true) }
-            if (magnets.size == 1 && links.size == 1) {
-                github.zerorooot.nap511.y115.MagnetPreview(this, fileRepository, settingsRepository).show(magnets.first())
+            if (magnets.isNotEmpty()) {
+                startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(this, magnets.toList()))
+                finishAndRemoveTask()
             } else {
                 handleText(text, tag)
             }

@@ -1,0 +1,45 @@
+package github.zerorooot.nap511.y115
+
+import android.content.Context
+import androidx.hilt.work.HiltWorker
+import androidx.work.*
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
+import github.zerorooot.nap511.data.network.client.UserSessionManager
+import github.zerorooot.nap511.data.repository.FileRepository
+import github.zerorooot.nap511.data.repository.SettingsRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
+import java.util.concurrent.TimeUnit
+
+@HiltWorker
+class PreviewCleanupWorker @AssistedInject constructor(
+    @Assisted context: Context, @Assisted params: WorkerParameters,
+    private val repo: FileRepository, private val settings: SettingsRepository
+) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        if (PreviewUse.busy()) return Result.success()
+        val state = settings.settingUiStateFlow.first { it.isLoaded }
+        if (state.uid.isBlank() || state.cookie.isBlank()) return Result.success()
+        if (UserSessionManager.uid != state.uid) delay(1500)
+        if (UserSessionManager.uid != state.uid) return Result.retry()
+        val store = PreviewStore(applicationContext)
+        val days = store.retention(state.uid)
+        if (days == 0) return Result.success()
+        val cutoff = System.currentTimeMillis() - days * 86400000L
+        val service = PreviewRepository(repo, store)
+        for (item in store.records(state.uid).filter { it.touched < cutoff }) {
+            if (PreviewUse.busy() || UserSessionManager.uid != state.uid || store.retention(state.uid) != days) break
+            try { service.cleanup(item) } catch (e: CancellationException) { throw e } catch (_: Exception) { return Result.retry() }
+        }
+        return Result.success()
+    }
+    companion object {
+        fun schedule(context: Context) {
+            val work = PeriodicWorkRequestBuilder<PreviewCleanupWorker>(12, TimeUnit.HOURS)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork("y115-preview-cleanup", ExistingPeriodicWorkPolicy.KEEP, work)
+        }
+    }
+}

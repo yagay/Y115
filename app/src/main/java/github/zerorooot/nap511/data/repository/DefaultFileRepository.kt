@@ -635,9 +635,13 @@ class DefaultFileRepository @Inject constructor(
                     "User-Agent",
                     ConfigKeyUtil.USER_AGENT
                 ).get().build()
-        val responseDownload = okHttpClient.newCall(requestDownload).execute();
-        val body = responseDownload.body.byteStream()
-        return body
+        val responseDownload = okHttpClient.newCall(requestDownload).execute()
+        if (!responseDownload.isSuccessful) {
+            val code = responseDownload.code
+            responseDownload.close()
+            throw java.io.IOException("下载请求失败 HTTP $code")
+        }
+        return responseDownload.body.byteStream()
     }
 
 
@@ -665,9 +669,9 @@ class DefaultFileRepository @Inject constructor(
         val gson = Gson()
 
         val initUrl = "https://uplb.115.com/3.0/sampleinitupload.php"
-        val postBody =
-            "userid=$uid&filename=$uploadFileName&filesize=${file.length()}&target=U_1_$targetCid"
-                .toRequestBody("application/x-www-form-urlencoded; charset=UTF-8".toMediaType())
+        val postBody = FormBody.Builder()
+            .add("userid", uid).add("filename", uploadFileName)
+            .add("filesize", file.length().toString()).add("target", "U_1_$targetCid").build()
 
         val initRequest = Request.Builder()
             .url(initUrl)
@@ -714,7 +718,6 @@ class DefaultFileRepository @Inject constructor(
             .url(initUploadBean.host)
             .addHeader("origin", "https://115.com")
             .addHeader("referer", "https://115.com")
-            .addHeader("cookie", cookie)
             .addHeader("User-Agent", ConfigKeyUtil.USER_AGENT)
             .post(requestBody)
             .build()

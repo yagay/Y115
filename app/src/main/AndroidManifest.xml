@@ -107,6 +107,10 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <activity android:name=".y115.MagnetActivity" android:exported="false"
+            android:theme="@style/Theme.Nap511" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".y115.TransferActivity" android:exported="false"
+            android:theme="@style/Theme.Nap511" />
         <activity
             android:name=".ui.activity.TorrentTaskActivity"
             android:exported="true"

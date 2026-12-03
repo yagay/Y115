@@ -169,6 +169,7 @@ class VideoActivity : AppCompatActivity() {
         // 启用 Edge-to-Edge 边缘到边缘全面屏设计
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        github.zerorooot.nap511.y115.PreviewUse.videoOpened()
         setContentView(R.layout.activity_video)
 
         // ----------------------------------------------------
@@ -710,6 +711,7 @@ class VideoActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        github.zerorooot.nap511.y115.PreviewUse.videoClosed()
         activeSnackbar?.dismiss()
         activeSnackbar = null
         captchaDialog?.dismiss()
