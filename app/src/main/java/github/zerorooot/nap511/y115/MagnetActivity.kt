@@ -268,24 +268,19 @@ class MagnetActivity : ComponentActivity() {
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         autoParse=cfg.magnetAutoParse;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm
         message="正在查询已有资源"
+        UnifiedLog.event("magnet","route_cloud_first",code=if(cloudFirst)1 else 0)
+        UnifiedLog.event("magnet","route_auto_confirm",code=if(autoConfirm)1 else 0)
+        if(MagnetRoutePolicy.directCloud(cloudFirst,autoConfirm)){
+            runDirectCloud(link)
+            return@runTask
+        }
         when(val result=MagnetLookup(this@MagnetActivity,repo,store,service).find(account,link,dest,cloudFirst)){
             is MagnetLookupResult.Managed -> {
                 val item=result.record.copy(touched=System.currentTimeMillis()).also(store::put)
                 openRecord(item);load(item,fastFirst=true)
                 DiagnosticReport.event(this@MagnetActivity,"magnet","managed_hit")
             }
-            is MagnetLookupResult.Cloud -> {
-                matchingTasks=result.tasks
-                val candidate=result.tasks.firstOrNull{MagnetRoutePolicy.readableTask(it.type==OfflineTaskType.CompletedList,it.task.status,it.task.fileId)}
-                if(candidate!=null){
-                    try { openExisting(candidate);return@runTask }
-                    catch(e:CancellationException){throw e}
-                    catch(_:Exception){existingResource=null;entries=emptyList();selected=emptySet()}
-                }
-                showMatches=true
-                message="找到已有离线任务，无需重复提交"
-                DiagnosticReport.event(this@MagnetActivity,"magnet","existing_task")
-            }
+            is MagnetLookupResult.Cloud -> showExistingCloud(result.tasks)
             is MagnetLookupResult.Seed -> {
                 cachedTorrent=result.bean
                 message="已取得匹配种子清单，可在离线前过滤"
@@ -306,6 +301,48 @@ class MagnetActivity : ComponentActivity() {
                 }
             }
         }
+        }
+    }
+    private suspend fun showExistingCloud(tasks:List<PreviewTaskState>){
+        matchingTasks=tasks
+        val candidate=tasks.firstOrNull{MagnetRoutePolicy.readableTask(it.type==OfflineTaskType.CompletedList,it.task.status,it.task.fileId)}
+        if(candidate!=null){
+            try {openExisting(candidate);return}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                UnifiedLog.event("magnet","existing_resource_read_failed",error=e)
+                existingResource=null;entries=emptyList();selected=emptySet()
+            }
+        }
+        showMatches=true
+        message="找到已有离线任务，无需重复提交"
+        DiagnosticReport.event(this@MagnetActivity,"magnet","existing_task")
+    }
+    private suspend fun runDirectCloud(link:String){
+        UnifiedLog.event("magnet","direct_cloud_start")
+        message="正在检查已有云任务，完成后自动下载并过滤"
+        val result=try{
+            service.prepareAutomatic(account,link,dest,onProgress={page,total->
+                message="检查已有任务 第 $page 页"+if(total>0)" / $total" else ""
+            },beforeMutation={
+                val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+                check(cfg.magnetCloudFirst&&cfg.magnetAutoConfirm){"自动云下载已关闭，未提交"}
+                check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未自动提交"}
+                UnifiedLog.event("magnet","auto_cloud_confirm")
+                message="正在自动提交云下载，随后过滤文件"
+            })
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){
+            UnifiedLog.event("magnet","direct_cloud_failed",error=e)
+            throw e
+        }
+        when(result){
+            is AutoCloudResult.Existing->showExistingCloud(result.tasks)
+            is AutoCloudResult.Managed->{
+                if(result.newlySubmitted)UnifiedLog.event("magnet","direct_cloud_submitted")
+                else DiagnosticReport.event(this@MagnetActivity,"magnet","managed_hit")
+                waitForFiles(result.record)
+            }
         }
     }
     /** The same confirmation policy is used for the default route and explicit cloud button. */
@@ -374,6 +411,9 @@ class MagnetActivity : ComponentActivity() {
         unresolvedLink=null
         message = "提交云下载；不会自动删除原有网盘文件"
         val item = service.prepare(account, link, dest)
+        waitForFiles(item)
+    }
+    private suspend fun waitForFiles(item:PreviewRecord){
         openRecord(item); updateRecords()
         if (!item.submitted) {
             load(item)

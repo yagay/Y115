@@ -14,4 +14,19 @@ object MagnetRoutePolicy {
         enabled&&maySubmit(lookupSucceeded,localConflict)
     fun autoConfirm(enabled:Boolean,lookupSucceeded:Boolean,localConflict:Boolean):Boolean =
         enabled&&maySubmit(lookupSucceeded,localConflict)
+    fun directCloud(cloudFirst:Boolean,autoConfirm:Boolean)=cloudFirst&&autoConfirm
+    // Five pages are only a quick discovery budget; explicit automatic submission
+    // follows the real server page count, with a separate pathological-response limit.
+    const val QUICK_PAGES=5
+    const val FULL_PAGES=200
+    fun pageLimit(complete:Boolean)=if(complete)FULL_PAGES else QUICK_PAGES
+    fun pageFinished(requested:Int,reported:Int,pageCount:Int,itemCount:Int):Boolean {
+        check(requested>0&&itemCount>=0){"离线任务分页无效"}
+        check(reported<=0||reported==requested){"服务器返回了不同的离线任务页"}
+        if(itemCount==0){
+            check(pageCount<=0||requested>=pageCount){"离线任务列表提前结束"}
+            return true
+        }
+        return pageCount>0&&requested>=pageCount
+    }
 }

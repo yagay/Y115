@@ -10,6 +10,10 @@ import java.util.UUID
 data class PreviewEntry(val file: FileBean, val parent: String, val path: String)
 data class PreviewScan(val files: List<PreviewEntry>, val truncated: Boolean)
 data class PreviewTaskState(val task: OfflineTask, val type: OfflineTaskType)
+sealed interface AutoCloudResult {
+    data class Managed(val record:PreviewRecord,val newlySubmitted:Boolean):AutoCloudResult
+    data class Existing(val tasks:List<PreviewTaskState>):AutoCloudResult
+}
 
 class PreviewRepository(private val repo: FileRepository, private val store: PreviewStore) {
     private fun requireAccount(account: String) {
@@ -120,28 +124,75 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         moved
     }
-    suspend fun existingTasks(account:String,hash:String,requireComplete:Boolean=false):List<PreviewTaskState> {
+    suspend fun existingTasks(account:String,hash:String,requireComplete:Boolean=false,
+        onProgress:(Int,Int)->Unit={_,_->}):List<PreviewTaskState> {
         val session=SessionGuard.capture(account)
         require(hash.matches(Regex("[0-9a-fA-F]{40}")))
         val sign=repo.getOfflineSign().sign
         check(sign.isNotBlank()) { "无法获取115签名" }
         val matches=mutableListOf<PreviewTaskState>()
-        for(type in listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList)) {
-            for(page in 1..5) {
-                requireAccount(account)
+        // Active tasks first on the full check, since they are the most likely duplicate.
+        val types=if(requireComplete)listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList)
+            else listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList)
+        for(type in types) {
+            val seen=mutableSetOf<List<String>>()
+            val limit=MagnetRoutePolicy.pageLimit(requireComplete)
+            var finished=false
+            for(page in 1..limit) {
+                session.requireValid()
                 val result=repo.getOfflineTaskList(account,sign,page,type)
                 session.requireValid()
                 check(result.state) { "读取离线任务失败" }
+                UnifiedLog.event("magnet",if(type==OfflineTaskType.DownloadingList)"check_active_page" else "check_completed_page",code=page)
+                if(page==1)UnifiedLog.event("magnet","check_page_count",code=result.pageCount)
+                onProgress(page,result.pageCount)
                 matches.addAll(result.tasks.filter{it.infoHash.equals(hash,true)}.map{PreviewTaskState(it,type)})
-                if(matches.isNotEmpty() || result.tasks.isEmpty() || (result.pageCount>0 && page>=result.pageCount))break
-                check(!requireComplete||page<5){"已有任务查询超出自动确认范围，请手动核实后确认"}
+                if(matches.isNotEmpty()){finished=true;break}
+                if(MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size)){
+                    finished=true;break
+                }
+                val fingerprint=result.tasks.map{it.infoHash.lowercase(java.util.Locale.ROOT)+":"+it.fileId+":"+it.wpPathId+":"+it.addTime}
+                if(!seen.add(fingerprint)){
+                    UnifiedLog.event("magnet","check_repeated_page",code=page)
+                    check(!requireComplete){"服务器重复返回同一任务页，未自动提交"}
+                    break
+                }
             }
             if(matches.isNotEmpty())break
+            if(requireComplete&&!finished){
+                UnifiedLog.event("magnet","check_page_limit",code=limit)
+                error("离线任务超过自动检查上限，未自动提交")
+            }
         }
         session.requireValid()
         return matches.distinctBy { it.task.infoHash+":"+it.task.fileId+":"+it.task.wpPathId+":"+it.type.name }
     }
+    /** One transaction-like path: validate local history, scan cloud once, then submit.
+     * Other preview operations share this lock. A failed/ambiguous submit is never retried automatically.
+     */
+    suspend fun prepareAutomatic(account:String,magnet:String,dest:String,
+        onProgress:(Int,Int)->Unit={_,_->},beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
+        val session=SessionGuard.capture(account)
+        val hash=MagnetIdentity.hash(magnet)
+        require(hash.isNotBlank()){"无效磁力"}
+        val previous=store.records(account).firstOrNull{it.hash==hash&&it.parent==dest}
+            ?:store.records(account).firstOrNull{it.hash==hash}
+        if(previous!=null){
+            check(owned(previous)){"已有历史目录无法确认，请先检查网盘"}
+            session.requireValid()
+            return@withLock AutoCloudResult.Managed(previous.copy(touched=System.currentTimeMillis()).also(store::put),false)
+        }
+        val matches=existingTasks(account,hash,requireComplete=true,onProgress=onProgress)
+        session.requireValid()
+        if(matches.isNotEmpty())return@withLock AutoCloudResult.Existing(matches)
+        UnifiedLog.event("magnet","auto_cloud_check_complete")
+        val record=prepareLocked(account,magnet,dest,beforeMutation)
+        AutoCloudResult.Managed(record,true)
+    }
     suspend fun prepare(account: String, magnet: String, dest: String): PreviewRecord = submitLock.withLock {
+        prepareLocked(account,magnet,dest)
+    }
+    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={}):PreviewRecord {
         val session=SessionGuard.capture(account)
         require(DirectoryScope.validId(dest)) { "无效目标目录" }
         check(store.playedRoot(account)?.cid!=dest){"请勿把临时下载目标设置为已播放文件夹"}
@@ -151,8 +202,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             ?: store.records(account).firstOrNull { it.hash == hash }
         if (previous != null) {
             check(owned(previous)) { "已存在同一磁力的记录，但目录无法确认，请先检查历史记录" }
-            return@withLock previous.copy(touched = System.currentTimeMillis()).also(store::put)
+            return previous.copy(touched = System.currentTimeMillis()).also(store::put)
         }
+        beforeMutation()
+        session.requireValid()
         val name = "Y115-preview-${UUID.randomUUID().toString().take(12)}"
         val folder = repo.createFolder(dest, name)
         session.requireValid()
@@ -165,7 +218,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val result = repo.addOfflineTask(listOf(magnet), record.cid, name) {}
         session.requireValid()
         check(result.first) { result.second }
-        record.copy(submitted = true).also(store::put)
+        return record.copy(submitted = true).also(store::put)
     }
     suspend fun scan(record: PreviewRecord, stopWhen:((PreviewEntry)->Boolean)?=null): PreviewScan {
         check(DirectoryScope.childFolder(record.parent,record.cid,record.parent)) { "临时目录无效" }
@@ -175,7 +228,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val task=item.task
         check(MagnetRoutePolicy.readableTask(item.type==OfflineTaskType.CompletedList,task.status,task.fileId)){"尚未确认完成的资源目录"}
         // Re-read the cloud task before accepting its resource directory; never use the global download parent.
-        val current=existingTasks(account,task.infoHash).firstOrNull{it.type==OfflineTaskType.CompletedList &&
+        val current=existingTasks(account,task.infoHash,requireComplete=true).firstOrNull{it.type==OfflineTaskType.CompletedList &&
             it.task.status==2 && it.task.fileId==task.fileId}?:error("已有任务已变更，请重新查询")
         return scanDirectory(account,current.task.fileId,null,null)
     }

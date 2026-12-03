@@ -28,4 +28,20 @@ class MagnetRoutePolicyTest {
         assertFalse(MagnetRoutePolicy.autoConfirm(true,false,false))
         assertFalse(MagnetRoutePolicy.autoConfirm(true,true,true))
     }
+
+    @Test fun directCloudNeedsBothSwitches(){
+        assertTrue(MagnetRoutePolicy.directCloud(true,true))
+        assertFalse(MagnetRoutePolicy.directCloud(true,false))
+        assertFalse(MagnetRoutePolicy.directCloud(false,true))
+    }
+    @Test fun fullPaginationContinuesBeyondFive(){
+        assertTrue(MagnetRoutePolicy.pageLimit(true)>5)
+        assertFalse(MagnetRoutePolicy.pageFinished(5,5,9,20))
+        assertTrue(MagnetRoutePolicy.pageFinished(9,9,9,3))
+        assertTrue(MagnetRoutePolicy.pageFinished(1,1,0,0))
+    }
+    @Test fun badPageCannotBeTreatedAsComplete(){
+        assertTrue(runCatching{MagnetRoutePolicy.pageFinished(2,1,10,20)}.isFailure)
+        assertTrue(runCatching{MagnetRoutePolicy.pageFinished(2,2,10,0)}.isFailure)
+    }
 }
