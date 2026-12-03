@@ -87,7 +87,15 @@ class TransferWorker @AssistedInject constructor(
             } else if (type == "upload") {
                 // A killed upload may already have succeeded remotely. Never silently resubmit it.
                 val marker = applicationContext.getSharedPreferences("y115_upload_attempts",0)
-                if(marker.getBoolean(id.toString(),false)) return failure("上次上传结果未知，请先检查网盘")
+                val verification=UploadVerification(applicationContext,repo)
+                if(marker.getBoolean(id.toString(),false)) {
+                    val receipt=verification.read(id.toString(),account)
+                    if(receipt!=null && verification.tryExists(receipt)) {
+                        DiagnosticReport.event(applicationContext,"transfer","upload_verified")
+                        return Result.success(workDataOf("message" to "已核实目标目录存在同名同内容文件","bytes" to receipt.fingerprint.size))
+                    }
+                    return failure("上次上传结果未知，请在任务中心核实网盘文件；不会自动重复上传")
+                }
                 val resolver=applicationContext.contentResolver
                 val declared=withContext(Dispatchers.IO) {
                     resolver.query(uri,arrayOf(android.provider.OpenableColumns.SIZE),null,null,null)?.use {
@@ -108,11 +116,31 @@ class TransferWorker @AssistedInject constructor(
                     }
                     val total=tmp?.length() ?: declared
                     check(UserSessionManager.uid==account){"账号已切换"}
+                    val cid=inputData.getString("cid") ?: "0"
+                    val source={if(tmp!=null)tmp.inputStream() else resolver.openInputStream(uri) ?: error("无法读取本地文件")}
+                    setProgress(workDataOf("message" to "正在计算文件指纹","bytes" to 0L,"total" to total))
+                    val fingerprint=withContext(Dispatchers.IO) {
+                        val job=currentCoroutineContext()[Job]
+                        UploadFingerprint.read(source(),total,{job?.ensureActive();check(UserSessionManager.uid==account)}) { bytes,size ->
+                            val now=android.os.SystemClock.elapsedRealtime()
+                            if(now-lastProgress>=1000 || bytes==size) {
+                                lastProgress=now
+                                setProgressAsync(workDataOf("bytes" to bytes,"total" to size,"message" to "计算文件指纹"))
+                                setForegroundAsync(info(bytes,size,"计算文件指纹"))
+                            }
+                        }
+                    }
+                    val receipt=UploadReceipt(account,cid,title,fingerprint)
+                    verification.save(id.toString(),receipt)
+                    if(inputData.getBoolean("skipIdentical",false) && verification.tryExists(receipt)) {
+                        DiagnosticReport.event(applicationContext,"transfer","upload_skipped")
+                        return Result.success(workDataOf("message" to "目标目录已有同名同内容文件，已跳过上传","bytes" to total))
+                    }
+                    check(UserSessionManager.uid==account && !AccountRuntime.switching.get())
                     check(marker.edit().putBoolean(id.toString(),true).commit())
                     setProgress(workDataOf("message" to "正在上传","bytes" to 0L,"total" to total))
-                    val cid=inputData.getString("cid") ?: "0"
-                    val result=repo.uploadStream(total,cid,title,resolver.getType(uri) ?: "application/octet-stream",
-                        { if(tmp!=null) tmp.inputStream() else resolver.openInputStream(uri) ?: error("无法读取本地文件") }) { bytes,size ->
+                    val result=try { repo.uploadStream(total,cid,title,resolver.getType(uri) ?: "application/octet-stream",
+                        { VerifiedUploadSource(source(),fingerprint) }) { bytes,size ->
                         val now=android.os.SystemClock.elapsedRealtime()
                         if(now-lastProgress>=1000 || bytes==size) {
                             lastProgress=now
@@ -120,6 +148,17 @@ class TransferWorker @AssistedInject constructor(
                             setProgressAsync(workDataOf("bytes" to bytes,"total" to size,"message" to label))
                             setForegroundAsync(info(bytes,size,label))
                         }
+                    }
+                    } catch(e:CancellationException){throw e} catch(e:Exception){
+                        if(verification.tryExists(receipt)) {
+                            DiagnosticReport.event(applicationContext,"transfer","upload_verified")
+                            return Result.success(workDataOf("message" to "上传响应异常，但已核实目标目录存在同名同内容文件","bytes" to total))
+                        }
+                        throw e
+                    }
+                    if(!result.state && verification.tryExists(receipt)) {
+                        DiagnosticReport.event(applicationContext,"transfer","upload_verified")
+                        return Result.success(workDataOf("message" to "已核实目标目录存在同名同内容文件","bytes" to total))
                     }
                     check(result.state){result.message.ifBlank{"上传失败，请检查网盘"}}
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(cid)

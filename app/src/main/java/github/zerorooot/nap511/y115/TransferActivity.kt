@@ -31,6 +31,10 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class TransferActivity : ComponentActivity() {
     @Inject lateinit var settings: SettingsRepository
+    @Inject lateinit var fileRepository: github.zerorooot.nap511.data.repository.FileRepository
+    private val verification by lazy {UploadVerification(this,fileRepository)}
+    private var skipIdentical by mutableStateOf(false)
+    private var verifiedJobs by mutableStateOf(emptySet<String>())
     private var status by mutableStateOf("请选择本地文件或保存位置")
     private var account by mutableStateOf("")
     private var jobs by mutableStateOf(emptyList<WorkInfo>())
@@ -69,7 +73,7 @@ class TransferActivity : ComponentActivity() {
                     contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     val name = withContext(Dispatchers.IO) { displayName(uri) }
                     TransferWorker.enqueue(this@TransferActivity,workDataOf("type" to "upload","account" to account,"uri" to uri.toString(),
-                        "cid" to (intent.getStringExtra("cid") ?: "0"),"name" to name),name)
+                        "cid" to (intent.getStringExtra("cid") ?: "0"),"name" to name,"skipIdentical" to skipIdentical),name)
                     queued++
                 } catch(e: CancellationException) { throw e } catch(e: Exception) { status = "部分文件无法加入队列：${e.message.orEmpty()}" }
             }
@@ -104,6 +108,10 @@ class TransferActivity : ComponentActivity() {
                     Row { Text(status,Modifier.weight(1f)); TextButton(onClick={
                         DiagnosticReport.share(this@TransferActivity,"transfer",jobs.groupingBy{it.state.name}.eachCount().mapValues{it.value.toString()})
                     }) { Text("诊断摘要") } }
+                    if(intent.hasExtra("cid")) Row {
+                        Checkbox(checked=skipIdentical,onCheckedChange={skipIdentical=it})
+                        Text("跳过目标目录中同名、同大小、SHA-1相同的文件",modifier=Modifier.padding(top=12.dp))
+                    }
                     if(!intent.getBooleanExtra("center",false)) Button(enabled=account.isNotBlank(),onClick={
                         if(intent.hasExtra("cid")) upload.launch(arrayOf("*/*"))
                         else if(choices.isNotEmpty()) batchDirectory.launch(null)
@@ -142,7 +150,22 @@ class TransferActivity : ComponentActivity() {
                                         if(total>0) LinearProgressIndicator(progress={ (bytes.toDouble()/total).toFloat().coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
                                         else LinearProgressIndicator(Modifier.fillMaxWidth())
                                     }
+                                    if(work.id.toString() in verifiedJobs) Text("已核实：网盘目标目录存在同名同内容文件",color=MaterialTheme.colorScheme.primary)
                                     Row {
+                                        if(work.state in listOf(WorkInfo.State.FAILED,WorkInfo.State.CANCELLED) &&
+                                            verification.read(work.id.toString(),account)!=null) TextButton(enabled=!acting,onClick={
+                                            acting=true
+                                            lifecycleScope.launch {
+                                                try {
+                                                    val receipt=verification.read(work.id.toString(),account)
+                                                    if(receipt!=null && verification.exists(receipt)) {
+                                                        verifiedJobs=verifiedJobs+work.id.toString()
+                                                        status="已核实目标目录存在同名同内容文件"
+                                                    } else status="未在查询范围内确认文件；请检查网盘，不会自动重传"
+                                                } catch(e:CancellationException){throw e} catch(_:Exception){status="核实失败，请检查网络"}
+                                                finally{acting=false}
+                                            }
+                                        }) {Text("核实上传结果")}
                                         if(!work.state.isFinished) TextButton(onClick={manager.cancelWorkById(work.id)}) { Text("取消任务") }
                                         if(work.state in listOf(WorkInfo.State.FAILED,WorkInfo.State.CANCELLED) &&
                                             recovery.forWork(work,account)!=null) TextButton(enabled=!acting,onClick={
@@ -156,7 +179,7 @@ class TransferActivity : ComponentActivity() {
                                         if(work.state.isFinished) TextButton(enabled=!acting,onClick={
                                             acting=true
                                             lifecycleScope.launch {
-                                                try { recovery.remove(work,account); jobs=jobs.filterNot{it.id==work.id}; status="已移除本地记录" }
+                                                try { recovery.remove(work,account); verification.remove(work.id.toString(),account); jobs=jobs.filterNot{it.id==work.id}; status="已移除本地记录" }
                                                 catch(e:CancellationException){throw e} catch(_:Exception){status="任务尚未结束或无法移除"}
                                                 finally{acting=false}
                                             }
