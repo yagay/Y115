@@ -264,6 +264,7 @@ class MagnetActivity : ComponentActivity() {
         UnifiedLog.event("magnet","lookup_start")
         unresolvedLink=null;lookupSucceeded=false;localConflict=false;matchingTasks=emptyList()
         automaticCheckBlocked=false
+        showMatches=false;cachedTorrent=null;localMetadata=null;confirmCloud=null
         // Read the current persisted settings before choosing a route.
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         autoParse=cfg.magnetAutoParse;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm
@@ -321,6 +322,7 @@ class MagnetActivity : ComponentActivity() {
     private suspend fun runDirectCloud(link:String){
         UnifiedLog.event("magnet","direct_cloud_start")
         message="正在检查已有云任务，完成后自动下载并过滤"
+        var mutationAnnounced=false
         val result=try{
             service.prepareAutomatic(account,link,dest,onProgress={page,total->
                 message="检查已有任务 第 $page 页"+if(total>0)" / $total" else ""
@@ -328,7 +330,10 @@ class MagnetActivity : ComponentActivity() {
                 val cfg=settings.settingUiStateFlow.first{it.isLoaded}
                 check(cfg.magnetCloudFirst&&cfg.magnetAutoConfirm){"自动云下载已关闭，未提交"}
                 check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未自动提交"}
-                UnifiedLog.event("magnet","auto_cloud_confirm")
+                if(!mutationAnnounced){
+                    UnifiedLog.event("magnet","auto_cloud_confirm")
+                    mutationAnnounced=true
+                }
                 message="正在自动提交云下载，随后过滤文件"
             })
         }catch(e:CancellationException){throw e}

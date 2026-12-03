@@ -148,15 +148,16 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 onProgress(page,result.pageCount)
                 matches.addAll(result.tasks.filter{it.infoHash.equals(hash,true)}.map{PreviewTaskState(it,type)})
                 if(matches.isNotEmpty()){finished=true;break}
-                if(MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size)){
-                    finished=true;break
+                val isLast=MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size)
+                if(result.tasks.isNotEmpty()){
+                    val fingerprint=result.tasks.map{it.infoHash.lowercase(java.util.Locale.ROOT)+":"+it.fileId+":"+it.wpPathId+":"+it.addTime}.sorted()
+                    if(!seen.add(fingerprint)){
+                        UnifiedLog.event("magnet","check_repeated_page",code=page)
+                        check(!requireComplete){"服务器重复返回同一任务页，未自动提交"}
+                        break
+                    }
                 }
-                val fingerprint=result.tasks.map{it.infoHash.lowercase(java.util.Locale.ROOT)+":"+it.fileId+":"+it.wpPathId+":"+it.addTime}
-                if(!seen.add(fingerprint)){
-                    UnifiedLog.event("magnet","check_repeated_page",code=page)
-                    check(!requireComplete){"服务器重复返回同一任务页，未自动提交"}
-                    break
-                }
+                if(isLast){finished=true;break}
             }
             if(matches.isNotEmpty())break
             if(requireComplete&&!finished){
@@ -213,7 +214,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val time = System.currentTimeMillis()
         val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, dest, name, time, time)
         store.put(record)
-        requireAccount(account)
+        beforeMutation()
+        session.requireValid()
         // Existing repository updates the global 115 download destination. Do not retry an ambiguous submit.
         val result = repo.addOfflineTask(listOf(magnet), record.cid, name) {}
         session.requireValid()
