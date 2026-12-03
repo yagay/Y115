@@ -699,7 +699,7 @@ class VideoViewModel @Inject constructor(
             return false
         }
         val generation=++loadGeneration
-        val resume=maxOf(positionMs,lastStablePosition,0L)
+        val resume=if(positionMs>0)positionMs else lastStablePosition.coerceAtLeast(0L)
         prefetchJob?.cancel()
         playbackResolver.invalidate(file)
         viewModelScope.launch {
@@ -714,6 +714,7 @@ class VideoViewModel @Inject constructor(
                     isEpisodeSwitch = false, resumePositionMs = resume))
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
+                if(generation!=loadGeneration)return@launch
                 _uiState.update { it.copy(isLoadingEpisode = false) }
                 toastProvider.showToast("重新获取播放地址失败，请重试")
                 if(generation==loadGeneration && retriesForEpisode<2) {
@@ -739,8 +740,8 @@ class VideoViewModel @Inject constructor(
 
     fun observePlayback(position:Long,duration:Long) {
         if(_uiState.value.isLoadingEpisode)return
-        if(position>0)lastStablePosition=position
-        if(duration>0 && duration-position in 1..30000)prefetchNext()
+        if(position>=0)lastStablePosition=position
+        if(duration>0 && duration-position in 1L..30000L)prefetchNext()
     }
 
     private fun prefetchNext() {

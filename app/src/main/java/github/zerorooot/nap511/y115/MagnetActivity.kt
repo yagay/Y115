@@ -148,7 +148,7 @@ class MagnetActivity : ComponentActivity() {
             f.pickCode.isNotBlank() && MagnetFilter.isVideo(f.name,f.isVideo==1) &&
                 (overrides[f.fileId] ?: MagnetFilter.matches(f.name,f.size.toLongOrNull() ?: -1,minMiB,videoOnly,f.isVideo==1))
         } else null)
-        entries = if(fastFirst && scan.truncated) (entries+scan.files).distinctBy{it.file.fileId}.sortedBy{it.path} else scan.files
+        entries = scan.files
         applySelection()
         if(fastFirst && entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() &&
                 MagnetFilter.isVideo(it.file.name,it.file.isVideo==1) }) {
