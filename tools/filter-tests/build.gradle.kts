@@ -1,0 +1,25 @@
+plugins {
+    kotlin("jvm") version "2.4.21"
+}
+
+kotlin {
+    jvmToolchain(17)
+    sourceSets {
+        main {
+            kotlin.srcDir("../../app/src/main/java/github/zerorooot/nap511/y115")
+            kotlin.include("MagnetFilter.kt")
+        }
+        test {
+            kotlin.srcDir("../../app/src/test/java/github/zerorooot/nap511/y115")
+            kotlin.include("MagnetFilterTest.kt")
+        }
+    }
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+}
+
+tasks.test {
+    useJUnit()
+}
