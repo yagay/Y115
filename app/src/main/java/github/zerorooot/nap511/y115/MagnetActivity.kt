@@ -393,8 +393,8 @@ class MagnetActivity : ComponentActivity() {
         check(hash.isNotBlank() && wanted.matches(Regex("[0-9]+(,[0-9]+)*"))) { "账号或选择无效" }
         val sign=repo.getOfflineSign().sign
         session.requireValid()
-        val target=cloud.resolve(account,settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout(),CloudFolder.SAVED)
-        val result=repo.addManagedOfflineTorrentTask(hash,wanted,path,account,sign,target.cid)
+        val target=cloud.manual(account,settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout(),intent.getStringExtra("cid"))
+        val result=repo.addManagedOfflineTorrentTask(hash,wanted,path,account,sign,target)
         session.requireValid()
         check(result.state){result.errorMsg.ifBlank{result.message}}
         message="已向专属手动保存目录提交选中的种子文件，请在离线任务确认实际保存位置"

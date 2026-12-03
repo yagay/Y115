@@ -152,8 +152,8 @@ class TorrentTaskActivity : ComponentActivity() {
         check(account.isNotBlank() && UserSessionManager.uid == account) { "账号已切换" }
         check(hash.isNotBlank() && wanted.isNotBlank())
         val cfg=settingsRepository.settingUiStateFlow.first{it.isLoaded}
-        val target=CloudDirectoryManager(fileRepository,PreviewStore(this@TorrentTaskActivity)).resolve(account,cfg.cloudLayout(),CloudFolder.SAVED)
-        val result = fileRepository.addManagedOfflineTorrentTask(hash,wanted,path,account,fileRepository.getOfflineSign().sign,target.cid)
+        val target=CloudDirectoryManager(fileRepository,PreviewStore(this@TorrentTaskActivity)).manual(account,cfg.cloudLayout(),intent.getStringExtra("targetCid"))
+        val result = fileRepository.addManagedOfflineTorrentTask(hash,wanted,path,account,fileRepository.getOfflineSign().sign,target)
         check(result.state) { result.errorMsg.ifBlank { result.message } }
         uploadedHash = ""
         status = "已向专属手动保存目录提交所选文件，请在离线任务确认实际保存位置"

@@ -30,7 +30,7 @@ class CloudDirectoryManager(private val repo:FileRepository,private val store:Pr
             val page=repo.getFiles(cid=cid,limit=1,fcMix=1)
             session.requireValid()
             val last=page.path.lastOrNull()
-            if(page.isSuccess&&DirectoryScope.matches(cid,page.cid,last?.cid)&&last?.name==name&&last.pid==parent)
+            if(page.isSuccess&&DirectoryScope.matches(cid,page.cid,last?.cid)&&last?.name==name&&last?.pid==parent)
                 return PlayedRoot(cid,name,parent)
         }
         var offset=0
@@ -67,7 +67,7 @@ class CloudDirectoryManager(private val repo:FileRepository,private val store:Pr
         val verification=repo.getFiles(cid=cid,limit=1,fcMix=1)
         session.requireValid()
         val last=verification.path.lastOrNull()
-        check(verification.isSuccess&&DirectoryScope.matches(cid,verification.cid,last?.cid)&&last?.name==name&&last.pid==parent){"云端目录归属验证失败，不会提交下载"}
+        check(verification.isSuccess&&DirectoryScope.matches(cid,verification.cid,last?.cid)&&last?.name==name&&last?.pid==parent){"云端目录归属验证失败，不会提交下载"}
         store.putCloudDirectory(account,parent,name,cid)
         return PlayedRoot(cid,name,parent)
     }
