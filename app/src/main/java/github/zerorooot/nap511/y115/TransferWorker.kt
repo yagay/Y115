@@ -98,7 +98,7 @@ class TransferWorker @AssistedInject constructor(
                 } finally { tmp.delete() }
             } else failure("未知任务")
         } catch(e: CancellationException) { throw e }
-        catch(e: IOException) { if(type=="download" && runAttemptCount<2 && !e.message.orEmpty().contains("本地部分文件已变化")) Result.retry() else failure(e.message ?: "传输失败") }
+        catch(e: IOException) { if(type=="download" && runAttemptCount<2 && !e.message.orEmpty().contains("重新选择保存位置")) Result.retry() else failure(e.message ?: "传输失败") }
         catch(e: Exception) { failure(e.message ?: "传输失败") }
     }
     companion object {
@@ -107,7 +107,7 @@ class TransferWorker @AssistedInject constructor(
             val request = OneTimeWorkRequestBuilder<TransferWorker>()
                 .setInputData(data)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .addTag(TAG).addTag("label:$label").build()
+                .addTag(TAG).addTag("account:${data.getString("account").orEmpty()}").addTag("label:$label").build()
             WorkManager.getInstance(context).enqueue(request)
             return request.id
         }

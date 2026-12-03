@@ -43,7 +43,7 @@ class TransferActivity : ComponentActivity() {
                     TransferWorker.enqueue(this@TransferActivity,workDataOf("type" to "upload","account" to account,"uri" to uri.toString(),
                         "cid" to (intent.getStringExtra("cid") ?: "0"),"name" to name),name)
                     queued++
-                } catch(e: Exception) { status = "部分文件无法加入队列：${e.message.orEmpty()}" }
+                } catch(e: CancellationException) { throw e } catch(e: Exception) { status = "部分文件无法加入队列：${e.message.orEmpty()}" }
             }
             if(queued>0) status = "已加入 $queued/${uris.size} 个上传任务"
         }
@@ -58,14 +58,16 @@ class TransferActivity : ComponentActivity() {
                     "name" to name,"pick" to intent.getStringExtra("pick"),"fid" to intent.getStringExtra("fid"),
                     "size" to intent.getLongExtra("size",-1)),name)
                 status = "已加入下载队列"
-            } catch(e:Exception) { status = "无法建立后台任务：${e.message.orEmpty()}" }
+            } catch(e:CancellationException) { throw e } catch(e:Exception) { status = "无法建立后台任务：${e.message.orEmpty()}" }
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         lifecycleScope.launch {
             account = settings.settingUiStateFlow.first { it.isLoaded }.uid
-            manager.getWorkInfosByTagLiveData(TransferWorker.TAG).observe(this@TransferActivity) { jobs = it.orEmpty() }
+            manager.getWorkInfosByTagLiveData(TransferWorker.TAG).observe(this@TransferActivity) { list ->
+                jobs = list.orEmpty().filter { account.isNotBlank() && "account:$account" in it.tags }
+            }
         }
         setContent { Nap511Theme {
             Surface(Modifier.fillMaxSize()) {

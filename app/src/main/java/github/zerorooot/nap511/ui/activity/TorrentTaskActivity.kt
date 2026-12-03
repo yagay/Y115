@@ -80,7 +80,7 @@ class TorrentTaskActivity : ComponentActivity() {
     private fun parse(uri: Uri) = runTask {
         val cfg = settingsRepository.settingUiStateFlow.first { it.isLoaded }
         account = cfg.uid
-        cid = intent.getStringExtra("targetCid")?.ifBlank { null } ?: cfg.defaultOfflineCid.ifBlank { "0" }
+        cid = intent.getStringExtra("targetCid")?.takeIf { it.matches(Regex("[0-9]{1,32}")) } ?: cfg.defaultOfflineCid.ifBlank { "0" }
         if (UserSessionManager.uid != account) delay(1000)
         check(account.isNotBlank() && UserSessionManager.uid == account && UserSessionManager.cookie.isNotBlank()) { "请先登录115" }
         val tmp = File.createTempFile("y115-torrent-", ".torrent", cacheDir)

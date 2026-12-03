@@ -34,10 +34,16 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
         ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
             val fd = pfd.fileDescriptor
             val actual = try { Os.fstat(fd).st_size } catch (_: Exception) { throw IOException("无法读取本地文件长度") }
+            checkpoint?.completedBytes()?.let { complete ->
+                if (actual == complete && (expected < 0 || expected == complete)) return@withContext complete
+                throw IOException("已完成的本地文件已变化，请重新选择保存位置")
+            }
             if (saved != null && actual != bytes) throw IOException("本地部分文件已变化，请重新选择保存位置")
+            if (saved == null && checkpoint?.started() == true && actual > 0)
+                throw IOException("本地部分文件缺少有效断点，请重新选择保存位置")
             val seekable = try { Os.lseek(fd,bytes,OsConstants.SEEK_SET); true } catch (_: Exception) { false }
             if (!seekable) throw IOException("此文件提供器不支持可定位写入，请选择本地存储")
-            if (saved == null) { Os.ftruncate(fd,0); checkpoint?.clear() }
+            if (saved == null) { checkpoint?.markStarted(); Os.ftruncate(fd,0); checkpoint?.clear() }
             var lastFailure: IOException? = null
             for (attempt in 1..3) {
                 ensureActive()
@@ -85,6 +91,7 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
                                 if (now-lastProgress > 1000) {
                                     if (checkpoint != null && validator != null) {
                                         out.flush()
+                                        out.fd.sync()
                                         checkpoint.write(bytes,validator!!,knownTotal)
                                     }
                                     onProgress(bytes,knownTotal,attempt); lastProgress = now
@@ -92,18 +99,22 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
                             }
                         }
                         if (knownTotal >= 0 && bytes != knownTotal) throw IOException("下载中断，长度不完整")
-                        out.flush(); onProgress(bytes,knownTotal,attempt)
-                        checkpoint?.clear()
+                        out.flush()
+                        if (checkpoint != null) {
+                            out.fd.sync()
+                            checkpoint.complete(bytes)
+                        }
+                        onProgress(bytes,knownTotal,attempt)
                         return@withContext bytes
                     }
                 } catch (e: CancellationException) {
                     if (checkpoint != null && validator != null && bytes > 0) {
-                        out.flush(); checkpoint.write(bytes,validator!!,knownTotal)
+                        out.flush(); out.fd.sync(); checkpoint.write(bytes,validator!!,knownTotal)
                     }
                     throw e
                 } catch (e: IOException) {
                     if (checkpoint != null && validator != null && bytes > 0) {
-                        out.flush(); checkpoint.write(bytes,validator!!,knownTotal)
+                        out.flush(); out.fd.sync(); checkpoint.write(bytes,validator!!,knownTotal)
                     } else checkpoint?.clear()
                     lastFailure = e
                     if (attempt < 3) { onProgress(bytes,knownTotal,attempt); delay(attempt * 1000L) }

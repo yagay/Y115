@@ -73,6 +73,7 @@ class MagnetActivity : ComponentActivity() {
         store = PreviewStore(this); service = PreviewRepository(repo, store)
         videoOnly = prefs.getBoolean("video_only", true)
         minMiB = prefs.getInt("min_mib", 100).coerceIn(0, 500)
+        expectedSeedHash = savedInstanceState?.getString("expectedSeedHash").orEmpty()
         input = savedInstanceState?.getString("input") ?: intent.getStringArrayListExtra("magnets")?.joinToString("\n").orEmpty()
         setContent { Nap511Theme {
             if (intent.getBooleanExtra("external", false)) {
@@ -101,6 +102,7 @@ class MagnetActivity : ComponentActivity() {
         }
     }
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("expectedSeedHash",expectedSeedHash)
         outState.putString("input", input.take(50000))
         outState.putString("recordCid", record?.cid)
         val pairs = overrides.entries.take(5000)
