@@ -62,6 +62,7 @@ class MainActivity : AppCompatActivity() {
         // 在 SplashScreen 显示期间发起预加载流程（数据就绪后自动将 isReady 设为 true 促使 SplashScreen 淡出）
         SplashScreenManager.setup(this, lifecycleScope)
         super.onCreate(savedInstanceState)
+        github.zerorooot.nap511.y115.PreviewCleanupWorker.schedule(this)
 
         // 挂载常驻根拦截器
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {

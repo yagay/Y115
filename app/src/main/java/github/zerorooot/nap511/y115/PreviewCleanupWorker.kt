@@ -27,13 +27,16 @@ class PreviewCleanupWorker @AssistedInject constructor(
         if (UserSessionManager.uid != state.uid) return Result.retry()
         if (TransferGuard.active(applicationContext,state.uid)) return Result.success()
         val store = PreviewStore(applicationContext)
-        val days = store.retention(state.uid)
-        if (days == 0) return Result.success()
+        val days = CloudDirectoryPolicy.retention(state.magnetRetentionDays,store.retention(state.uid))
         val cutoff = System.currentTimeMillis() - days * 86400000L
-        val service = PreviewRepository(repo, store)
-        for (item in store.records(state.uid).filter { it.touched < cutoff }) {
-            if (PreviewUse.busy() || UserSessionManager.uid != state.uid || store.retention(state.uid) != days || TransferGuard.active(applicationContext,state.uid)) break
-            try { service.cleanup(item, automatic = true) } catch (e: CancellationException) { throw e } catch (_: Exception) { return Result.retry() }
+        val service = PreviewRepository(repo, store).apply{layout=state.cloudLayout()}
+        for (item in store.records(state.uid).filter{state.magnetAutoEmptyCleanup||(days>0&&it.touched<cutoff)}.take(100)) {
+            val current=settings.settingUiStateFlow.value
+            if (PreviewUse.busy() || UserSessionManager.uid != state.uid || current.magnetRetentionDays!=state.magnetRetentionDays || current.magnetAutoEmptyCleanup!=state.magnetAutoEmptyCleanup || CloudDirectoryPolicy.retention(current.magnetRetentionDays,store.retention(state.uid))!=days || TransferGuard.active(applicationContext,state.uid)) break
+            try {
+                if(state.magnetAutoEmptyCleanup&&service.cleanupEmpty(item))continue
+                if(days>0&&item.touched<cutoff)service.cleanup(item,automatic=true,retentionDays=days)
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { return Result.retry() }
         }
         return Result.success()
     }

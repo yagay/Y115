@@ -54,6 +54,10 @@ interface FileRepository {
         sign: String,
     ): BaseReturnMessage
 
+    suspend fun addManagedOfflineTorrentTask(infoHash:String,wanted:String,savePath:String,uid:String,sign:String,targetCid:String):BaseReturnMessage =
+        error("当前仓储不支持指定种子下载目录")
+    suspend fun addManagedOfflineTask(list:List<String>,currentCid:String,offlinePath:String):Pair<Boolean,String> =
+        error("当前仓储不支持独立离线下载目录")
     suspend fun quota(): QuotaBean
 
     suspend fun addOfflineTask(

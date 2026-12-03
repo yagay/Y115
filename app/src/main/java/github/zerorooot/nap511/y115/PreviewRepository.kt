@@ -16,6 +16,8 @@ sealed interface AutoCloudResult {
 }
 
 class PreviewRepository(private val repo: FileRepository, private val store: PreviewStore) {
+    private val cloud=CloudDirectoryManager(repo,store)
+    var layout=CloudDirectoryLayout()
     private fun requireAccount(account: String) {
         SessionGuard.capture(account).requireValid()
     }
@@ -44,21 +46,14 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun playedRoot(account:String):PlayedRoot?{
         val session=SessionGuard.capture(account)
         val root=store.playedRoot(account)?:return null
-        check(root.name.startsWith("Y115-已播放-")&&containsFolder(session,"0",root.cid,root.name)){"已播放文件夹已移动、重命名或无法确认"}
+        val parent=root.parent?:"0"
+        check((root.parent!=null||root.name.startsWith("Y115-已播放-"))&&containsFolder(session,parent,root.cid,root.name)){"已播放文件夹已移动、重命名或无法确认"}
         return root
     }
     private suspend fun ensurePlayedRoot(account:String,session:SessionGuard):PlayedRoot{
-        playedRoot(account)?.let{return it}
-        val name="Y115-已播放-"+UUID.randomUUID().toString().take(8)
+        val root=cloud.resolve(account,layout,CloudFolder.PLAYED)
         session.requireValid()
-        val created=repo.createFolder("0",name)
-        session.requireValid()
-        check(created.state&&DirectoryScope.childFolder("0",created.cid,"0")){"无法创建已播放文件夹"}
-        val root=PlayedRoot(created.cid,name)
         store.putPlayedRoot(account,root)
-        check(containsFolder(session,"0",root.cid,root.name)){"无法核实已播放文件夹"}
-        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh("0")
-        UnifiedLog.event("magnet","played_folder_created")
         return root
     }
     private suspend fun directEntries(session:SessionGuard,cid:String):List<FileBean>{
@@ -94,14 +89,14 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if(PreviewUse.videoBusy())break
                 session.requireValid()
                 val entry=scan.files.firstOrNull{it.file.fileId==item.fileId&&it.file.pickCode==item.pickCode&&MagnetFilter.isVideo(it.file.name,it.file.isVideo==1)}
-                val existing=playedRoot(account)
                 if(entry==null){
-                    if(existing!=null&&directEntries(session,existing.cid).any{it.fileId==item.fileId&&it.pickCode==item.pickCode}){
+                    val prior=listOfNotNull(store.playedRoot(account),store.legacyPlayedRoot(account)).distinctBy{it.cid}
+                    if(prior.any{root->containsFolder(session,root.parent?:"0",root.cid,root.name)&&directEntries(session,root.cid).any{it.fileId==item.fileId&&it.pickCode==item.pickCode}}){
                         store.clearPlayed(account,setOf(item.fileId));moved++
                     }
                     continue
                 }
-                val root=existing?:ensurePlayedRoot(account,session)
+                val root=ensurePlayedRoot(account,session)
                 val files=directEntries(session,root.cid)
                 if(files.any{it.fileId==item.fileId&&it.pickCode==item.pickCode}){
                     store.clearPlayed(account,setOf(item.fileId));moved++;continue
@@ -213,17 +208,19 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         beforeMutation()
         session.requireValid()
+        val parent=cloud.resolve(account,layout,CloudFolder.TEMP).cid
         val name = "Y115-preview-${UUID.randomUUID().toString().take(12)}"
-        val folder = repo.createFolder(dest, name)
+        val folder = repo.createFolder(parent, name)
         session.requireValid()
-        check(folder.state && DirectoryScope.childFolder(dest,folder.cid,dest)) { "无法创建独立临时目录" }
+        check(folder.state && DirectoryScope.childFolder(parent,folder.cid,parent)) { "无法创建独立临时目录" }
         val time = System.currentTimeMillis()
-        val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, dest, name, time, time)
+        val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, parent, name, time, time)
         store.put(record)
         beforeMutation()
         session.requireValid()
-        // Existing repository updates the global 115 download destination. Do not retry an ambiguous submit.
-        val result = repo.addOfflineTask(listOf(magnet), record.cid, name) {}
+        check(owned(record)){"无法验证新临时目录"}
+        // Explicit task destination, without changing the account-wide default path.
+        val result = repo.addManagedOfflineTask(listOf(magnet), record.cid, name)
         session.requireValid()
         check(result.first) { result.second }
         return record.copy(submitted = true).also(store::put)
@@ -314,7 +311,23 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val state = taskState(record,listOf(OfflineTaskType.CompletedList),20)
         return state?.task?.status == 2
     }
-    suspend fun cleanup(record: PreviewRecord, automatic: Boolean = false): Boolean = submitLock.withLock {
+    suspend fun cleanupEmpty(record:PreviewRecord):Boolean=submitLock.withLock{
+        if(PreviewUse.busy()||store.pendingPlayed(record.account).any{it.recordKey==record.key})return@withLock false
+        val session=SessionGuard.capture(record.account)
+        if(!record.submitted||!owned(record))return@withLock false
+        val page=repo.getFiles(cid=record.cid,limit=1,fcMix=1)
+        session.requireValid()
+        if(!page.isSuccess||!DirectoryScope.matches(record.cid,page.cid,page.path.lastOrNull()?.cid)||page.count!=0||page.fileBeanList.isNotEmpty())return@withLock false
+        if(!finished(record)||PreviewUse.busy()||!owned(record)||store.pendingPlayed(record.account).any{it.recordKey==record.key})return@withLock false
+        val finalPage=repo.getFiles(cid=record.cid,limit=1,fcMix=1)
+        session.requireValid()
+        if(!finalPage.isSuccess||!DirectoryScope.matches(record.cid,finalPage.cid,finalPage.path.lastOrNull()?.cid)||finalPage.count!=0||finalPage.fileBeanList.isNotEmpty()||PreviewUse.busy())return@withLock false
+        val result=repo.delete(record.parent,record.cid)
+        session.requireValid()
+        if(result.state){store.remove(record);UnifiedLog.event("magnet","empty_preview_cleaned")}
+        result.state
+    }
+    suspend fun cleanup(record: PreviewRecord, automatic: Boolean = false, retentionDays:Int?=null): Boolean = submitLock.withLock {
         val session=SessionGuard.capture(record.account)
         if (PreviewUse.videoBusy() || (automatic && PreviewUse.busy())) return@withLock false
         if(store.pendingPlayed(record.account).any{it.recordKey==record.key})return@withLock false
@@ -323,7 +336,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val latest = store.records(record.account).firstOrNull { it.cid == record.cid && it.key == record.key } ?: return@withLock false
         if (PreviewUse.videoBusy() || (automatic && PreviewUse.busy())) return@withLock false
         if (automatic) {
-            val days = store.retention(record.account)
+            val days = retentionDays ?: store.retention(record.account)
             if (days <= 0 || latest.touched >= System.currentTimeMillis() - days * 86400000L) return@withLock false
         }
         session.requireValid()

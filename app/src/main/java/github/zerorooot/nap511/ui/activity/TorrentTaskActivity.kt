@@ -20,6 +20,10 @@ import github.zerorooot.nap511.data.repository.SettingsRepository
 import github.zerorooot.nap511.ui.dialog.CreateSelectTorrentFileDialog
 import github.zerorooot.nap511.ui.theme.Nap511Theme
 import github.zerorooot.nap511.util.formatFileSize
+import github.zerorooot.nap511.y115.CloudDirectoryManager
+import github.zerorooot.nap511.y115.CloudFolder
+import github.zerorooot.nap511.y115.PreviewStore
+import github.zerorooot.nap511.y115.cloudLayout
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import java.io.File
@@ -91,9 +95,9 @@ class TorrentTaskActivity : ComponentActivity() {
     private fun parse(uri: Uri) = runTask {
         val cfg = settingsRepository.settingUiStateFlow.first { it.isLoaded }
         account = cfg.uid
-        cid = intent.getStringExtra("targetCid")?.takeIf { it.matches(Regex("[0-9]{1,32}")) } ?: cfg.defaultOfflineCid.ifBlank { "0" }
         if (UserSessionManager.uid != account) delay(1000)
         check(account.isNotBlank() && UserSessionManager.uid == account && UserSessionManager.cookie.isNotBlank()) { "请先登录115" }
+        cid=CloudDirectoryManager(fileRepository,PreviewStore(this@TorrentTaskActivity)).resolve(account,cfg.cloudLayout(),CloudFolder.SEEDS).cid
         val tmp = File.createTempFile("y115-torrent-", ".torrent", cacheDir)
         try {
             val name = withContext(Dispatchers.IO) {
@@ -147,9 +151,11 @@ class TorrentTaskActivity : ComponentActivity() {
     private fun submit(hash: String, path: String, wanted: String) = runTask {
         check(account.isNotBlank() && UserSessionManager.uid == account) { "账号已切换" }
         check(hash.isNotBlank() && wanted.isNotBlank())
-        val result = fileRepository.addOfflineTorrentTask(hash, wanted, path, account, fileRepository.getOfflineSign().sign)
+        val cfg=settingsRepository.settingUiStateFlow.first{it.isLoaded}
+        val target=CloudDirectoryManager(fileRepository,PreviewStore(this@TorrentTaskActivity)).resolve(account,cfg.cloudLayout(),CloudFolder.SAVED)
+        val result = fileRepository.addManagedOfflineTorrentTask(hash,wanted,path,account,fileRepository.getOfflineSign().sign,target.cid)
         check(result.state) { result.errorMsg.ifBlank { result.message } }
         uploadedHash = ""
-        status = "已提交所选文件，请到离线任务查看进度和在线播放"
+        status = "已向专属手动保存目录提交所选文件，请在离线任务确认实际保存位置"
     }
 }

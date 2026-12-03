@@ -146,6 +146,15 @@ class DataStoreSettingsRepository @Inject constructor(
                 magnetCloudFirst = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST)] ?: default.magnetCloudFirst,
                 magnetAutoConfirm = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM)] ?: default.magnetAutoConfirm,
                 magnetHistoryPages = github.zerorooot.nap511.y115.MagnetRoutePolicy.historyPageLimit(pref[intPreferencesKey(ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES)] ?: default.magnetHistoryPages),
+                magnetRootName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_ROOT)] ?: default.magnetRootName,
+                magnetTempName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_TEMP)] ?: default.magnetTempName,
+                magnetPlayedName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_PLAYED)] ?: default.magnetPlayedName,
+                magnetSavedName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_SAVED)] ?: default.magnetSavedName,
+                magnetSeedsName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_SEEDS)] ?: default.magnetSeedsName,
+                magnetManualSaveCid = pref[stringPreferencesKey(ConfigKeyUtil.Y115_MANUAL_SAVE_CID)] ?: "",
+                magnetAutoEmptyCleanup = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_AUTO_EMPTY_CLEANUP)] ?: default.magnetAutoEmptyCleanup,
+                magnetAutoArchivePlayed = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_AUTO_ARCHIVE_PLAYED)] ?: default.magnetAutoArchivePlayed,
+                magnetRetentionDays = (pref[intPreferencesKey(ConfigKeyUtil.Y115_PREVIEW_RETENTION)] ?: -1).coerceIn(-1,30),
                 dynamicColorEnabled = pref[booleanPreferencesKey(ConfigKeyUtil.DYNAMIC_COLOR)]
                     ?: default.dynamicColorEnabled,
                 themeMode = pref[stringPreferencesKey(ConfigKeyUtil.THEME_MODE)]

@@ -58,6 +58,15 @@ data class SettingUiState(
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST) val magnetCloudFirst:Boolean=true,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM) val magnetAutoConfirm:Boolean=false,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES) val magnetHistoryPages:Int=3,
+    @SerializedName(ConfigKeyUtil.Y115_DIR_ROOT) val magnetRootName:String="Y115",
+    @SerializedName(ConfigKeyUtil.Y115_DIR_TEMP) val magnetTempName:String="临时下载",
+    @SerializedName(ConfigKeyUtil.Y115_DIR_PLAYED) val magnetPlayedName:String="已播放",
+    @SerializedName(ConfigKeyUtil.Y115_DIR_SAVED) val magnetSavedName:String="手动保存",
+    @SerializedName(ConfigKeyUtil.Y115_DIR_SEEDS) val magnetSeedsName:String="种子文件",
+    @SerializedName(ConfigKeyUtil.Y115_MANUAL_SAVE_CID) val magnetManualSaveCid:String="",
+    @SerializedName(ConfigKeyUtil.Y115_AUTO_EMPTY_CLEANUP) val magnetAutoEmptyCleanup:Boolean=true,
+    @SerializedName(ConfigKeyUtil.Y115_AUTO_ARCHIVE_PLAYED) val magnetAutoArchivePlayed:Boolean=true,
+    @SerializedName(ConfigKeyUtil.Y115_PREVIEW_RETENTION) val magnetRetentionDays:Int=-1,
 
     /** 是否启用应用动态配色（根据系统壁纸自动衍生应用配色，仅支持 Android 12+） */
     @SerializedName(ConfigKeyUtil.DYNAMIC_COLOR) val dynamicColorEnabled: Boolean = true,

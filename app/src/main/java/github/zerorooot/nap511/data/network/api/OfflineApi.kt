@@ -62,7 +62,8 @@ interface OfflineApi {
         @Field("savepath") savePath: String = "",
         @Field("uid") uid: String = "",
         @Field("sign") sign: String = "",
-        @Field("time") time: Long = System.currentTimeMillis() / 1000
+        @Field("time") time: Long = System.currentTimeMillis() / 1000,
+        @Field("wp_path_id") targetCid:String?=null
     ): BaseReturnMessage
 
 

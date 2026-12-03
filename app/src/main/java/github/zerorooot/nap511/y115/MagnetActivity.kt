@@ -35,6 +35,8 @@ class MagnetActivity : ComponentActivity() {
     @Inject lateinit var settings: SettingsRepository
     private lateinit var store: PreviewStore
     private lateinit var service: PreviewRepository
+    private lateinit var cloud: CloudDirectoryManager
+    private var cloudLayout by mutableStateOf(CloudDirectoryLayout())
     private var account by mutableStateOf("")
     private var dest by mutableStateOf("0")
     private var playedFolder by mutableStateOf<PlayedRoot?>(null)
@@ -94,7 +96,7 @@ class MagnetActivity : ComponentActivity() {
         if (intent.getBooleanExtra("external", false)) setTheme(github.zerorooot.nap511.R.style.Theme_TransparentNoAnimation)
         super.onCreate(savedInstanceState)
         PreviewUse.screenOpened()
-        store = PreviewStore(this); service = PreviewRepository(repo, store)
+        store = PreviewStore(this); service = PreviewRepository(repo, store); cloud=CloudDirectoryManager(repo,store)
         val options=prefs.read()
         videoOnly=options.videoOnly;minMiB=options.minMiB
         expectedSeedHash = savedInstanceState?.getString("expectedSeedHash").orEmpty()
@@ -118,7 +120,8 @@ class MagnetActivity : ComponentActivity() {
             account = state.uid
             dest = intent.getStringExtra("cid")?.ifBlank { null } ?: state.defaultOfflineCid.ifBlank { "0" }
             if (UserSessionManager.uid != account) delay(1000)
-            retention = store.retention(account)
+            cloudLayout=state.cloudLayout();service.layout=cloudLayout
+            retention = CloudDirectoryPolicy.retention(state.magnetRetentionDays,store.retention(account))
             updateRecords()
             message = if (account.isBlank() || UserSessionManager.uid != account) "请先在主界面登录115" else "输入磁力，或恢复之前的临时目录"
             val restored = records.firstOrNull { it.cid == savedInstanceState?.getString("recordCid") }
@@ -150,7 +153,7 @@ class MagnetActivity : ComponentActivity() {
             repeat(20){
                 if(account.isNotBlank()&&!PreviewUse.videoBusy()&&!busy){
                     updateRecords()
-                    if(playedPending>0)archivePlayed()
+                    if(playedPending>0&&settings.settingUiStateFlow.value.magnetAutoArchivePlayed)archivePlayed()
                     return@launch
                 }
                 delay(350)
@@ -165,6 +168,7 @@ class MagnetActivity : ComponentActivity() {
     }
     private fun archivePlayed()=runTask{
         check(!PreviewUse.videoBusy()&&!TransferGuard.active(this,account)){"请先结束播放及传输任务"}
+        cloudLayout=settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout();service.layout=cloudLayout
         val count=service.archivePlayed(account)
         updateRecords()
         record?.let{load(it)}
@@ -256,7 +260,8 @@ class MagnetActivity : ComponentActivity() {
     private fun uploadMetadata(metadata:LocalMagnetMetadata) = runTask {
         localMetadata=null
         message="上传已验证种子并读取115文件清单"
-        cachedTorrent=MagnetMetadataResolver(this@MagnetActivity,repo).uploadAndResolve(metadata,account,dest)
+        val seedDir=cloud.resolve(account,settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout(),CloudFolder.SEEDS)
+        cachedTorrent=MagnetMetadataResolver(this@MagnetActivity,repo).uploadAndResolve(metadata,account,seedDir.cid)
         message="请选择需要离线的文件"
     }
     private fun inspectMagnet(link:String) {
@@ -270,6 +275,7 @@ class MagnetActivity : ComponentActivity() {
         // Read the current persisted settings before choosing a route.
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         autoParse=cfg.magnetAutoParse;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm;historyPages=cfg.magnetHistoryPages
+        cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
         message="正在查询已有资源"
         UnifiedLog.event("magnet","route_cloud_first",code=if(cloudFirst)1 else 0)
         UnifiedLog.event("magnet","route_auto_confirm",code=if(autoConfirm)1 else 0)
@@ -333,7 +339,7 @@ class MagnetActivity : ComponentActivity() {
             },beforeMutation={
                 val cfg=settings.settingUiStateFlow.first{it.isLoaded}
                 check(cfg.magnetCloudFirst&&cfg.magnetAutoConfirm){"自动云下载已关闭，未提交"}
-                check(cfg.magnetHistoryPages==budget){"历史检查设置已变更，请重新解析"}
+                check(cfg.magnetHistoryPages==budget&&cfg.cloudLayout()==cloudLayout){"历史检查或目录设置已变更，请重新解析"}
                 check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未自动提交"}
                 if(!mutationAnnounced){
                     UnifiedLog.event("magnet","auto_cloud_confirm")
@@ -387,10 +393,11 @@ class MagnetActivity : ComponentActivity() {
         check(hash.isNotBlank() && wanted.matches(Regex("[0-9]+(,[0-9]+)*"))) { "账号或选择无效" }
         val sign=repo.getOfflineSign().sign
         session.requireValid()
-        val result=repo.addOfflineTorrentTask(hash,wanted,path,account,sign)
+        val target=cloud.resolve(account,settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout(),CloudFolder.SAVED)
+        val result=repo.addManagedOfflineTorrentTask(hash,wanted,path,account,sign,target.cid)
         session.requireValid()
         check(result.state){result.errorMsg.ifBlank{result.message}}
-        message="已提交选中的种子文件，请在离线任务查看；保存位置由115种子接口决定"
+        message="已向专属手动保存目录提交选中的种子文件，请在离线任务确认实际保存位置"
         DiagnosticReport.event(this@MagnetActivity,"magnet","selected_submit")
     }
     private fun submit(link:String)=runTask{submitInternal(link,automatic=false)}
@@ -423,6 +430,7 @@ class MagnetActivity : ComponentActivity() {
         }
         unresolvedLink=null
         message = "提交云下载；不会自动删除原有网盘文件"
+        cloudLayout=settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout();service.layout=cloudLayout
         val item = service.prepare(account, link, dest)
         waitForFiles(item)
     }
@@ -492,11 +500,16 @@ class MagnetActivity : ComponentActivity() {
         check(chosen.isNotEmpty() && chosen.size == selected.size && item.parent != item.cid) { "文件列表已变更，请刷新后重试" }
         session.requireValid()
         check(!PreviewUse.videoBusy()){"请先关闭播放器"}
-        val result = repo.removeAllFile(item.parent, chosen.map { it.file })
+        cloudLayout=settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout();service.layout=cloudLayout
+        val target=cloud.manual(account,cloudLayout,intent.getStringExtra("cid"),item.cid)
+        check(target!=item.cid){"不能保存到临时任务自身"}
+        session.requireValid()
+        val result = repo.removeAllFile(target, chosen.map { it.file })
         session.requireValid()
         check(result.state) { result.errorMsg.ifBlank { result.message } }
         store.clearPlayed(account,chosen.map{it.file.fileId}.toSet())
-        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(item.parent)
+        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
+        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(item.cid)
         val touched = item.copy(touched = System.currentTimeMillis()).also(store::put)
         record = touched
         overrides.clear(); load(touched)
@@ -546,11 +559,11 @@ class MagnetActivity : ComponentActivity() {
                     item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
-                    Text("目标目录 ID：$dest · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
+                    Text("临时下载：/${cloudLayout.root}/${cloudLayout.temp} · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
                      Text("自动解析："+(if(autoParse)"开启" else "关闭")+" · 自动确认云下载："+(if(autoConfirm)"开启（可能消耗离线配额）" else "关闭"),style=MaterialTheme.typography.bodySmall)
                     Text(if(historyPages==0)"云端历史任务检查：关闭（可能重复下载）" else "云端历史任务检查：每类最多 $historyPages 页",style=MaterialTheme.typography.bodySmall)
                     Text("只归档实际播放的视频；未播放资源保持原位。",style=MaterialTheme.typography.bodySmall)
-                    Text(playedFolder?.name ?: "首次成功归档时建立 Y115-已播放 文件夹",style=MaterialTheme.typography.bodySmall)
+                    Text("已播放归档：/${cloudLayout.root}/${cloudLayout.played}",style=MaterialTheme.typography.bodySmall)
                     Row{
                         TextButton(enabled=!busy&&playedFolder!=null,onClick={openPlayedFolder()}){Text("打开已播放")}
                         TextButton(enabled=!busy&&playedPending>0,onClick={archivePlayed()}){Text("归档待处理 ($playedPending)")}
@@ -680,7 +693,8 @@ class MagnetActivity : ComponentActivity() {
                 listOf(0, 1, 3, 7, 14, 30).forEach { days ->
                     TextButton(onClick = {
                         retention = days; store.setRetention(account, days)
-                        if (days > 0) PreviewCleanupWorker.schedule(this@MagnetActivity)
+                        lifecycleScope.launch { settings.saveData(ConfigKeyUtil.Y115_PREVIEW_RETENTION,days) }
+                        PreviewCleanupWorker.schedule(this@MagnetActivity)
                         showRetention = false
                     }) { Text(if(days == 0) "关闭" else "$days 天") }
                 }
@@ -738,7 +752,7 @@ class MagnetActivity : ComponentActivity() {
             }},
             confirmButton={TextButton(onClick={showMatches=false}){Text("关闭")}})
         if (showSave) AlertDialog(onDismissRequest = { showSave = false }, title = { Text("保存选中文件？") },
-            text = { Text("移动到目标目录，不保留子目录结构。未选文件仍留在临时目录。") },
+            text = { Text("移动到指定手动保存目录（默认 /${cloudLayout.root}/${cloudLayout.saved}），不保留子目录结构。未选文件仍留在临时目录，不会移动到根目录。") },
             confirmButton = { TextButton(onClick = { showSave = false; save() }) { Text("确认") } },
             dismissButton = { TextButton(onClick = { showSave = false }) { Text("取消") } })
         if (showCleanup) AlertDialog(onDismissRequest = { showCleanup = false }, title = { Text("清理临时目录？") },

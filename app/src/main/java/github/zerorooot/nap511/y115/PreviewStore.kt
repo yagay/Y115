@@ -9,7 +9,7 @@ data class PreviewRecord(val account: String, val key: String, val hash: String,
     val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false)
 
 data class PlayedPending(val recordKey:String,val fileId:String,val pickCode:String)
-data class PlayedRoot(val cid:String,val name:String)
+data class PlayedRoot(val cid:String,val name:String,val parent:String?=null)
 
 object PreviewUse {
     private val videos = AtomicInteger()
@@ -44,8 +44,20 @@ class PreviewStore(context: Context) {
     fun playedRoot(account:String):PlayedRoot?=synchronized(lock){
         prefs.getString("played_root_$account",null)?.let{gson.fromJson(it,PlayedRoot::class.java)}
     }
+    fun legacyPlayedRoot(account:String):PlayedRoot?=synchronized(lock){
+        prefs.getString("legacy_played_root_$account",null)?.let{gson.fromJson(it,PlayedRoot::class.java)}
+    }
     fun putPlayedRoot(account:String,root:PlayedRoot)=synchronized(lock){
-        check(prefs.edit().putString("played_root_$account",gson.toJson(root)).commit()){"已播放文件夹记录保存失败"}
+        val previous=playedRoot(account)
+        val editor=prefs.edit()
+        if(previous!=null&&previous.cid!=root.cid&&previous.parent==null)editor.putString("legacy_played_root_$account",gson.toJson(previous))
+        check(editor.putString("played_root_$account",gson.toJson(root)).commit()){"已播放文件夹记录保存失败"}
+    }
+    fun cloudDirectory(account:String,parent:String,name:String):String?=synchronized(lock){
+        prefs.getString("cloud_dir_${account}_${parent}_$name",null)
+    }
+    fun putCloudDirectory(account:String,parent:String,name:String,cid:String)=synchronized(lock){
+        check(prefs.edit().putString("cloud_dir_${account}_${parent}_$name",cid).commit()){"云端目录记录保存失败"}
     }
     fun pendingPlayed(account:String):List<PlayedPending> = synchronized(lock){
         gson.fromJson<List<PlayedPending>>(prefs.getString("played_pending_$account","[]"),

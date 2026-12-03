@@ -122,22 +122,37 @@ class DefaultFileRepository @Inject constructor(
         }
     }
 
+    override suspend fun addManagedOfflineTorrentTask(infoHash:String,wanted:String,savePath:String,uid:String,sign:String,targetCid:String):BaseReturnMessage =
+        offlineSubmissionMutex.withLock {
+            val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
+            require(targetCid!="0"&&github.zerorooot.nap511.y115.DirectoryScope.validId(targetCid)&&infoHash.matches(Regex("[0-9a-fA-F]{40}"))&&wanted.matches(Regex("[0-9]+(,[0-9]+)*"))&&sign.isNotBlank()){"种子参数或目录无效"}
+            session.requireValid()
+            offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign,targetCid=targetCid).also{session.requireValid()}
+        }
+
     override suspend fun quota(): QuotaBean {
         return offlineApi.quota()
     }
 
     override suspend fun addOfflineTask(
         list: List<String>, currentCid: String, offlinePath: String, handle: (Boolean) -> Unit
-    ): Pair<Boolean, String> = offlineSubmissionMutex.withLock {
+    ): Pair<Boolean, String> = submitOfflineUrls(list,currentCid,offlinePath,true,handle)
+
+    override suspend fun addManagedOfflineTask(list:List<String>,currentCid:String,offlinePath:String):Pair<Boolean,String>{
+        require(currentCid!="0"&&github.zerorooot.nap511.y115.DirectoryScope.validId(currentCid)){"禁止自动下载到根目录"}
+        return submitOfflineUrls(list,currentCid,offlinePath,false){}
+    }
+
+    private suspend fun submitOfflineUrls(list:List<String>,currentCid:String,offlinePath:String,updateGlobalPath:Boolean,handle:(Boolean)->Unit):Pair<Boolean,String> = offlineSubmissionMutex.withLock {
         val account = UserSessionManager.uid
         val session=try{github.zerorooot.nap511.y115.SessionGuard.capture(account)}
             catch(_:Exception){return@withLock Pair(false,"请先登录115或等待账号切换完成")}
         val links=github.zerorooot.nap511.y115.OfflineQueuePolicy.normalize(list)
         if(links.isEmpty() || !currentCid.matches(Regex("[0-9]{1,32}")))return@withLock Pair(false,"离线链接或目标目录无效")
-        val downloadPath = setDownloadPath(currentCid)
-        session.requireValid()
-        if (!downloadPath.state) {
-            return@withLock Pair(false, downloadPath.error)
+        if(updateGlobalPath){
+            val downloadPath=setDownloadPath(currentCid)
+            session.requireValid()
+            if(!downloadPath.state)return@withLock Pair(false,downloadPath.error)
         }
         val quota = offlineApi.quota()
         val surplus = quota.surplus - links.size

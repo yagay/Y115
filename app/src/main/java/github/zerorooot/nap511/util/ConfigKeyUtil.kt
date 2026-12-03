@@ -71,6 +71,15 @@ class ConfigKeyUtil {
         const val Y115_MAGNET_CLOUD_FIRST = "y115MagnetCloudFirst"
         const val Y115_MAGNET_AUTO_CONFIRM = "y115MagnetAutoConfirm"
         const val Y115_MAGNET_HISTORY_PAGES = "y115MagnetHistoryPages"
+        const val Y115_DIR_ROOT = "magnetRootName"
+        const val Y115_DIR_TEMP = "magnetTempName"
+        const val Y115_DIR_PLAYED = "magnetPlayedName"
+        const val Y115_DIR_SAVED = "magnetSavedName"
+        const val Y115_DIR_SEEDS = "magnetSeedsName"
+        const val Y115_MANUAL_SAVE_CID = "y115ManualSaveCid"
+        const val Y115_AUTO_EMPTY_CLEANUP = "y115AutoEmptyCleanup"
+        const val Y115_AUTO_ARCHIVE_PLAYED = "y115AutoArchivePlayed"
+        const val Y115_PREVIEW_RETENTION = "y115PreviewRetention"
 
         /**
          * 头像信息bean的json信息,包含头像url、过期时间、用户名、过期时间等
