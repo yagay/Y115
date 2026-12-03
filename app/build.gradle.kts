@@ -32,7 +32,7 @@ android {
 
 
     defaultConfig {
-        applicationId = "github.zerorooot.nap511"
+        applicationId = "com.yagay.y115"
         minSdk = 26
         targetSdk = 37
         versionCode = 14

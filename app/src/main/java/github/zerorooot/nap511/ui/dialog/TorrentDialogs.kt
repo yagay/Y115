@@ -16,6 +16,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalContext
+import github.zerorooot.nap511.y115.MagnetFilter
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -72,10 +77,13 @@ private fun SelectTorrentFileDialog(
     }
 
     // 已选文件的索引与内容映射状态
-    val selectMap = remember {
+    val prefs = LocalContext.current.getSharedPreferences("y115_filter", 0)
+    val videoOnly = remember { mutableStateOf(prefs.getBoolean("video_only", true)) }
+    val minMiB = remember { mutableIntStateOf(prefs.getInt("min_mib", 100).coerceIn(0, 500)) }
+    val selectMap = remember(torrentFileListWeb) {
         mutableStateMapOf<Int, TorrentFileListWeb>().apply {
             torrentFileListWeb.forEachIndexed { index, item ->
-                if (item.wanted == 1) {
+                if (item.wanted != -1 && MagnetFilter.matches(item.path, item.size, minMiB.intValue, videoOnly.value)) {
                     this[index] = item
                 }
             }
@@ -99,7 +107,7 @@ private fun SelectTorrentFileDialog(
 
     fun default() {
         val defaultItems = torrentFileListWeb.mapIndexedNotNull { index, item ->
-            if (item.wanted == 1) index to item else null
+            if (item.wanted != -1 && MagnetFilter.matches(item.path, item.size, minMiB.intValue, videoOnly.value)) index to item else null
         }
         selectMap.clear()
         selectMap.putAll(defaultItems)
@@ -130,6 +138,7 @@ private fun SelectTorrentFileDialog(
         onDismissRequest = ::cancel,
         confirmButton = {
             Button(
+                enabled = selectMap.isNotEmpty(),
                 onClick = { enter.invoke(selectMap) }
             ) {
                 Text(text = "下载")
@@ -160,6 +169,17 @@ private fun SelectTorrentFileDialog(
                     totalSizeString = fileSizeString
                 )
 
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = videoOnly.value, onCheckedChange = {
+                        videoOnly.value = it
+                        prefs.edit().putBoolean("video_only", it).apply()
+                        default()
+                    })
+                    Text("仅视频 · 最小 ${minMiB.intValue} MiB")
+                }
+                Slider(value = minMiB.intValue.toFloat(), valueRange = 0f..500f,
+                    onValueChange = { minMiB.intValue = it.toInt(); default() },
+                    onValueChangeFinished = { prefs.edit().putInt("min_mib", minMiB.intValue).apply() })
                 // 2. 批量操作按钮栏
                 TorrentBatchActionsRow(
                     onSelectAll = ::selectAll,
@@ -180,7 +200,7 @@ private fun SelectTorrentFileDialog(
                     ) {
                         itemsIndexed(
                             items = torrentFileListWeb,
-                            key = { _, item -> item.hashCode() }
+                            key = { index, _ -> index }
                         ) { index, item ->
                             if (item.wanted != -1) {
                                 TorrentFileCellItem(
@@ -291,7 +311,7 @@ private fun TorrentBatchActionsRow(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
         ) {
-            Text(text = "默认", style = MaterialTheme.typography.labelMedium)
+            Text(text = "智能过滤", style = MaterialTheme.typography.labelMedium)
         }
     }
 }

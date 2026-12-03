@@ -45,6 +45,9 @@ class OfflineTaskActivity : ComponentActivity() {
     }
 
     @Inject
+    lateinit var fileRepository: github.zerorooot.nap511.data.repository.FileRepository
+
+    @Inject
     lateinit var settingsRepository: SettingsRepository
 
     @Inject
@@ -92,7 +95,13 @@ class OfflineTaskActivity : ComponentActivity() {
 
         val text = textToHandle
         if (!text.isNullOrEmpty()) {
-            handleText(text, tag)
+            val links = text.handleText()
+            val magnets = links.filter { it.startsWith("magnet:", ignoreCase = true) }
+            if (magnets.size == 1 && links.size == 1) {
+                github.zerorooot.nap511.y115.MagnetPreview(this, fileRepository, settingsRepository).show(magnets.first())
+            } else {
+                handleText(text, tag)
+            }
         } else {
             finishAndRemoveTask()
         }
