@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -171,6 +171,13 @@ private fun SelectTorrentFileDialog(
                     onDefault = ::default
                 )
 
+                // Keep the original torrent indices, even when checked rows move to the top.
+                val selectedIds=selectMap.keys.toSet()
+                val visibleIndices=remember(torrentFileListWeb,selectedIds){
+                    github.zerorooot.nap511.y115.SelectionPolicy.selectedFirst(
+                        torrentFileListWeb.indices.filter{torrentFileListWeb[it].wanted!=-1}
+                    ){it in selectedIds}
+                }
                 // 3. 文件列表区域
                 LazyColumnScrollbar(
                     state = listState,
@@ -182,17 +189,13 @@ private fun SelectTorrentFileDialog(
                         state = listState,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        itemsIndexed(
-                            items = torrentFileListWeb,
-                            key = { index, _ -> index }
-                        ) { index, item ->
-                            if (item.wanted != -1) {
-                                TorrentFileCellItem(
-                                    item = item,
-                                    isSelected = isSelectedItem(index),
-                                    onClick = { onChangeState(index, item) }
-                                )
-                            }
+                        items(items=visibleIndices,key={it}){index->
+                            val item=torrentFileListWeb[index]
+                            TorrentFileCellItem(
+                                item=item,
+                                isSelected=isSelectedItem(index),
+                                onClick={onChangeState(index,item)}
+                            )
                         }
                     }
                 }

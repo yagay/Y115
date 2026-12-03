@@ -490,7 +490,11 @@ class MagnetActivity : ComponentActivity() {
                         }
                     }
                 } else {
-                    val visibleEntries=entries.filter{(!selectedOnly || it.file.fileId in selected) && it.path.contains(fileSearch,true)}
+                    val visibleEntries=remember(entries,selected,selectedOnly,fileSearch){
+                        SelectionPolicy.selectedFirst(entries.filter{
+                            (!selectedOnly || it.file.fileId in selected) && it.path.contains(fileSearch,true)
+                        }){it.file.fileId in selected}
+                    }
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     item { Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
