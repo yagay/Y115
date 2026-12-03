@@ -44,6 +44,9 @@ class MagnetActivity : ComponentActivity() {
     private var selected by mutableStateOf(setOf<String>())
     private var overrides = mutableMapOf<String, Boolean>()
     private var busy by mutableStateOf(false)
+    private var cloudState by mutableStateOf<PreviewTaskState?>(null)
+    private var autoRefresh by mutableStateOf(true)
+    private var lastTaskCheck = 0L
     private var message by mutableStateOf("正在读取账号")
     private var videoOnly by mutableStateOf(true)
     private var minMiB by mutableIntStateOf(100)
@@ -62,7 +65,7 @@ class MagnetActivity : ComponentActivity() {
         store = PreviewStore(this); service = PreviewRepository(repo, store)
         videoOnly = prefs.getBoolean("video_only", true)
         minMiB = prefs.getInt("min_mib", 100).coerceIn(0, 500)
-        input = intent.getStringArrayListExtra("magnets")?.joinToString("\n").orEmpty()
+        input = savedInstanceState?.getString("input") ?: intent.getStringArrayListExtra("magnets")?.joinToString("\n").orEmpty()
         setContent { Nap511Theme {
             if (intent.getBooleanExtra("external", false)) {
                 androidx.compose.ui.window.Dialog(onDismissRequest = { finish() },
@@ -79,7 +82,23 @@ class MagnetActivity : ComponentActivity() {
             retention = store.retention(account)
             updateRecords()
             message = if (account.isBlank() || UserSessionManager.uid != account) "请先在主界面登录115" else "输入磁力，或恢复之前的临时目录"
+            val restored = records.firstOrNull { it.cid == savedInstanceState?.getString("recordCid") }
+            if (restored != null && UserSessionManager.uid == account) {
+                openRecord(restored)
+                val keys = savedInstanceState?.getStringArrayList("overrideKeys").orEmpty()
+                val values = savedInstanceState?.getBooleanArray("overrideValues") ?: booleanArrayOf()
+                keys.forEachIndexed { i, key -> if (i < values.size) overrides[key] = values[i] }
+                runTask { load(restored) }
+            }
         }
+    }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("input", input.take(50000))
+        outState.putString("recordCid", record?.cid)
+        val pairs = overrides.entries.take(5000)
+        outState.putStringArrayList("overrideKeys", ArrayList(pairs.map { it.key }))
+        outState.putBooleanArray("overrideValues", pairs.map { it.value }.toBooleanArray())
+        super.onSaveInstanceState(outState)
     }
     override fun onDestroy() { PreviewUse.screenClosed(); super.onDestroy() }
     private fun updateRecords() { records = store.records(account) }
@@ -101,12 +120,30 @@ class MagnetActivity : ComponentActivity() {
     }
     private fun openRecord(item: PreviewRecord) {
         record = item; entries = emptyList(); selected = emptySet(); overrides.clear()
+        cloudState = null; lastTaskCheck = 0L
     }
     private suspend fun load(item: PreviewRecord) {
         val scan = service.scan(item)
         entries = scan.files; applySelection()
-        message = "已发现 ${entries.size} 个文件。云端仍可能继续产生文件，刷新可查看最新结果。" +
-            if (scan.truncated) " 已达到扫描上限，列表不完整。" else ""
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastTaskCheck == 0L || now - lastTaskCheck >= 15000) {
+            lastTaskCheck = now
+            try {
+                cloudState = service.taskState(item)
+                if (!item.submitted && cloudState != null) {
+                    record = item.copy(submitted = true, touched = System.currentTimeMillis()).also(store::put)
+                }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { cloudState = null }
+        }
+        val task = cloudState
+        val status = when (task?.type) {
+            OfflineTaskType.CompletedList -> "云下载完成"
+            OfflineTaskType.FailedList -> "云下载失败，请检查离线任务"
+            OfflineTaskType.DownloadingList -> "云下载 ${task.task.percentDone.coerceIn(0.0,100.0).toInt()}%"
+            null -> "云任务状态尚未确认"
+        }
+        message = "$status · 已发现 ${entries.size} 个文件" +
+            if (scan.truncated) "（达到扫描上限）" else ""
     }
     private fun submit(link: String) = runTask {
         message = "提交云下载；不会自动删除原有网盘文件"
@@ -114,13 +151,16 @@ class MagnetActivity : ComponentActivity() {
         openRecord(item); updateRecords()
         if (!item.submitted) {
             load(item)
-            message = "上次提交状态未知，已恢复目录，不会自动重复提交。请检查离线任务。"
+            if (record?.submitted != true) message = "上次提交状态未知，已恢复目录，不会自动重复提交。请检查离线任务。"
             return@runTask
         }
-        repeat(25) {
-            load(item)
-            if (entries.any { it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }) return@runTask
-            delay(3500)
+        repeat(25) { attempt ->
+            try { load(record ?: item) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { message = "网络暂时不可用，正在重试读取文件（${attempt+1}/25）" }
+            if (cloudState?.type == OfflineTaskType.FailedList || cloudState?.type == OfflineTaskType.CompletedList ||
+                entries.any { it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }) return@runTask
+            delay(if (attempt < 5) 3500 else 6000)
         }
         message = "仍在等待云下载，可关闭并从记录恢复，或手动刷新。"
     }
@@ -175,7 +215,19 @@ class MagnetActivity : ComponentActivity() {
     } }
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen() {
-        val links = remember(input) { input.handleText().filter { it.startsWith("magnet:", true) }.distinct() }
+        val links = remember(input) { input.handleText().filter { it.startsWith("magnet:", true) }
+            .distinctBy { MagnetIdentity.hash(it).ifBlank { it } } }
+        LaunchedEffect(record?.cid, autoRefresh) {
+            if (record == null || !autoRefresh) return@LaunchedEffect
+            while (true) {
+                delay(15000)
+                val current = record ?: break
+                if (cloudState?.type == OfflineTaskType.CompletedList || cloudState?.type == OfflineTaskType.FailedList) break
+                if (!busy && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                    runTask { load(current) }
+                }
+            }
+        }
         Scaffold(topBar = { TopAppBar(title = { Text("磁力与临时目录") }, navigationIcon = {
             TextButton(onClick = { finish() }) { Text("返回") }
         }) }) { padding ->
@@ -229,6 +281,15 @@ class MagnetActivity : ComponentActivity() {
                         TextButton(enabled = !busy, onClick = { entries.forEach { overrides[it.file.fileId] = true }; applySelection() }) { Text("全选") }
                         TextButton(enabled = !busy, onClick = { entries.forEach { overrides[it.file.fileId] = it.file.fileId !in selected }; applySelection() }) { Text("反选") }
                         TextButton(enabled = !busy, onClick = { refresh() }) { Text("刷新") }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = autoRefresh, onCheckedChange = { autoRefresh = it })
+                        Text("自动刷新")
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { autoRefresh = false; refresh() }, enabled = !busy) { Text("立即刷新") }
+                    }
+                    cloudState?.takeIf { it.type == OfflineTaskType.DownloadingList }?.let {
+                        LinearProgressIndicator(progress = { (it.task.percentDone / 100.0).toFloat().coerceIn(0f,1f) }, modifier = Modifier.fillMaxWidth())
                     }
                     Text("已选 ${selected.size}/${entries.size} · ${entries.filter { it.file.fileId in selected }.sumOf { it.file.size.toLongOrNull()?.coerceAtLeast(0) ?: 0L } / 1048576} MiB")
                     LazyColumn(Modifier.weight(1f)) {

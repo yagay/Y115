@@ -1,0 +1,97 @@
+package github.zerorooot.nap511.y115
+
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
+import github.zerorooot.nap511.data.network.client.UserSessionManager
+import github.zerorooot.nap511.data.repository.FileRepository
+import github.zerorooot.nap511.util.ConfigKeyUtil
+import kotlinx.coroutines.*
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** Foreground, bounded retry; only resume an entity whose strong ETag and byte range match. */
+class ResumableDownload(private val context: Context, private val repo: FileRepository) {
+    private val client = OkHttpClient.Builder().connectTimeout(30,TimeUnit.SECONDS).readTimeout(45,TimeUnit.SECONDS)
+        .addNetworkInterceptor { chain ->
+            val r = chain.request()
+            val trusted = r.url.isHttps && (r.url.host == "115.com" || r.url.host.endsWith(".115.com"))
+            chain.proceed(if (trusted) r else r.newBuilder().removeHeader("Cookie").build())
+        }.build()
+    suspend fun download(uri: Uri, account: String, pick: String, fid: String, expected: Long,
+        onProgress: (Long, Long, Int) -> Unit): Long = withContext(Dispatchers.IO) {
+        var bytes = 0L
+        var validator: String? = null
+        var knownTotal = expected
+        val pfd = context.contentResolver.openFileDescriptor(uri,"rw") ?: error("无法打开保存位置")
+        ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+            val fd = pfd.fileDescriptor
+            val seekable = try { Os.lseek(fd,0,OsConstants.SEEK_SET); Os.ftruncate(fd,0); true } catch (_: Exception) { false }
+            if (!seekable) throw IOException("此文件提供器不支持可定位写入，请选择本地存储")
+            var lastFailure: IOException? = null
+            for (attempt in 1..3) {
+                ensureActive()
+                check(UserSessionManager.uid == account) { "账号已切换" }
+                try {
+                    val raw = repo.getDownloadUrl(pick,fid) ?: throw IOException("无法获取下载地址")
+                    val url = raw.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: throw IOException("未获得安全 HTTPS 下载地址")
+                    val resume = bytes > 0 && validator != null
+                    if (!resume) { Os.lseek(fd,0,OsConstants.SEEK_SET); Os.ftruncate(fd,0); bytes = 0L }
+                    val request = Request.Builder().url(url).header("User-Agent",ConfigKeyUtil.USER_AGENT)
+                        .header("Accept-Encoding","identity")
+                    if (url.host == "115.com" || url.host.endsWith(".115.com")) request.header("Cookie",UserSessionManager.cookie)
+                    if (resume) request.header("Range","bytes=$bytes-").header("If-Range",validator!!)
+                    client.newCall(request.build()).execute().use { res ->
+                        if (!res.isSuccessful) throw IOException("下载 HTTP ${res.code}")
+                        val etag = res.header("ETag")?.takeIf { it.startsWith("\"") && it.endsWith("\"") }
+                        if (res.code == 206) {
+                            val range = Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(res.header("Content-Range").orEmpty())
+                                ?: throw IOException("服务器返回无效断点范围")
+                            val start = range.groupValues[1].toLong()
+                            val end = range.groupValues[2].toLong()
+                            val total = range.groupValues[3].toLong()
+                            if (!resume || start != bytes || etag != validator || total <= end || end < start ||
+                                (knownTotal > 0 && knownTotal != total)) {
+                                validator = null
+                                throw IOException("断点文件已变化，将重新下载")
+                            }
+                            knownTotal = total
+                            Os.lseek(fd,bytes,OsConstants.SEEK_SET)
+                        } else if (res.code == 200) {
+                            Os.lseek(fd,0,OsConstants.SEEK_SET); Os.ftruncate(fd,0); bytes = 0L
+                            val size = res.body.contentLength()
+                            if (expected >= 0 && size >= 0 && expected != size) throw IOException("下载文件大小不匹配")
+                            knownTotal = if (expected >= 0) expected else size
+                            validator = etag
+                        } else throw IOException("不支持的响应 HTTP ${res.code}")
+                        res.body.byteStream().use { src ->
+                            val buffer = ByteArray(65536)
+                            var lastProgress = 0L
+                            while (true) {
+                                ensureActive()
+                                check(UserSessionManager.uid == account) { "账号已切换" }
+                                val n = src.read(buffer); if (n < 0) break
+                                if (knownTotal >= 0 && bytes + n > knownTotal) throw IOException("文件超出预期大小")
+                                out.write(buffer,0,n); bytes += n
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now-lastProgress > 300) { onProgress(bytes,knownTotal,attempt); lastProgress = now }
+                            }
+                        }
+                        if (knownTotal >= 0 && bytes != knownTotal) throw IOException("下载中断，长度不完整")
+                        out.flush(); onProgress(bytes,knownTotal,attempt)
+                        return@withContext bytes
+                    }
+                } catch (e: IOException) {
+                    lastFailure = e
+                    if (attempt < 3) { onProgress(bytes,knownTotal,attempt); delay(attempt * 1000L) }
+                }
+            }
+            throw IOException("下载未完成，目标可能包含部分文件：${lastFailure?.message.orEmpty()}")
+        }
+    }
+}

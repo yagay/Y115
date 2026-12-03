@@ -613,24 +613,21 @@ class DefaultFileRepository @Inject constructor(
                     ConfigKeyUtil.USER_AGENT
                 ).post(map).build()
 
-        val response = okHttpClient.newCall(request).execute()
-
-        val returnJson = JsonParser.parseString(response.body.string()).asJsonObject
-        XLog.v("FileRepository getDownloadUrl returnJson $returnJson")
-
-        val data = returnJson.get("data").asString
+        val returnJson = okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            JsonParser.parseString(response.body.string()).asJsonObject
+        }
+        val data = returnJson.get("data")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString ?: return null
         val m115Decode = sha1Util.m115_decode(data, m115Encode.key)
-        XLog.v("FileRepository getDownloadUrl m115Decode $m115Decode")
 
         //{"fileId":{"file_name":"a","file_size":"0","pick_code":"pick_code","url":false}}
         val downloadUrl = try {
             JsonParser.parseString(m115Decode).asJsonObject.getAsJsonObject(fileId)
                 .getAsJsonObject("url").get("url").asString
         } catch (e: Exception) {
-            XLog.e("FileRepository getDownloadUrl error ${JsonParser.parseString(m115Decode)}", e)
+            XLog.w("FileRepository getDownloadUrl: 响应没有可用文件地址")
             null
         }
-        XLog.i("FileRepository getDownloadUrl downloadUrl $downloadUrl")
         return downloadUrl;
     }
 
@@ -691,22 +688,18 @@ class DefaultFileRepository @Inject constructor(
             .post(postBody)
             .build()
 
-        val response = NetworkClient.sharedOkHttpClient.newCall(initRequest).execute()
-        if (!response.isSuccessful) {
-            XLog.e("FileRepository.uploadFile: 初始化上传失败, Code: ${response.code}")
-            return@withContext Base115Response(
-                state = false,
-                message = "初始化上传失败 (HTTP ${response.code})"
-            )
+        val bodyString = NetworkClient.sharedOkHttpClient.newCall(initRequest).execute().use { response ->
+            if (!response.isSuccessful) {
+                return@withContext Base115Response(state = false, message = "初始化上传失败 (HTTP ${response.code})")
+            }
+            response.body.string()
         }
-
-        val bodyString = response.body.string()
         val initUploadBean = runCatching {
             gson.fromJson(bodyString, InitUploadBean::class.java)
         }.getOrNull()
 
         if (initUploadBean == null || initUploadBean.host.isBlank()) {
-            XLog.e("FileRepository.uploadFile: 解析初始化上传响应失败: $bodyString")
+            XLog.e("FileRepository.uploadFile: 解析初始化上传响应失败")
             return@withContext Base115Response(state = false, message = "解析初始化上传结果失败")
         }
 
@@ -733,16 +726,12 @@ class DefaultFileRepository @Inject constructor(
             .post(requestBody)
             .build()
 
-        val uploadResponse = NetworkClient.sharedOkHttpClient.newCall(uploadRequest).execute()
-        if (!uploadResponse.isSuccessful) {
-            XLog.e("FileRepository.uploadFile: 上传文件至 OSS 失败, Code: ${uploadResponse.code}")
-            return@withContext Base115Response(
-                state = false,
-                message = "上传文件失败 (HTTP ${uploadResponse.code})"
-            )
+        val uploadBody = NetworkClient.sharedOkHttpClient.newCall(uploadRequest).execute().use { response ->
+            if (!response.isSuccessful) {
+                return@withContext Base115Response(state = false, message = "上传文件失败 (HTTP ${response.code})")
+            }
+            response.body.string()
         }
-
-        val uploadBody = uploadResponse.body.string()
 
         val type = object : TypeToken<Base115Response<UploadBean>>() {}.type
         val result = gson.fromJson<Base115Response<UploadBean>>(uploadBody, type)

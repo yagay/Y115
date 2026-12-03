@@ -53,7 +53,7 @@ class TransferActivity : ComponentActivity() {
                         else download.launch(intent.getStringExtra("name") ?: "download")
                     }) { Text("选择文件 / 保存位置") }
                     TextButton(onClick = { if (busy) job?.cancel() else finish() }) { Text(if (busy) "取消任务" else "返回") }
-                    Text("前台传输；上传使用系统文件选择器，下载保存至你选择的位置。关闭应用可能中断任务。", style = MaterialTheme.typography.bodySmall)
+                    Text("前台传输；下载中断时最多重试3次，服务器支持有效断点校验时继续，否则从头下载。关闭应用可能中断任务。", style = MaterialTheme.typography.bodySmall)
                 }
             }
         } }
@@ -114,21 +114,11 @@ class TransferActivity : ComponentActivity() {
         check(pick.isNotBlank() && fid.isNotBlank()) { "文件信息缺失" }
         status = "正在下载 ${intent.getStringExtra("name")}"
         known = total > 0
-        var bytes = 0L
-        withContext(Dispatchers.IO) {
-            repo.getDownloadInputStream(pick, fid)?.use { src ->
-                contentResolver.openOutputStream(uri, "wt")?.use { dst ->
-                    val buffer = ByteArray(65536)
-                    while (true) {
-                        ensureActive(); check(UserSessionManager.uid == account)
-                        val n = src.read(buffer); if (n < 0) break
-                        dst.write(buffer,0,n); bytes += n
-                        if (total > 0) progress = (bytes.toDouble()/total).toFloat().coerceIn(0f,1f)
-                    }
-                } ?: error("无法打开保存位置")
-            } ?: error("无法获取下载地址")
+        val bytes = ResumableDownload(this,repo).download(uri,account,pick,fid,total) { received, size, attempt ->
+            known = size > 0
+            progress = if (size > 0) (received.toDouble()/size).toFloat().coerceIn(0f,1f) else 0f
+            status = "正在下载 · ${received/1048576} MiB · 第 $attempt 次连接"
         }
-        check(total <= 0 || total == bytes) { "下载长度不符，目标文件可能不完整" }
         status = "下载完成：$bytes 字节"
     }
     companion object {

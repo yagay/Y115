@@ -45,10 +45,10 @@ data class SettingUiState(
     /** 是否开启下拉刷新缓存清空（下拉刷新时，强制清除当前目录下所有已缓存的文件数据） */
     @SerializedName(ConfigKeyUtil.FORCE_LOAD_CACHE) val forceLoadCache: Boolean = false,
 
-    /** 视频解析模式（开启：通过 API 获取播放链接；关闭：直接请求视频链接） */
+    /** 视频解析模式（开启：优先转码；关闭：原文件优先并允许转码回退） */
     @SerializedName(ConfigKeyUtil.VIDEO_LINK_MODE) val videoLinkMode: Boolean = false,
 
-    /** 是否开启自动跳转重试（未开启“视频解析模式”时生效。若播放提示“视频地址错误”，自动重新解析并获取正确链接） */
+    /** 是否开启有限次数播放重试（原文件或转码播放异常时重新解析） */
     @SerializedName(ConfigKeyUtil.AUTO_JUMP_RETRY) val autoJumpRetry: Boolean = true,
 
     /** 是否启用应用动态配色（根据系统壁纸自动衍生应用配色，仅支持 Android 12+） */

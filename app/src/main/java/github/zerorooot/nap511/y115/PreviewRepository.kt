@@ -9,6 +9,7 @@ import java.util.UUID
 
 data class PreviewEntry(val file: FileBean, val parent: String, val path: String)
 data class PreviewScan(val files: List<PreviewEntry>, val truncated: Boolean)
+data class PreviewTaskState(val task: OfflineTask, val type: OfflineTaskType)
 
 class PreviewRepository(private val repo: FileRepository, private val store: PreviewStore) {
     private fun requireAccount(account: String) {
@@ -82,19 +83,30 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         return PreviewScan(entries.distinctBy { it.file.fileId }.sortedBy { it.path }, truncated || queue.isNotEmpty())
     }
-    suspend fun finished(record: PreviewRecord): Boolean {
+    suspend fun taskState(record: PreviewRecord, types: List<OfflineTaskType> = listOf(
+        OfflineTaskType.DownloadingList, OfflineTaskType.CompletedList, OfflineTaskType.FailedList
+    ), maxPages: Int = 3): PreviewTaskState? {
         requireAccount(record.account)
-        if (!record.submitted || record.hash.isBlank()) return false
+        if (record.hash.isBlank()) return null
         val sign = repo.getOfflineSign().sign
-        if (sign.isBlank()) return false
-        for (page in 1..20) {
-            requireAccount(record.account)
-            val result = repo.getOfflineTaskList(record.account, sign, page, OfflineTaskType.CompletedList)
-            if (!result.state) return false
-            if (result.tasks.any { it.status == 2 && it.infoHash.equals(record.hash, true) && (it.wpPathId == record.cid || it.fileId == record.cid) }) return true
-            if (result.tasks.isEmpty() || (result.pageCount > 0 && page >= result.pageCount)) break
+        if (sign.isBlank()) return null
+        for (type in types) {
+            for (page in 1..maxPages.coerceIn(1,20)) {
+                requireAccount(record.account)
+                val result = repo.getOfflineTaskList(record.account, sign, page, type)
+                if (!result.state) break
+                val matched = result.tasks.firstOrNull { it.infoHash.equals(record.hash,true) &&
+                    (it.wpPathId == record.cid || it.fileId == record.cid) }
+                if (matched != null) return PreviewTaskState(matched,type)
+                if (result.tasks.isEmpty() || (result.pageCount > 0 && page >= result.pageCount)) break
+            }
         }
-        return false
+        return null
+    }
+    suspend fun finished(record: PreviewRecord): Boolean {
+        if (!record.submitted) return false
+        val state = taskState(record,listOf(OfflineTaskType.CompletedList),20)
+        return state?.task?.status == 2
     }
     suspend fun cleanup(record: PreviewRecord, automatic: Boolean = false): Boolean = submitLock.withLock {
         requireAccount(record.account)
