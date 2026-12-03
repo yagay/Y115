@@ -41,6 +41,11 @@ class MagnetActivity : ComponentActivity() {
     private var playedPending by mutableIntStateOf(0)
     private var archiveJob:Job?=null
     private var input by mutableStateOf("")
+    private var autoParse by mutableStateOf(true)
+    private var cloudFirst by mutableStateOf(true)
+    private var autoConfirm by mutableStateOf(false)
+    private var configReady by mutableStateOf(false)
+    private var autoInputArmed by mutableStateOf(false)
     private var records by mutableStateOf(emptyList<PreviewRecord>())
     private var record by mutableStateOf<PreviewRecord?>(null)
     private var existingResource by mutableStateOf<PreviewTaskState?>(null)
@@ -92,6 +97,7 @@ class MagnetActivity : ComponentActivity() {
         videoOnly=options.videoOnly;minMiB=options.minMiB
         expectedSeedHash = savedInstanceState?.getString("expectedSeedHash").orEmpty()
         input = savedInstanceState?.getString("input") ?: intent.getStringArrayListExtra("magnets")?.joinToString("\n").orEmpty()
+        autoInputArmed=savedInstanceState==null&&input.isNotBlank()
         setContent { Y115Theme(settings) {
             if (intent.getBooleanExtra("external", false)) {
                 androidx.compose.ui.window.Dialog(onDismissRequest = { finish() },
@@ -103,6 +109,9 @@ class MagnetActivity : ComponentActivity() {
         lifecycleScope.launch {
             if(!AccountRuntime.awaitReady()){message="账号初始化或切换中";return@launch}
             val state = settings.settingUiStateFlow.first { it.isLoaded }
+            autoParse=state.magnetAutoParse
+            cloudFirst=state.magnetCloudFirst
+            autoConfirm=state.magnetAutoConfirm
             account = state.uid
             dest = intent.getStringExtra("cid")?.ifBlank { null } ?: state.defaultOfflineCid.ifBlank { "0" }
             if (UserSessionManager.uid != account) delay(1000)
@@ -115,8 +124,10 @@ class MagnetActivity : ComponentActivity() {
                 val keys = savedInstanceState?.getStringArrayList("overrideKeys").orEmpty()
                 val values = savedInstanceState?.getBooleanArray("overrideValues") ?: booleanArrayOf()
                 keys.forEachIndexed { i, key -> if (i < values.size) overrides[key] = values[i] }
+                autoInputArmed=false
                 runTask { load(restored) }
             }
+            configReady=true
         }
     }
     override fun onSaveInstanceState(outState: Bundle) {
@@ -245,11 +256,17 @@ class MagnetActivity : ComponentActivity() {
         cachedTorrent=MagnetMetadataResolver(this@MagnetActivity,repo).uploadAndResolve(metadata,account,dest)
         message="请选择需要离线的文件"
     }
-    private fun inspectMagnet(link:String) = runTask {
+    private fun inspectMagnet(link:String) {
+        if(busy)return
+        autoInputArmed=false
+        runTask {
         UnifiedLog.event("magnet","lookup_start")
         unresolvedLink=null;lookupSucceeded=false;localConflict=false;matchingTasks=emptyList()
-        message="正在查询已有目录、云任务和种子索引；不会提交新任务"
-        when(val result=MagnetLookup(this@MagnetActivity,repo,store,service).find(account,link,dest)){
+        // Read the current persisted settings before choosing a route.
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        autoParse=cfg.magnetAutoParse;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm
+        message="正在查询已有资源"
+        when(val result=MagnetLookup(this@MagnetActivity,repo,store,service).find(account,link,dest,cloudFirst)){
             is MagnetLookupResult.Managed -> {
                 val item=result.record.copy(touched=System.currentTimeMillis()).also(store::put)
                 openRecord(item);load(item,fastFirst=true)
@@ -282,8 +299,24 @@ class MagnetActivity : ComponentActivity() {
                     else if(result.cloudChecked)"本次有限查询未找到已有资源，可解析种子或明确提交云下载"
                     else "云任务查询未完成；请重试查询，或选择种子解析"
                 DiagnosticReport.event(this@MagnetActivity,"magnet","metadata_unavailable")
+                if(MagnetRoutePolicy.preferCloud(cloudFirst,lookupSucceeded,localConflict)){
+                    requestCloud(link)
+                }
             }
         }
+        }
+    }
+    /** The same confirmation policy is used for the default route and explicit cloud button. */
+    private suspend fun requestCloud(link:String){
+        check(unresolvedLink==link&&MagnetRoutePolicy.maySubmit(lookupSucceeded,localConflict)){"请先完成已有资源查询"}
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        autoConfirm=cfg.magnetAutoConfirm
+        if(!MagnetRoutePolicy.autoConfirm(autoConfirm,lookupSucceeded,localConflict)){
+            confirmCloud=link
+            return
+        }
+        // Fail closed on incomplete task enumeration or network errors; do not automatically submit.
+        submitInternal(link,automatic=true)
     }
     private suspend fun openExisting(item:PreviewTaskState){
         val scan=service.scanExisting(account,item)
@@ -311,13 +344,20 @@ class MagnetActivity : ComponentActivity() {
         message="已提交选中的种子文件，请在离线任务查看；保存位置由115种子接口决定"
         DiagnosticReport.event(this@MagnetActivity,"magnet","selected_submit")
     }
-    private fun submit(link: String) = runTask {
+    private fun submit(link:String)=runTask{submitInternal(link,automatic=false)}
+    private suspend fun submitInternal(link:String,automatic:Boolean) {
         check(unresolvedLink==link && MagnetRoutePolicy.maySubmit(lookupSucceeded,localConflict)){"请先完成已有资源查询"}
         // Repeat the read-only check at the mutation boundary, including possible cross-directory records.
         val hash=MagnetIdentity.hash(link)
         val previous=store.records(account).any{it.hash==hash}
         if(previous)error("已存在该磁力历史记录，请返回查询或恢复")
-        check(service.existingTasks(account,hash).isEmpty()){"发现已有云任务，请重新查询，不重复提交"}
+        check(service.existingTasks(account,hash,requireComplete=automatic).isEmpty()){"发现已有云任务，请重新查询，不重复提交"}
+        if(automatic){
+            val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+            if(!cfg.magnetAutoConfirm){confirmCloud=link;return}
+            check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未自动提交"}
+            UnifiedLog.event("magnet","auto_cloud_confirm")
+        }
         unresolvedLink=null
         message = "提交云下载；不会自动删除原有网盘文件"
         val item = service.prepare(account, link, dest)
@@ -325,14 +365,14 @@ class MagnetActivity : ComponentActivity() {
         if (!item.submitted) {
             load(item)
             if (record?.submitted != true) message = "上次提交状态未知，已恢复目录，不会自动重复提交。请检查离线任务。"
-            return@runTask
+            return
         }
         repeat(25) { attempt ->
             try { load(record ?: item,fastFirst=true) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { message = "网络暂时不可用，正在重试读取文件（${attempt+1}/25）" }
             if (cloudState?.type == OfflineTaskType.FailedList || cloudState?.type == OfflineTaskType.CompletedList ||
-                entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }) return@runTask
+                entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }) return
             delay(if (attempt < 5) 3500 else 6000)
         }
         message = "仍在等待云下载，可关闭并从记录恢复，或手动刷新。"
@@ -406,6 +446,15 @@ class MagnetActivity : ComponentActivity() {
     @Composable private fun Screen() {
         val links = remember(input) { input.handleText().filter { it.startsWith("magnet:", true) }
             .distinctBy { MagnetIdentity.hash(it).ifBlank { it } } }
+        LaunchedEffect(input,account,configReady,autoInputArmed,busy,autoParse){
+            if(!configReady||busy||account.isBlank()||UserSessionManager.uid!=account||record!=null||existingResource!=null)return@LaunchedEffect
+            val link=MagnetRoutePolicy.autoLink(links,autoParse,autoInputArmed)?:return@LaunchedEffect
+            delay(700)
+            if(!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))return@LaunchedEffect
+            autoInputArmed=false
+            UnifiedLog.event("magnet","auto_parse")
+            inspectMagnet(link)
+        }
         LaunchedEffect(record?.cid, autoRefresh) {
             if (record == null || !autoRefresh) return@LaunchedEffect
             while (true) {
@@ -429,9 +478,10 @@ class MagnetActivity : ComponentActivity() {
                 if (!viewing) {
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(value = input, onValueChange = { input = it;unresolvedLink=null;lookupSucceeded=false;localConflict=false }, label = { Text("磁力链接（可粘贴多个）") },
+                    OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
-                    Text("目标目录 ID：$dest · 优先查询已有资源或匹配种子")
+                    Text("目标目录 ID：$dest · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
+                     Text("自动解析："+(if(autoParse)"开启" else "关闭")+" · 自动确认云下载："+(if(autoConfirm)"开启（可能消耗离线配额）" else "关闭"),style=MaterialTheme.typography.bodySmall)
                     Text("只归档实际播放的视频；未播放资源保持原位。",style=MaterialTheme.typography.bodySmall)
                     Text(playedFolder?.name ?: "首次成功归档时建立 Y115-已播放 文件夹",style=MaterialTheme.typography.bodySmall)
                     Row{
@@ -461,7 +511,7 @@ class MagnetActivity : ComponentActivity() {
                                     seedPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))
                                 },modifier=Modifier.fillMaxWidth()){Text("选择匹配的本地种子")}
                                 OutlinedButton(enabled=!busy&&MagnetRoutePolicy.maySubmit(lookupSucceeded,localConflict),
-                                    onClick={confirmCloud=link},modifier=Modifier.fillMaxWidth()){Text("云下载后过滤")}
+                                    onClick={runTask{requestCloud(link)}},modifier=Modifier.fillMaxWidth()){Text("云下载后过滤")}
                                 if(!lookupSucceeded||localConflict)Text("暂不能新建云任务，请先重新查询或核实历史目录。",style=MaterialTheme.typography.bodySmall)
                             }
                         }
