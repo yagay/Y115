@@ -44,6 +44,7 @@ class MagnetActivity : ComponentActivity() {
     private var autoParse by mutableStateOf(true)
     private var cloudFirst by mutableStateOf(true)
     private var autoConfirm by mutableStateOf(false)
+    private var automaticCheckBlocked=false
     private var configReady by mutableStateOf(false)
     private var autoInputArmed by mutableStateOf(false)
     private var records by mutableStateOf(emptyList<PreviewRecord>())
@@ -262,6 +263,7 @@ class MagnetActivity : ComponentActivity() {
         runTask {
         UnifiedLog.event("magnet","lookup_start")
         unresolvedLink=null;lookupSucceeded=false;localConflict=false;matchingTasks=emptyList()
+        automaticCheckBlocked=false
         // Read the current persisted settings before choosing a route.
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         autoParse=cfg.magnetAutoParse;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm
@@ -311,7 +313,7 @@ class MagnetActivity : ComponentActivity() {
         check(unresolvedLink==link&&MagnetRoutePolicy.maySubmit(lookupSucceeded,localConflict)){"请先完成已有资源查询"}
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         autoConfirm=cfg.magnetAutoConfirm
-        if(!MagnetRoutePolicy.autoConfirm(autoConfirm,lookupSucceeded,localConflict)){
+        if(automaticCheckBlocked||!MagnetRoutePolicy.autoConfirm(autoConfirm,lookupSucceeded,localConflict)){
             confirmCloud=link
             return
         }
@@ -351,7 +353,18 @@ class MagnetActivity : ComponentActivity() {
         val hash=MagnetIdentity.hash(link)
         val previous=store.records(account).any{it.hash==hash}
         if(previous)error("已存在该磁力历史记录，请返回查询或恢复")
-        check(service.existingTasks(account,hash,requireComplete=automatic).isEmpty()){"发现已有云任务，请重新查询，不重复提交"}
+        val tasks=try{service.existingTasks(account,hash,requireComplete=automatic)}
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){
+            if(automatic){
+                automaticCheckBlocked=true
+                UnifiedLog.event("magnet","auto_cloud_check_blocked",error=e)
+                message="未能完成自动确认检查，未提交任务。请核实已有任务后手动确认。"
+                return
+            }
+            throw e
+        }
+        check(tasks.isEmpty()){"发现已有云任务，请重新查询，不重复提交"}
         if(automatic){
             val cfg=settings.settingUiStateFlow.first{it.isLoaded}
             if(!cfg.magnetAutoConfirm){confirmCloud=link;return}
