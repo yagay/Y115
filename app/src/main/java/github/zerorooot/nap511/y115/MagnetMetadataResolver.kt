@@ -26,6 +26,14 @@ data class LocalMagnetMetadata(val hash:String,val bytes:ByteArray,val files:Int
 /** Explicit metadata-only operation. No media downloads, no user-provided tracker URLs,
  * no 115 credentials passed into the native library. A separate upload requires confirmation. */
 class MagnetMetadataResolver(private val context:Context,private val repo:FileRepository) {
+    fun cached(account:String,hash:String):LocalMagnetMetadata? {
+        val session=SessionGuard.capture(account)
+        val key="$account:$hash"
+        val value=metadataCache.get(key)?:return null
+        if(TorrentInfoHash.read(value.bytes)!=hash){metadataCache.remove(key);return null}
+        session.requireValid()
+        return value.copy(bytes=value.bytes.copyOf())
+    }
     suspend fun fetch(link:String):LocalMagnetMetadata = fetchLock.withLock {
         val hash=MagnetIdentity.hash(link)
         require(hash.isNotBlank()) { "暂仅支持有效的 BTIH 磁力" }
@@ -33,10 +41,7 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
             val account=UserSessionManager.uid
             check(account.isNotBlank() && !AccountRuntime.switching.get()){"请先登录115"}
             val key="$account:$hash"
-            metadataCache.get(key)?.let { cached ->
-                if(TorrentInfoHash.read(cached.bytes)==hash)return@withContext cached.copy(bytes=cached.bytes.copyOf())
-                metadataCache.remove(key)
-            }
+            cached(account,hash)?.let{return@withContext it}
             val dir=File(context.cacheDir,"y115-dht-"+UUID.randomUUID())
             check(dir.mkdirs()) { "无法创建临时解析目录" }
             var manager:SessionManager?=null
@@ -71,7 +76,8 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
         }
     }
     suspend fun uploadAndResolve(metadata:LocalMagnetMetadata,account:String,dest:String):TorrentFileBean {
-        check(account.isNotBlank() && UserSessionManager.uid==account && UserSessionManager.cookie.isNotBlank()) { "请先登录或账号已切换" }
+        val session=SessionGuard.capture(account)
+        require(DirectoryScope.validId(dest))
         check(TorrentInfoHash.read(metadata.bytes)==metadata.hash) { "元数据已变化" }
         val index=SeedIndex(context)
         index.resolve(repo,account,metadata.hash)?.let{return it}
@@ -81,11 +87,11 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
                 file.writeBytes(metadata.bytes)
                 MessageDigest.getInstance("SHA-1").digest(metadata.bytes).joinToString(""){"%02x".format(Locale.ROOT,it.toInt() and 255)}
             }
-            check(UserSessionManager.uid==account) { "账号已切换" }
+            session.requireValid()
             val name="Y115-"+metadata.hash.take(16)+".torrent"
             val result=repo.uploadFile(file,dest,name,"application/x-bittorrent")
             check(result.state) { result.message.ifBlank{"上传种子失败，请检查网盘"} }
-            check(UserSessionManager.uid==account) { "账号已切换" }
+            session.requireValid()
             index.put(account,metadata.hash,sha)
             return index.resolve(repo,account,metadata.hash)
                 ?: error("种子已上传，115尚未返回清单；请用已有资源查询重试")

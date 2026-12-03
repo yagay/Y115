@@ -46,10 +46,11 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 session.requireValid()
                 check(result.state) { "读取离线任务失败" }
                 matches.addAll(result.tasks.filter{it.infoHash.equals(hash,true)}.map{PreviewTaskState(it,type)})
-                if(result.tasks.isEmpty() || (result.pageCount>0 && page>=result.pageCount))break
+                if(matches.isNotEmpty() || result.tasks.isEmpty() || (result.pageCount>0 && page>=result.pageCount))break
             }
+            if(matches.isNotEmpty())break
         }
-        requireAccount(account)
+        session.requireValid()
         return matches.distinctBy { it.task.infoHash+":"+it.task.fileId+":"+it.task.wpPathId+":"+it.type.name }
     }
     suspend fun prepare(account: String, magnet: String, dest: String): PreviewRecord = submitLock.withLock {
@@ -58,6 +59,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val hash = MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()) { "暂仅支持含有效 BTIH 的磁力链接" }
         val previous = store.records(account).firstOrNull { it.hash == hash && it.parent == dest }
+            ?: store.records(account).firstOrNull { it.hash == hash }
         if (previous != null) {
             check(owned(previous)) { "已存在同一磁力的记录，但目录无法确认，请先检查历史记录" }
             return@withLock previous.copy(touched = System.currentTimeMillis()).also(store::put)
@@ -77,14 +79,26 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         record.copy(submitted = true).also(store::put)
     }
     suspend fun scan(record: PreviewRecord, stopWhen:((PreviewEntry)->Boolean)?=null): PreviewScan {
-        val session=SessionGuard.capture(record.account)
         check(DirectoryScope.childFolder(record.parent,record.cid,record.parent)) { "临时目录无效" }
+        return scanDirectory(record.account,record.cid,record.parent,stopWhen)
+    }
+    suspend fun scanExisting(account:String,item:PreviewTaskState):PreviewScan {
+        val task=item.task
+        check(MagnetRoutePolicy.readableTask(item.type==OfflineTaskType.CompletedList,task.status,task.fileId)){"尚未确认完成的资源目录"}
+        // Re-read the cloud task before accepting its resource directory; never use the global download parent.
+        val current=existingTasks(account,task.infoHash).firstOrNull{it.type==OfflineTaskType.CompletedList &&
+            it.task.status==2 && it.task.fileId==task.fileId}?:error("已有任务已变更，请重新查询")
+        return scanDirectory(account,current.task.fileId,null,null)
+    }
+    private suspend fun scanDirectory(account:String,root:String,excludedParent:String?,stopWhen:((PreviewEntry)->Boolean)?):PreviewScan {
+        val session=SessionGuard.capture(account)
+        require(DirectoryScope.validId(root)&&root!="0")
         val entries = mutableListOf<PreviewEntry>()
-        val queue = ArrayDeque<Pair<String, String>>().apply { add(record.cid to "") }
+        val queue = ArrayDeque<Pair<String, String>>().apply { add(root to "") }
         val visited = mutableSetOf<String>()
         var truncated = false
         while (queue.isNotEmpty() && visited.size < 200 && entries.size < 5000) {
-            requireAccount(record.account)
+            session.requireValid()
             val (cid, prefix) = queue.removeFirst()
             if (!visited.add(cid)) continue
             var offset = 0
@@ -98,7 +112,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if (!seen.add(items.map { it.fileId.ifBlank { it.categoryId } })) { truncated = true; break }
                 for (f in items) {
                     val path = if (prefix.isEmpty()) f.name else "$prefix/${f.name}"
-                    if (f.fileId.isBlank() && DirectoryScope.childFolder(cid,f.categoryId,f.parentId) && f.categoryId!=record.parent)
+                    if (f.fileId.isBlank() && DirectoryScope.childFolder(cid,f.categoryId,f.parentId) && f.categoryId!=excludedParent && f.categoryId!=root && f.categoryId !in visited)
                         queue.add(f.categoryId to path)
                     else if (f.fileId.isNotBlank() && DirectoryScope.validId(f.fileId) && DirectoryScope.fileBelongs(cid,f.parentId,f.categoryId))
                         entries.add(PreviewEntry(f, cid, path))

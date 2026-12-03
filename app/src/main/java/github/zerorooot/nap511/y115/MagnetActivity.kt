@@ -40,6 +40,12 @@ class MagnetActivity : ComponentActivity() {
     private var input by mutableStateOf("")
     private var records by mutableStateOf(emptyList<PreviewRecord>())
     private var record by mutableStateOf<PreviewRecord?>(null)
+    private var existingResource by mutableStateOf<PreviewTaskState?>(null)
+    private var unresolvedLink by mutableStateOf<String?>(null)
+    private var lookupSucceeded by mutableStateOf(false)
+    private var localConflict by mutableStateOf(false)
+    private var confirmCloud by mutableStateOf<String?>(null)
+    private var activeScanIncomplete by mutableStateOf(false)
     private var entries by mutableStateOf(emptyList<PreviewEntry>())
     private var selected by mutableStateOf(setOf<String>())
     private var overrides = mutableMapOf<String, Boolean>()
@@ -137,6 +143,9 @@ class MagnetActivity : ComponentActivity() {
         }
     }
     private fun openRecord(item: PreviewRecord) {
+        existingResource=null
+        activeScanIncomplete=false
+        unresolvedLink=null
         record = item; entries = emptyList(); selected = emptySet(); overrides.clear()
         cloudState = null; lastTaskCheck = 0L
         fileSearch = ""; selectedOnly = false
@@ -147,6 +156,7 @@ class MagnetActivity : ComponentActivity() {
             f.pickCode.isNotBlank() && MagnetFilter.isVideo(f.name,f.isVideo==1) &&
                 SelectionPolicy.selected(entry.selectable(),minMiB,videoOnly,overrides[f.fileId])
         } else null)
+        activeScanIncomplete=scan.truncated
         entries = scan.files
         applySelection()
         if(fastFirst && entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() &&
@@ -162,6 +172,7 @@ class MagnetActivity : ComponentActivity() {
                 cloudState = service.taskState(item)
                 if (cloudState?.type == OfflineTaskType.CompletedList && previousType != OfflineTaskType.CompletedList) {
                     val finalScan = service.scan(item)
+                    activeScanIncomplete=finalScan.truncated
                     entries = finalScan.files
                     applySelection()
                 }
@@ -178,7 +189,7 @@ class MagnetActivity : ComponentActivity() {
             null -> "云任务状态尚未确认"
         }
         message = "$status · 已发现 ${entries.size} 个文件" +
-            if (scan.truncated) "（达到扫描上限）" else ""
+            if (activeScanIncomplete) "（清单不完整，可刷新）" else ""
     }
     private fun fetchMetadata(link:String) = runTask {
         check(account.isNotBlank() && UserSessionManager.uid==account) { "请先登录115" }
@@ -201,39 +212,76 @@ class MagnetActivity : ComponentActivity() {
         message="请选择需要离线的文件"
     }
     private fun inspectMagnet(link:String) = runTask {
-        val hash=MagnetIdentity.hash(link)
-        check(hash.isNotBlank() && account.isNotBlank() && UserSessionManager.uid==account) { "请先登录并输入有效磁力" }
-        val previous=store.records(account).firstOrNull{it.hash==hash && it.parent==dest}
-        if(previous!=null && service.owned(previous)) {
-            openRecord(previous.copy(touched=System.currentTimeMillis()).also(store::put))
-            load(record!!)
-            return@runTask
-        }
-        message="查询115现有离线任务和已验证的种子索引（不会提交新任务）"
-        matchingTasks=service.existingTasks(account,hash)
-        if(matchingTasks.isNotEmpty()) {
-            showMatches=true
-            message="找到已有离线资源，不需要立即重复提交"
-            DiagnosticReport.event(this@MagnetActivity,"magnet","existing_task")
-            return@runTask
-        }
-        cachedTorrent=SeedIndex(this@MagnetActivity).resolve(repo,account,hash)
-        if(cachedTorrent!=null) {
-            message="已取得匹配的种子清单，可以在提交前过滤"
-            DiagnosticReport.event(this@MagnetActivity,"magnet","seed_hit")
-        } else {
-            message="本次有限范围内未找到现有任务或可解析种子；可选择匹配种子，或明确提交云下载"
-            DiagnosticReport.event(this@MagnetActivity,"magnet","metadata_unavailable")
+        unresolvedLink=null;lookupSucceeded=false;localConflict=false;matchingTasks=emptyList()
+        message="正在查询已有目录、云任务和种子索引；不会提交新任务"
+        when(val result=MagnetLookup(this@MagnetActivity,repo,store,service).find(account,link,dest)){
+            is MagnetLookupResult.Managed -> {
+                val item=result.record.copy(touched=System.currentTimeMillis()).also(store::put)
+                openRecord(item);load(item,fastFirst=true)
+                DiagnosticReport.event(this@MagnetActivity,"magnet","managed_hit")
+            }
+            is MagnetLookupResult.Cloud -> {
+                matchingTasks=result.tasks
+                val candidate=result.tasks.firstOrNull{MagnetRoutePolicy.readableTask(it.type==OfflineTaskType.CompletedList,it.task.status,it.task.fileId)}
+                if(candidate!=null){
+                    try { openExisting(candidate);return@runTask }
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){existingResource=null;entries=emptyList();selected=emptySet()}
+                }
+                showMatches=true
+                message="找到已有离线任务，无需重复提交"
+                DiagnosticReport.event(this@MagnetActivity,"magnet","existing_task")
+            }
+            is MagnetLookupResult.Seed -> {
+                cachedTorrent=result.bean
+                message="已取得匹配种子清单，可在离线前过滤"
+                DiagnosticReport.event(this@MagnetActivity,"magnet","seed_hit")
+            }
+            is MagnetLookupResult.Local -> {
+                localMetadata=result.metadata
+                message="已复用本机验证过的种子元数据，无需重新连接DHT"
+            }
+            is MagnetLookupResult.Unresolved -> {
+                unresolvedLink=link;lookupSucceeded=result.cloudChecked;localConflict=result.localConflict
+                message=if(result.localConflict)"历史目录未能确认，请先检查网盘；不会自动重复提交"
+                    else if(result.cloudChecked)"本次有限查询未找到已有资源，可解析种子或明确提交云下载"
+                    else "云任务查询未完成；请重试查询，或选择种子解析"
+                DiagnosticReport.event(this@MagnetActivity,"magnet","metadata_unavailable")
+            }
         }
     }
+    private suspend fun openExisting(item:PreviewTaskState){
+        val scan=service.scanExisting(account,item)
+        check(scan.files.isNotEmpty()){"已有任务目录未返回可读取文件"}
+        record=null;existingResource=item;cloudState=null;overrides.clear();fileSearch="";selectedOnly=false
+        activeScanIncomplete=scan.truncated;entries=scan.files;applySelection()
+        showMatches=false
+        message="已有云资源 · 只读列表 · ${entries.size} 个文件"+if(scan.truncated)"（清单不完整）" else ""
+        DiagnosticReport.event(this@MagnetActivity,"magnet","existing_playable")
+    }
+    private fun closeResource(){
+        record=null;existingResource=null;entries=emptyList();selected=emptySet();overrides.clear()
+        cloudState=null;activeScanIncomplete=false;updateRecords()
+    }
     private fun submitCachedTorrent(hash:String,path:String,wanted:String) = runTask {
-        check(UserSessionManager.uid==account && hash.isNotBlank() && wanted.matches(Regex("[0-9]+(,[0-9]+)*"))) { "账号或选择无效" }
-        val result=repo.addOfflineTorrentTask(hash,wanted,path,account,repo.getOfflineSign().sign)
+        val session=SessionGuard.capture(account)
+        check(hash.isNotBlank() && wanted.matches(Regex("[0-9]+(,[0-9]+)*"))) { "账号或选择无效" }
+        val sign=repo.getOfflineSign().sign
+        session.requireValid()
+        val result=repo.addOfflineTorrentTask(hash,wanted,path,account,sign)
+        session.requireValid()
         check(result.state){result.errorMsg.ifBlank{result.message}}
         message="已提交选中的种子文件，请在离线任务查看；保存位置由115种子接口决定"
         DiagnosticReport.event(this@MagnetActivity,"magnet","selected_submit")
     }
     private fun submit(link: String) = runTask {
+        check(unresolvedLink==link && MagnetRoutePolicy.maySubmit(lookupSucceeded,localConflict)){"请先完成已有资源查询"}
+        // Repeat the read-only check at the mutation boundary, including possible cross-directory records.
+        val hash=MagnetIdentity.hash(link)
+        val previous=store.records(account).any{it.hash==hash}
+        if(previous)error("已存在该磁力历史记录，请返回查询或恢复")
+        check(service.existingTasks(account,hash).isEmpty()){"发现已有云任务，请重新查询，不重复提交"}
+        unresolvedLink=null
         message = "提交云下载；不会自动删除原有网盘文件"
         val item = service.prepare(account, link, dest)
         openRecord(item); updateRecords()
@@ -257,13 +305,16 @@ class MagnetActivity : ComponentActivity() {
         openRecord(item.copy(touched = System.currentTimeMillis()).also(store::put))
         load(record!!)
     }
-    private fun refresh() = record?.let { item -> runTask {
+    private fun refresh() {
+        existingResource?.let{item->runTask{openExisting(item)};return}
+        record?.let { item -> runTask {
         val touched = item.copy(touched = System.currentTimeMillis()).also(store::put)
         record = touched
         load(touched)
-    } }
+    } } }
     private fun play(startId: String? = null) = runTask {
-        val item = record ?: return@runTask
+        val item = record
+        check(item!=null || existingResource!=null){"没有活动文件列表"}
         val session=SessionGuard.capture(account)
         val chosen = entries.filter { (it.file.fileId in selected || it.file.fileId == startId) && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }
         check(chosen.isNotEmpty()) { "没有可播放的已选视频" }
@@ -282,7 +333,7 @@ class MagnetActivity : ComponentActivity() {
             extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
             queue.map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name) }, first.parent)
         session.requireValid()
-        store.put(item.copy(touched = System.currentTimeMillis()))
+        item?.let{store.put(it.copy(touched = System.currentTimeMillis()))}
         startActivity(Intent(this, VideoActivity::class.java).putExtra("bean", Gson().toJson(params)))
         message = if (chosen.size > 500) "播放队列上限500项" else "已打开播放器"
     }
@@ -325,18 +376,19 @@ class MagnetActivity : ComponentActivity() {
                 }
             }
         }
-        Y115Page(if(record==null) "磁力工作台" else "选择文件",onBack={
-            if(record!=null && !busy) {record=null;entries=emptyList();selected=emptySet();overrides.clear();updateRecords()}
+        val viewing=record!=null || existingResource!=null
+        Y115Page(if(!viewing) "磁力工作台" else if(existingResource!=null) "已有资源 · 只读" else "选择文件",onBack={
+            if(viewing && !busy) closeResource()
             else finish()
         },dialog=intent.getBooleanExtra("external",false)) {
             Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (metadataBusy) TextButton(onClick={job?.cancel()}){Text("取消DHT解析")}
-                if (record == null) {
+                if (!viewing) {
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(value = input, onValueChange = { input = it }, label = { Text("磁力链接（可粘贴多个）") },
+                    OutlinedTextField(value = input, onValueChange = { input = it;unresolvedLink=null;lookupSucceeded=false;localConflict=false }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
                     Text("目标目录 ID：$dest · 优先查询已有资源或匹配种子")
                     if (account.isBlank() || UserSessionManager.uid != account) TextButton(onClick = {
@@ -348,16 +400,24 @@ class MagnetActivity : ComponentActivity() {
                         })
                     }) { Text("账号验证") }
                     if (links.size == 1) {
-                        Button(onClick = { inspectMagnet(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("查询已有资源 / 预解析") }
-                        OutlinedButton(onClick={dhtConsentLink=links.first()},enabled=!busy && account.isNotBlank() && MagnetIdentity.hash(links.first()).isNotBlank()){Text("DHT解析 · 提交前过滤（实验）")}
-                        OutlinedButton(onClick = { submit(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("云下载后过滤（新建任务）") }
-                        OutlinedButton(enabled = !busy && MagnetIdentity.hash(links.first()).isNotBlank(), onClick = {
-                            expectedSeedHash = MagnetIdentity.hash(links.first())
-                            seedPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))
-                        }) { Text("选择匹配的种子 · 提交前过滤") }
+                        Button(onClick={inspectMagnet(links.first())},enabled=!busy&&account.isNotBlank()&&MagnetIdentity.hash(links.first()).isNotBlank(),
+                            modifier=Modifier.fillMaxWidth()){Text("解析磁力 / 查找可播放资源")}
                     }
-                    if (links.size > 1) {
-                        Text("共 ${links.size} 条链接，逐条选择，避免重复消耗云下载配额")
+                    if(links.size>1)Text("共 ${links.size} 条链接，请逐条解析")
+                    unresolvedLink?.let{link->
+                        Card(Modifier.fillMaxWidth()){
+                            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                                Text("选择下一步",style=MaterialTheme.typography.titleMedium)
+                                OutlinedButton(enabled=!busy,onClick={dhtConsentLink=link},modifier=Modifier.fillMaxWidth()){Text("DHT解析 · 提交前过滤")}
+                                OutlinedButton(enabled=!busy,onClick={
+                                    expectedSeedHash=MagnetIdentity.hash(link)
+                                    seedPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))
+                                },modifier=Modifier.fillMaxWidth()){Text("选择匹配的本地种子")}
+                                OutlinedButton(enabled=!busy&&MagnetRoutePolicy.maySubmit(lookupSucceeded,localConflict),
+                                    onClick={confirmCloud=link},modifier=Modifier.fillMaxWidth()){Text("云下载后过滤")}
+                                if(!lookupSucceeded||localConflict)Text("暂不能新建云任务，请先重新查询或核实历史目录。",style=MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("临时目录自动清理：${if(retention == 0) "关闭" else "$retention 天"}", Modifier.weight(1f))
@@ -368,11 +428,8 @@ class MagnetActivity : ComponentActivity() {
                         if (links.size > 1) items(links) { link ->
                             Column {
                                 Text(link.take(90),style=MaterialTheme.typography.bodySmall)
-                                Row {
-                                    TextButton(enabled = !busy && account.isNotBlank(), onClick = { inspectMagnet(link) }) { Text("查询") }
-                                    TextButton(enabled=!busy && account.isNotBlank() && MagnetIdentity.hash(link).isNotBlank(),onClick={dhtConsentLink=link}){Text("DHT解析")}
-                                    TextButton(enabled = !busy && account.isNotBlank(), onClick = { submit(link) }) { Text("云下载") }
-                                }
+                                TextButton(enabled=!busy&&account.isNotBlank()&&MagnetIdentity.hash(link).isNotBlank(),
+                                    onClick={inspectMagnet(link)}){Text("解析此链接")}
                             }
                         }
                         item { Text("历史临时目录", style = MaterialTheme.typography.titleMedium) }
@@ -401,7 +458,7 @@ class MagnetActivity : ComponentActivity() {
                         TextButton(enabled = !busy, onClick = { entries.forEach { overrides[it.file.fileId] = it.file.fileId !in selected }; applySelection() }) { Text("反选") }
                         TextButton(enabled = !busy, onClick = { refresh() }) { Text("刷新") }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    if(record!=null) Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = autoRefresh, onCheckedChange = { autoRefresh = it })
                         Text("自动刷新")
                         Spacer(Modifier.weight(1f))
@@ -437,11 +494,11 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(enabled = !busy && entries.any{it.file.fileId in selected && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name,it.file.isVideo==1)}, onClick = { play() }, modifier = Modifier.weight(1f)) { Text("直接播放") }
-                        OutlinedButton(enabled = !busy && selected.isNotEmpty(), onClick = { showSave = true }, modifier = Modifier.weight(1f)) { Text("保存所选") }
+                        if(record!=null) OutlinedButton(enabled = !busy && selected.isNotEmpty(), onClick = { showSave = true }, modifier = Modifier.weight(1f)) { Text("保存所选") }
                     }
                     Row {
-                        TextButton(enabled = !busy, onClick = { record = null; entries = emptyList(); selected = emptySet(); overrides.clear(); updateRecords() }) { Text("返回记录") }
-                        TextButton(enabled = !busy, onClick = { showCleanup = true }) { Text("清理临时目录") }
+                        TextButton(enabled = !busy, onClick = { closeResource() }) { Text("返回记录") }
+                        if(record!=null) TextButton(enabled = !busy, onClick = { showCleanup = true }) { Text("清理临时目录") }
                         if (busy) TextButton(onClick = { job?.cancel(); message = "已停止本地等待；云下载可能继续" }) { Text("停止等待") }
                     }
                 }
@@ -465,6 +522,11 @@ class MagnetActivity : ComponentActivity() {
             text = { Text("不会删除网盘目录或取消云下载。再次提交同一磁力可能消耗配额，请先检查现有任务。") },
             confirmButton = { TextButton(onClick = { store.remove(item); updateRecords(); forgetRecord = null }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
+        confirmCloud?.let{link->AlertDialog(onDismissRequest={confirmCloud=null},
+            title={Text("新建115云下载任务？")},
+            text={Text("会再次检查已有任务后提交，可能消耗离线配额。普通磁力需等云端出现视频文件才能尝试播放；不会自动删除原有资源。")},
+            confirmButton={TextButton(onClick={confirmCloud=null;submit(link)}){Text("确认云下载")}},
+            dismissButton={TextButton(onClick={confirmCloud=null}){Text("取消")}})}
         dhtConsentLink?.let { link ->
             AlertDialog(onDismissRequest={dhtConsentLink=null},title={Text("连接BT网络解析磁力？")},
                 text={Text("会连接DHT及对等节点，你的公网IP可能被其他节点看到。只获取元数据，不下载媒体、不提交115离线任务。最多等待45秒。仅使用你有权访问的资源。")},
@@ -492,6 +554,8 @@ class MagnetActivity : ComponentActivity() {
                     Text(task.name,style=MaterialTheme.typography.bodyMedium)
                     val cid=task.fileId.takeIf{it.matches(Regex("[0-9]{1,32}")) && it!="0"}
                     Text(if(item.type==OfflineTaskType.CompletedList) "已完成" else "下载中 ${task.percentDone.toInt()}%")
+                    if(MagnetRoutePolicy.readableTask(item.type==OfflineTaskType.CompletedList,task.status,task.fileId))
+                        TextButton(enabled=!busy,onClick={showMatches=false;runTask{openExisting(item)}}){Text("读取文件并播放")}
                     if(cid!=null) TextButton(onClick={
                         showMatches=false
                         startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.MainActivity::class.java)
