@@ -97,8 +97,9 @@ fun OfflineDownloadScreen(
             toastProvider.showToast("请输入下载链接")
         } else {
             onAddTask.invoke(urlList)
-            urlText = ""
-            urlCount = "链接"
+            val containsMagnets = urlList.any { it.startsWith("magnet:", true) }
+            urlText = if (containsMagnets) urlList.filterNot { it.startsWith("magnet:", true) }.joinToString("\n") else ""
+            onUrlTextChange(urlText)
         }
     }
 

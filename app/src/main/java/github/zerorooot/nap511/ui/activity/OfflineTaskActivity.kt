@@ -98,7 +98,8 @@ class OfflineTaskActivity : ComponentActivity() {
             val links = text.handleText()
             val magnets = links.filter { it.startsWith("magnet:", ignoreCase = true) }
             if (magnets.isNotEmpty()) {
-                startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(this, magnets.toList()))
+                if (magnets.size != links.size) toastProvider.showToast("本次仅处理磁力；其他链接请单独提交")
+                startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(this, magnets.toList(), external = true))
                 finishAndRemoveTask()
             } else {
                 handleText(text, tag)

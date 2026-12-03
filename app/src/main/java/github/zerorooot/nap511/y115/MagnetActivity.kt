@@ -50,17 +50,27 @@ class MagnetActivity : ComponentActivity() {
     private var retention by mutableIntStateOf(0)
     private var showCleanup by mutableStateOf(false)
     private var showSave by mutableStateOf(false)
+    private var showRetention by mutableStateOf(false)
+    private var forgetRecord by mutableStateOf<PreviewRecord?>(null)
     private var job: Job? = null
     private val prefs by lazy { getSharedPreferences("y115_filter", 0) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (intent.getBooleanExtra("external", false)) setTheme(github.zerorooot.nap511.R.style.Theme_TransparentNoAnimation)
         super.onCreate(savedInstanceState)
         PreviewUse.screenOpened()
         store = PreviewStore(this); service = PreviewRepository(repo, store)
         videoOnly = prefs.getBoolean("video_only", true)
         minMiB = prefs.getInt("min_mib", 100).coerceIn(0, 500)
         input = intent.getStringArrayListExtra("magnets")?.joinToString("\n").orEmpty()
-        setContent { Nap511Theme { Screen() } }
+        setContent { Nap511Theme {
+            if (intent.getBooleanExtra("external", false)) {
+                androidx.compose.ui.window.Dialog(onDismissRequest = { finish() },
+                    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                    Surface(Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.90f), shape = MaterialTheme.shapes.extraLarge) { Screen() }
+                }
+            } else Screen()
+        } }
         lifecycleScope.launch {
             val state = settings.settingUiStateFlow.first { it.isLoaded }
             account = state.uid
@@ -102,6 +112,11 @@ class MagnetActivity : ComponentActivity() {
         message = "提交云下载；不会自动删除原有网盘文件"
         val item = service.prepare(account, link, dest)
         openRecord(item); updateRecords()
+        if (!item.submitted) {
+            load(item)
+            message = "上次提交状态未知，已恢复目录，不会自动重复提交。请检查离线任务。"
+            return@runTask
+        }
         repeat(25) {
             load(item)
             if (entries.any { it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }) return@runTask
@@ -114,7 +129,11 @@ class MagnetActivity : ComponentActivity() {
         openRecord(item.copy(touched = System.currentTimeMillis()).also(store::put))
         load(record!!)
     }
-    private fun refresh() = record?.let { item -> runTask { load(item) } }
+    private fun refresh() = record?.let { item -> runTask {
+        val touched = item.copy(touched = System.currentTimeMillis()).also(store::put)
+        record = touched
+        load(touched)
+    } }
     private fun play() = runTask {
         val item = record ?: return@runTask
         check(UserSessionManager.uid == account)
@@ -138,12 +157,16 @@ class MagnetActivity : ComponentActivity() {
     private fun save() = runTask {
         val item = record ?: return@runTask
         check(UserSessionManager.uid == account && service.owned(item)) { "临时目录已变更" }
-        val chosen = entries.filter { it.file.fileId in selected }
-        check(chosen.isNotEmpty() && item.parent != item.cid)
+        val fresh = service.scan(item)
+        val chosen = fresh.files.filter { it.file.fileId in selected }
+        check(chosen.isNotEmpty() && chosen.size == selected.size && item.parent != item.cid) { "文件列表已变更，请刷新后重试" }
+        check(UserSessionManager.uid == account)
         val result = repo.removeAllFile(item.parent, chosen.map { it.file })
         check(result.state) { result.errorMsg.ifBlank { result.message } }
         github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(item.parent)
-        overrides.clear(); load(item)
+        val touched = item.copy(touched = System.currentTimeMillis()).also(store::put)
+        record = touched
+        overrides.clear(); load(touched)
         message = "已提交选中文件移动，未选文件留在临时目录。"
     }
     private fun cleanup() = record?.let { item -> runTask {
@@ -170,11 +193,7 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("临时目录自动清理：${if(retention == 0) "关闭" else "$retention 天"}", Modifier.weight(1f))
-                        TextButton(enabled = !busy && account.isNotBlank(), onClick = {
-                            retention = when(retention) { 0 -> 1; 1 -> 3; 3 -> 7; 7 -> 14; 14 -> 30; else -> 0 }
-                            store.setRetention(account, retention)
-                            if (retention > 0) PreviewCleanupWorker.schedule(this@MagnetActivity)
-                        }) { Text("切换") }
+                        TextButton(enabled = !busy && account.isNotBlank(), onClick = { showRetention = true }) { Text("设置") }
                     }
                     Text("仅清理已确认完成、归属匹配且过期的独立目录；未选文件也会进入回收站。默认关闭。", style = MaterialTheme.typography.bodySmall)
                     LazyColumn(Modifier.weight(1f)) {
@@ -183,8 +202,11 @@ class MagnetActivity : ComponentActivity() {
                         }
                         item { Text("历史临时目录", style = MaterialTheme.typography.titleMedium) }
                         items(records, key = { it.cid }) { item ->
-                            OutlinedButton(enabled = !busy, onClick = { resume(item) }, modifier = Modifier.fillMaxWidth()) {
-                                Text(item.name + if(item.submitted) "" else "（提交状态未知）")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(enabled = !busy, onClick = { resume(item) }, modifier = Modifier.weight(1f)) {
+                                    Text(item.name + if(item.submitted) "" else "（提交状态未知）")
+                                }
+                                TextButton(enabled = !busy, onClick = { forgetRecord = item }) { Text("移除记录") }
                             }
                         }
                     }
@@ -225,6 +247,24 @@ class MagnetActivity : ComponentActivity() {
                 }
             }
         }
+        if (showRetention) AlertDialog(onDismissRequest = { showRetention = false },
+            title = { Text("自动清理保留时间") },
+            text = { Column {
+                Text("启用后，过期且确认离线完成的独立目录（含未选文件）将自动移入回收站。")
+                listOf(0, 1, 3, 7, 14, 30).forEach { days ->
+                    TextButton(onClick = {
+                        retention = days; store.setRetention(account, days)
+                        if (days > 0) PreviewCleanupWorker.schedule(this@MagnetActivity)
+                        showRetention = false
+                    }) { Text(if(days == 0) "关闭" else "$days 天") }
+                }
+            } },
+            confirmButton = { TextButton(onClick = { showRetention = false }) { Text("取消") } })
+        forgetRecord?.let { item -> AlertDialog(onDismissRequest = { forgetRecord = null },
+            title = { Text("移除本地记录？") },
+            text = { Text("不会删除网盘目录或取消云下载。再次提交同一磁力可能消耗配额，请先检查现有任务。") },
+            confirmButton = { TextButton(onClick = { store.remove(item); updateRecords(); forgetRecord = null }) { Text("移除记录") } },
+            dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
         if (showSave) AlertDialog(onDismissRequest = { showSave = false }, title = { Text("保存选中文件？") },
             text = { Text("移动到目标目录，不保留子目录结构。未选文件仍留在临时目录。") },
             confirmButton = { TextButton(onClick = { showSave = false; save() }) { Text("确认") } },
@@ -235,7 +275,8 @@ class MagnetActivity : ComponentActivity() {
             dismissButton = { TextButton(onClick = { showCleanup = false }) { Text("取消") } })
     }
     companion object {
-        fun intent(context: Context, links: List<String>, cid: String? = null) = Intent(context, MagnetActivity::class.java)
-            .putStringArrayListExtra("magnets", ArrayList(links.take(100))).apply { if (cid != null) putExtra("cid", cid) }
+        fun intent(context: Context, links: List<String>, cid: String? = null, external: Boolean = false) = Intent(context, MagnetActivity::class.java)
+            .putStringArrayListExtra("magnets", ArrayList(links.take(100))).putExtra("external", external)
+            .apply { if (cid != null) putExtra("cid", cid) }
     }
 }

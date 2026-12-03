@@ -34,8 +34,11 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         requireAccount(account)
         val hash = MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()) { "暂仅支持含有效 BTIH 的磁力链接" }
-        val previous = store.records(account).firstOrNull { it.hash == hash && it.parent == dest && it.submitted }
-        if (previous != null && owned(previous)) return@withLock previous.copy(touched = System.currentTimeMillis()).also(store::put)
+        val previous = store.records(account).firstOrNull { it.hash == hash && it.parent == dest }
+        if (previous != null) {
+            check(owned(previous)) { "已存在同一磁力的记录，但目录无法确认，请先检查历史记录" }
+            return@withLock previous.copy(touched = System.currentTimeMillis()).also(store::put)
+        }
         val name = "Y115-preview-${UUID.randomUUID().toString().take(12)}"
         val folder = repo.createFolder(dest, name)
         check(folder.state && folder.cid.isNotBlank() && folder.cid != dest) { "无法创建独立临时目录" }
@@ -44,10 +47,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         store.put(record)
         requireAccount(account)
         // Existing repository updates the global 115 download destination. Do not retry an ambiguous submit.
-        val result = try { repo.addOfflineTask(listOf(magnet), record.cid, name) {} }
-        finally {
-            if (UserSessionManager.uid == account) runCatching { repo.setDownloadPath(dest) }
-        }
+        val result = repo.addOfflineTask(listOf(magnet), record.cid, name) {}
         check(result.first) { result.second }
         record.copy(submitted = true).also(store::put)
     }
@@ -96,10 +96,17 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         return false
     }
-    suspend fun cleanup(record: PreviewRecord): Boolean = submitLock.withLock {
+    suspend fun cleanup(record: PreviewRecord, automatic: Boolean = false): Boolean = submitLock.withLock {
         requireAccount(record.account)
+        if (PreviewUse.videoBusy() || (automatic && PreviewUse.busy())) return@withLock false
         if (!finished(record) || !owned(record)) return@withLock false
         requireAccount(record.account)
+        val latest = store.records(record.account).firstOrNull { it.cid == record.cid && it.key == record.key } ?: return@withLock false
+        if (PreviewUse.videoBusy() || (automatic && PreviewUse.busy())) return@withLock false
+        if (automatic) {
+            val days = store.retention(record.account)
+            if (days <= 0 || latest.touched >= System.currentTimeMillis() - days * 86400000L) return@withLock false
+        }
         val result = repo.delete(record.parent, record.cid)
         if (result.state) store.remove(record)
         result.state

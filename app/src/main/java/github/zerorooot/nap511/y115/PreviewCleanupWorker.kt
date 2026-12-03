@@ -31,7 +31,7 @@ class PreviewCleanupWorker @AssistedInject constructor(
         val service = PreviewRepository(repo, store)
         for (item in store.records(state.uid).filter { it.touched < cutoff }) {
             if (PreviewUse.busy() || UserSessionManager.uid != state.uid || store.retention(state.uid) != days) break
-            try { service.cleanup(item) } catch (e: CancellationException) { throw e } catch (_: Exception) { return Result.retry() }
+            try { service.cleanup(item, automatic = true) } catch (e: CancellationException) { throw e } catch (_: Exception) { return Result.retry() }
         }
         return Result.success()
     }

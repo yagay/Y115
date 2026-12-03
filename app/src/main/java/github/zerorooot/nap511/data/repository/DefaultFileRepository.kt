@@ -629,12 +629,13 @@ class DefaultFileRepository @Inject constructor(
     ): InputStream? {
         val downloadUrl = getDownloadUrl(pickCode, fileId) ?: return null
         val okHttpClient = NetworkClient.sharedOkHttpClient
-        val requestDownload: Request =
-            Request.Builder().url(downloadUrl).addHeader("cookie", UserSessionManager.cookie)
-                .addHeader("Content-Type", "application/x-www-form-urlencoded").addHeader(
-                    "User-Agent",
-                    ConfigKeyUtil.USER_AGENT
-                ).get().build()
+        val builder = Request.Builder().url(downloadUrl)
+            .addHeader("User-Agent", ConfigKeyUtil.USER_AGENT)
+        val host = builder.build().url.host
+        if (host == "115.com" || host.endsWith(".115.com")) {
+            builder.addHeader("cookie", UserSessionManager.cookie)
+        }
+        val requestDownload = builder.get().build()
         val responseDownload = okHttpClient.newCall(requestDownload).execute()
         if (!responseDownload.isSuccessful) {
             val code = responseDownload.code

@@ -85,7 +85,7 @@ class TransferActivity : ComponentActivity() {
         var success = 0
         for ((i, uri) in uris.withIndex()) {
             check(UserSessionManager.uid == account) { "账号已切换" }
-            val filename = name(uri)
+            val filename = withContext(Dispatchers.IO) { name(uri) }
             status = "准备 ${i+1}/${uris.size}：$filename"
             val tmp = File.createTempFile("y115-upload-", ".tmp", cacheDir)
             try {

@@ -16,7 +16,8 @@ object PreviewUse {
     fun videoClosed() { videos.updateAndGet { (it - 1).coerceAtLeast(0) } }
     fun screenOpened() { screens.incrementAndGet() }
     fun screenClosed() { screens.updateAndGet { (it - 1).coerceAtLeast(0) } }
-    fun busy() = videos.get() > 0 || screens.get() > 0
+    fun videoBusy() = videos.get() > 0
+    fun busy() = videoBusy() || screens.get() > 0
 }
 
 object MagnetIdentity {
