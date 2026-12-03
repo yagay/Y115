@@ -229,4 +229,7 @@ interface FileRepository {
         uploadFileName: String = file.name,
         mimeType: String = "application/octet-stream"
     ): Base115Response<UploadBean>
+    suspend fun uploadStream(size:Long,targetCid:String,uploadFileName:String,mimeType:String,
+        source:()->InputStream,onProgress:(Long,Long)->Unit):Base115Response<UploadBean> =
+        error("此文件仓储不支持流式上传")
 }

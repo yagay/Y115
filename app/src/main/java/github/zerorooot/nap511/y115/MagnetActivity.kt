@@ -142,9 +142,14 @@ class MagnetActivity : ComponentActivity() {
         cloudState = null; lastTaskCheck = 0L
         fileSearch = ""; selectedOnly = false
     }
-    private suspend fun load(item: PreviewRecord) {
+    private suspend fun load(item: PreviewRecord, fastFirst:Boolean=false) {
         val scan = service.scan(item)
         entries = scan.files; applySelection()
+        if(fastFirst && entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() &&
+                MagnetFilter.isVideo(it.file.name,it.file.isVideo==1) }) {
+            message="已发现可播放的选中文件，可立即尝试播放；云任务状态将在后续刷新"
+            return
+        }
         val now = android.os.SystemClock.elapsedRealtime()
         if (lastTaskCheck == 0L || now - lastTaskCheck >= 15000) {
             lastTaskCheck = now
@@ -234,11 +239,11 @@ class MagnetActivity : ComponentActivity() {
             return@runTask
         }
         repeat(25) { attempt ->
-            try { load(record ?: item) }
+            try { load(record ?: item,fastFirst=true) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { message = "网络暂时不可用，正在重试读取文件（${attempt+1}/25）" }
             if (cloudState?.type == OfflineTaskType.FailedList || cloudState?.type == OfflineTaskType.CompletedList ||
-                entries.any { it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }) return@runTask
+                entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }) return@runTask
             delay(if (attempt < 5) 3500 else 6000)
         }
         message = "仍在等待云下载，可关闭并从记录恢复，或手动刷新。"

@@ -110,7 +110,7 @@ class TransferActivity : ComponentActivity() {
                         else if(choices.isNotEmpty()) batchDirectory.launch(null)
                         else download.launch(intent.getStringExtra("name") ?: "download")
                     }) { Text(if(intent.hasExtra("cid")) "选择上传文件" else if(choices.isNotEmpty()) "批量下载 ${choices.size} 个文件" else "选择保存位置") }
-                    Text("传输由系统后台任务管理；下载可安全重试，上传结果未知时不会重复提交。",style=MaterialTheme.typography.bodySmall)
+                    Text("上传实时显示进度；已知大小的本地文件直接流式传输。下载可安全续传，上传结果未知时不会自动重复提交。",style=MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                         listOf("全部","进行中","完成","失败").forEach { mode ->
                             FilterChip(selected=filter==mode,onClick={filter=mode},label={Text(mode)})

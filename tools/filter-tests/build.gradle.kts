@@ -7,11 +7,11 @@ kotlin {
     sourceSets {
         main {
             kotlin.srcDir("../../app/src/main/java/github/zerorooot/nap511/y115")
-            kotlin.include("MagnetFilter.kt", "MagnetIdentity.kt", "DownloadRangePolicy.kt", "TorrentInfoHash.kt")
+            kotlin.include("MagnetFilter.kt", "MagnetIdentity.kt", "DownloadRangePolicy.kt", "TorrentInfoHash.kt", "UploadStreamPolicy.kt")
         }
         test {
             kotlin.srcDir("../../app/src/test/java/github/zerorooot/nap511/y115")
-            kotlin.include("MagnetFilterTest.kt", "MagnetIdentityTest.kt", "DownloadRangePolicyTest.kt", "TorrentInfoHashTest.kt")
+            kotlin.include("MagnetFilterTest.kt", "MagnetIdentityTest.kt", "DownloadRangePolicyTest.kt", "TorrentInfoHashTest.kt", "UploadStreamPolicyTest.kt")
         }
     }
 }

@@ -88,24 +88,44 @@ class TransferWorker @AssistedInject constructor(
                 // A killed upload may already have succeeded remotely. Never silently resubmit it.
                 val marker = applicationContext.getSharedPreferences("y115_upload_attempts",0)
                 if(marker.getBoolean(id.toString(),false)) return failure("上次上传结果未知，请先检查网盘")
-                val tmp = withContext(Dispatchers.IO) { File.createTempFile("y115-transfer-", ".tmp", applicationContext.cacheDir) }
+                val resolver=applicationContext.contentResolver
+                val declared=withContext(Dispatchers.IO) {
+                    resolver.query(uri,arrayOf(android.provider.OpenableColumns.SIZE),null,null,null)?.use {
+                        if(it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1L
+                    } ?: -1L
+                }
+                // Known-size SAF sources are streamed directly; only unknown size needs local staging.
+                val tmp=if(declared<0) withContext(Dispatchers.IO){File.createTempFile("y115-transfer-", ".tmp",applicationContext.cacheDir)} else null
                 try {
-                    withContext(Dispatchers.IO) {
-                        applicationContext.contentResolver.openInputStream(uri)?.use { src -> tmp.outputStream().use { out ->
-                            val buffer = ByteArray(65536)
-                            while(true) { ensureActive(); val n = src.read(buffer); if(n<0) break; out.write(buffer,0,n) }
-                        } } ?: error("无法读取本地文件")
+                    if(tmp!=null) {
+                        setProgress(workDataOf("message" to "正在确定本地文件大小"))
+                        withContext(Dispatchers.IO) {
+                            resolver.openInputStream(uri)?.use { src -> tmp.outputStream().use { out ->
+                                val buffer=ByteArray(65536)
+                                while(true){ensureActive();val n=src.read(buffer);if(n<0)break;out.write(buffer,0,n)}
+                            } } ?: error("无法读取本地文件")
+                        }
                     }
-                    check(UserSessionManager.uid == account) { "账号已切换" }
+                    val total=tmp?.length() ?: declared
+                    check(UserSessionManager.uid==account){"账号已切换"}
                     check(marker.edit().putBoolean(id.toString(),true).commit())
-                    setProgress(workDataOf("message" to "正在上传"))
-                    val cid = inputData.getString("cid") ?: "0"
-                    val result = repo.uploadFile(tmp,cid,title,applicationContext.contentResolver.getType(uri) ?: "application/octet-stream")
-                    check(result.state) { result.message.ifBlank { "上传失败，请检查网盘" } }
+                    setProgress(workDataOf("message" to "正在上传","bytes" to 0L,"total" to total))
+                    val cid=inputData.getString("cid") ?: "0"
+                    val result=repo.uploadStream(total,cid,title,resolver.getType(uri) ?: "application/octet-stream",
+                        { if(tmp!=null) tmp.inputStream() else resolver.openInputStream(uri) ?: error("无法读取本地文件") }) { bytes,size ->
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(now-lastProgress>=1000 || bytes==size) {
+                            lastProgress=now
+                            val label=if(bytes==size) "等待115确认上传" else "上传 ${bytes/1048576} MiB"
+                            setProgressAsync(workDataOf("bytes" to bytes,"total" to size,"message" to label))
+                            setForegroundAsync(info(bytes,size,label))
+                        }
+                    }
+                    check(result.state){result.message.ifBlank{"上传失败，请检查网盘"}}
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(cid)
                     DiagnosticReport.event(applicationContext,"transfer","upload_complete")
-                    Result.success(workDataOf("message" to "上传完成"))
-                } finally { tmp.delete() }
+                    Result.success(workDataOf("message" to "上传完成","bytes" to total))
+                } finally {tmp?.delete()}
             } else failure("未知任务")
         } catch(e: CancellationException) { throw e }
         catch(e: IOException) { if(type=="download" && runAttemptCount<2 && !e.message.orEmpty().contains("重新选择保存位置")) Result.retry() else failure(e.message ?: "传输失败") }

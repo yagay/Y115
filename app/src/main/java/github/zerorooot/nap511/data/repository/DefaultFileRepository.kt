@@ -48,6 +48,16 @@ import okhttp3.MultipartBody
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import java.io.IOException
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.InputStream
@@ -671,15 +681,24 @@ class DefaultFileRepository @Inject constructor(
         targetCid: String,
         uploadFileName: String,
         mimeType: String
-    ): Base115Response<UploadBean> = withContext(Dispatchers.IO) {
+    ): Base115Response<UploadBean> =
+        uploadStream(file.length(),targetCid,uploadFileName,mimeType,{file.inputStream()},{_,_->})
+
+    override suspend fun uploadStream(size:Long,targetCid:String,uploadFileName:String,mimeType:String,
+        source:()->InputStream,onProgress:(Long,Long)->Unit):Base115Response<UploadBean> = withContext(Dispatchers.IO) {
         val uid = UserSessionManager.uid
         val cookie = UserSessionManager.cookie
+        check(uid.isNotBlank() && cookie.isNotBlank()) { "请先登录115" }
+        require(size>=0 && targetCid.matches(Regex("[0-9]{1,32}"))) { "文件大小或目标目录无效" }
+        val job=currentCoroutineContext()[Job]
+        val client=NetworkClient.sharedOkHttpClient.newBuilder().retryOnConnectionFailure(false)
+            .followRedirects(false).followSslRedirects(false).build()
         val gson = Gson()
 
         val initUrl = "https://uplb.115.com/3.0/sampleinitupload.php"
         val postBody = FormBody.Builder()
             .add("userid", uid).add("filename", uploadFileName)
-            .add("filesize", file.length().toString()).add("target", "U_1_$targetCid").build()
+            .add("filesize", size.toString()).add("target", "U_1_$targetCid").build()
 
         val initRequest = Request.Builder()
             .url(initUrl)
@@ -688,12 +707,7 @@ class DefaultFileRepository @Inject constructor(
             .post(postBody)
             .build()
 
-        val bodyString = NetworkClient.sharedOkHttpClient.newCall(initRequest).execute().use { response ->
-            if (!response.isSuccessful) {
-                return@withContext Base115Response(state = false, message = "初始化上传失败 (HTTP ${response.code})")
-            }
-            response.body.string()
-        }
+        val bodyString = uploadResponseText(client.newCall(initRequest))
         val initUploadBean = runCatching {
             gson.fromJson(bodyString, InitUploadBean::class.java)
         }.getOrNull()
@@ -703,6 +717,12 @@ class DefaultFileRepository @Inject constructor(
             return@withContext Base115Response(state = false, message = "解析初始化上传结果失败")
         }
 
+        val host=initUploadBean.host.toHttpUrlOrNull()
+        check(host!=null && host.isHttps && (host.host=="115.com" || host.host.endsWith(".115.com") ||
+            host.host=="aliyuncs.com" || host.host.endsWith(".aliyuncs.com"))) { "115返回的上传地址不在可信HTTPS范围内" }
+        check(UserSessionManager.uid==uid && UserSessionManager.cookie==cookie) { "账号凭证已变化" }
+        val streamBody=github.zerorooot.nap511.y115.StreamingUploadBody(size,mimeType.toMediaType(),source,job,
+            { check(UserSessionManager.uid==uid && UserSessionManager.cookie==cookie) { "账号凭证已变化" } },onProgress)
         val requestBody: RequestBody = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("name", uploadFileName)
             .addFormDataPart("key", initUploadBean.key)
@@ -714,32 +734,44 @@ class DefaultFileRepository @Inject constructor(
             .addFormDataPart(
                 "file",
                 uploadFileName,
-                file.asRequestBody(mimeType.toMediaType())
+                streamBody
             )
             .build()
 
         val uploadRequest = Request.Builder()
-            .url(initUploadBean.host)
+            .url(host)
             .addHeader("origin", "https://115.com")
             .addHeader("referer", "https://115.com")
             .addHeader("User-Agent", ConfigKeyUtil.USER_AGENT)
             .post(requestBody)
             .build()
 
-        val uploadBody = NetworkClient.sharedOkHttpClient.newCall(uploadRequest).execute().use { response ->
-            if (!response.isSuccessful) {
-                return@withContext Base115Response(state = false, message = "上传文件失败 (HTTP ${response.code})")
-            }
-            response.body.string()
-        }
+        val uploadBody = uploadResponseText(client.newCall(uploadRequest))
+        check(UserSessionManager.uid==uid) { "账号已切换，请检查原账号上传结果" }
 
         val type = object : TypeToken<Base115Response<UploadBean>>() {}.type
-        val result = gson.fromJson<Base115Response<UploadBean>>(uploadBody, type)
-
         runCatching {
-            result
-        }.getOrElse {
-            Base115Response(state = false, message = "解析上传响应失败")
-        }
+            gson.fromJson<Base115Response<UploadBean>>(uploadBody,type)
+        }.getOrNull() ?: Base115Response(state=false,message="无法确认上传结果，请检查网盘")
+    }
+
+    private suspend fun uploadResponseText(call:Call):String = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object:Callback {
+            override fun onFailure(call:Call,e:IOException) {
+                if(continuation.isActive) continuation.resumeWithException(IOException("上传连接中断，请检查网盘结果"))
+            }
+            override fun onResponse(call:Call,response:Response) {
+                response.use {
+                    try {
+                        if(!it.isSuccessful) throw IOException("上传请求失败 HTTP ${it.code}")
+                        val body=it.body.string()
+                        if(continuation.isActive) continuation.resume(body)
+                    } catch(e:Exception) {
+                        if(continuation.isActive) continuation.resumeWithException(e)
+                    }
+                }
+            }
+        })
     }
 }
