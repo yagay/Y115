@@ -15,11 +15,10 @@ object MagnetRoutePolicy {
     fun autoConfirm(enabled:Boolean,lookupSucceeded:Boolean,localConflict:Boolean):Boolean =
         enabled&&maySubmit(lookupSucceeded,localConflict)
     fun directCloud(cloudFirst:Boolean,autoConfirm:Boolean)=cloudFirst&&autoConfirm
-    // Five pages are only a quick discovery budget; explicit automatic submission
-    // follows the real server page count, with a separate pathological-response limit.
-    const val QUICK_PAGES=5
-    const val FULL_PAGES=200
-    fun pageLimit(complete:Boolean)=if(complete)FULL_PAGES else QUICK_PAGES
+    // User-selected budget per cloud task category. Zero explicitly skips historical discovery.
+    const val DEFAULT_HISTORY_PAGES=3
+    const val MAX_HISTORY_PAGES=200
+    fun historyPageLimit(requested:Int)=requested.coerceIn(0,MAX_HISTORY_PAGES)
     fun pageFinished(requested:Int,reported:Int,pageCount:Int,itemCount:Int):Boolean {
         check(requested>0&&itemCount>=0){"离线任务分页无效"}
         check(reported<=0||reported==requested){"服务器返回了不同的离线任务页"}

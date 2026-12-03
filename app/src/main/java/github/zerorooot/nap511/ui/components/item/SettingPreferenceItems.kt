@@ -81,8 +81,21 @@ fun LazyListScope.downloadAria2PreferenceItems(
         checked=uiState.magnetAutoParse,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_AUTO_PARSE,it)}) }
     item { SwitchPreferenceItem(title="优先云下载后过滤",summary="没有已有资源时优先进入115云下载流程；关闭则优先查找可在提交前过滤的种子",
         checked=uiState.magnetCloudFirst,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST,it)}) }
-    item { SwitchPreferenceItem(title="自动确认云下载",summary="开启后可跳过确认弹窗并消耗离线配额；仍需通过重复任务检查，查询异常时停止",
+    item { SwitchPreferenceItem(title="自动确认云下载",summary="开启后可跳过确认弹窗并消耗离线配额；按下方页数检查，查询异常时停止",
         checked=uiState.magnetAutoConfirm,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM,it)}) }
+    item {
+        EditTextPreferenceItem(
+            title="历史任务检查页数",
+            summary=if(uiState.magnetHistoryPages==0) "已关闭云端历史检查；可能重复下载或消耗配额，仍保留本地记录保护"
+                else "正在下载、已完成各最多检查 ${uiState.magnetHistoryPages} 页；更早任务可能未被发现。设为0关闭。",
+            value=uiState.magnetHistoryPages.toString(),
+            label="0–200（0关闭，每类任务）",
+            isNumber=true,
+            onValueSave={value -> value.toIntOrNull()?.let{
+                onSaveConfig(ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES,github.zerorooot.nap511.y115.MagnetRoutePolicy.historyPageLimit(it))
+            }}
+        )
+    }
     item { PreferenceItem(title="本地传输任务",summary="上传、下载、断点恢复与任务管理",onClick={onActionClick("Y115Transfers")}) }
     item { PreferenceCategoryHeader("Aria2 与离线配置") }
     item {

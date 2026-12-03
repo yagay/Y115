@@ -145,6 +145,7 @@ class DataStoreSettingsRepository @Inject constructor(
                 magnetAutoParse = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_AUTO_PARSE)] ?: default.magnetAutoParse,
                 magnetCloudFirst = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST)] ?: default.magnetCloudFirst,
                 magnetAutoConfirm = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM)] ?: default.magnetAutoConfirm,
+                magnetHistoryPages = github.zerorooot.nap511.y115.MagnetRoutePolicy.historyPageLimit(pref[intPreferencesKey(ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES)] ?: default.magnetHistoryPages),
                 dynamicColorEnabled = pref[booleanPreferencesKey(ConfigKeyUtil.DYNAMIC_COLOR)]
                     ?: default.dynamicColorEnabled,
                 themeMode = pref[stringPreferencesKey(ConfigKeyUtil.THEME_MODE)]

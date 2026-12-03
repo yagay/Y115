@@ -9,7 +9,7 @@ import java.util.UUID
 
 data class PreviewEntry(val file: FileBean, val parent: String, val path: String)
 data class PreviewScan(val files: List<PreviewEntry>, val truncated: Boolean)
-data class PreviewTaskState(val task: OfflineTask, val type: OfflineTaskType)
+data class PreviewTaskState(val task: OfflineTask, val type: OfflineTaskType, val sourcePage:Int=1)
 sealed interface AutoCloudResult {
     data class Managed(val record:PreviewRecord,val newlySubmitted:Boolean):AutoCloudResult
     data class Existing(val tasks:List<PreviewTaskState>):AutoCloudResult
@@ -124,19 +124,25 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         moved
     }
-    suspend fun existingTasks(account:String,hash:String,requireComplete:Boolean=false,
-        onProgress:(Int,Int)->Unit={_,_->}):List<PreviewTaskState> {
+    suspend fun existingTasks(account:String,hash:String,activeFirst:Boolean=false,
+        onProgress:(Int,Int)->Unit={_,_->},
+        maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES):List<PreviewTaskState> {
         val session=SessionGuard.capture(account)
         require(hash.matches(Regex("[0-9a-fA-F]{40}")))
+        val limit=MagnetRoutePolicy.historyPageLimit(maxPages)
+        if(limit==0){
+            UnifiedLog.event("magnet","history_check_disabled")
+            return emptyList()
+        }
+        UnifiedLog.event("magnet","history_check_budget",code=limit)
         val sign=repo.getOfflineSign().sign
         check(sign.isNotBlank()) { "无法获取115签名" }
         val matches=mutableListOf<PreviewTaskState>()
-        // Active tasks first on the full check, since they are the most likely duplicate.
-        val types=if(requireComplete)listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList)
+        // Active tasks first for submissions, completed tasks first for read-only discovery.
+        val types=if(activeFirst)listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList)
             else listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList)
         for(type in types) {
             val seen=mutableSetOf<List<String>>()
-            val limit=MagnetRoutePolicy.pageLimit(requireComplete)
             var finished=false
             for(page in 1..limit) {
                 session.requireValid()
@@ -146,23 +152,22 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 UnifiedLog.event("magnet",if(type==OfflineTaskType.DownloadingList)"check_active_page" else "check_completed_page",code=page)
                 if(page==1)UnifiedLog.event("magnet","check_page_count",code=result.pageCount)
                 onProgress(page,result.pageCount)
-                matches.addAll(result.tasks.filter{it.infoHash.equals(hash,true)}.map{PreviewTaskState(it,type)})
-                if(matches.isNotEmpty()){finished=true;break}
                 val isLast=MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size)
+                matches.addAll(result.tasks.filter{it.infoHash.equals(hash,true)}.map{PreviewTaskState(it,type,page)})
+                if(matches.isNotEmpty()){finished=true;break}
                 if(result.tasks.isNotEmpty()){
                     val fingerprint=result.tasks.map{it.infoHash.lowercase(java.util.Locale.ROOT)+":"+it.fileId+":"+it.wpPathId+":"+it.addTime}.sorted()
                     if(!seen.add(fingerprint)){
                         UnifiedLog.event("magnet","check_repeated_page",code=page)
-                        check(!requireComplete){"服务器重复返回同一任务页，未自动提交"}
-                        break
+                        error("服务器重复返回同一任务页，请重新查询")
                     }
                 }
                 if(isLast){finished=true;break}
             }
             if(matches.isNotEmpty())break
-            if(requireComplete&&!finished){
+            if(!finished){
+                // The configured cap is intentional, not a network/pagination failure.
                 UnifiedLog.event("magnet","check_page_limit",code=limit)
-                error("离线任务超过自动检查上限，未自动提交")
             }
         }
         session.requireValid()
@@ -172,6 +177,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
      * Other preview operations share this lock. A failed/ambiguous submit is never retried automatically.
      */
     suspend fun prepareAutomatic(account:String,magnet:String,dest:String,
+        maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,
         onProgress:(Int,Int)->Unit={_,_->},beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(magnet)
@@ -183,10 +189,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             session.requireValid()
             return@withLock AutoCloudResult.Managed(previous.copy(touched=System.currentTimeMillis()).also(store::put),false)
         }
-        val matches=existingTasks(account,hash,requireComplete=true,onProgress=onProgress)
+        val matches=existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=maxPages)
         session.requireValid()
         if(matches.isNotEmpty())return@withLock AutoCloudResult.Existing(matches)
-        UnifiedLog.event("magnet","auto_cloud_check_complete")
+        UnifiedLog.event("magnet","auto_cloud_history_policy_satisfied",code=MagnetRoutePolicy.historyPageLimit(maxPages))
         val record=prepareLocked(account,magnet,dest,beforeMutation)
         AutoCloudResult.Managed(record,true)
     }
@@ -229,10 +235,19 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun scanExisting(account:String,item:PreviewTaskState):PreviewScan {
         val task=item.task
         check(MagnetRoutePolicy.readableTask(item.type==OfflineTaskType.CompletedList,task.status,task.fileId)){"尚未确认完成的资源目录"}
-        // Re-read the cloud task before accepting its resource directory; never use the global download parent.
-        val current=existingTasks(account,task.infoHash,requireComplete=true).firstOrNull{it.type==OfflineTaskType.CompletedList &&
-            it.task.status==2 && it.task.fileId==task.fileId}?:error("已有任务已变更，请重新查询")
-        return scanDirectory(account,current.task.fileId,null,null)
+        // Revalidate the known task page only, not the entire history again.
+        val session=SessionGuard.capture(account)
+        val sign=repo.getOfflineSign().sign
+        check(sign.isNotBlank()){"无法获取115签名"}
+        session.requireValid()
+        val page=repo.getOfflineTaskList(account,sign,item.sourcePage,OfflineTaskType.CompletedList)
+        session.requireValid()
+        check(page.state){"读取离线任务失败"}
+        MagnetRoutePolicy.pageFinished(item.sourcePage,page.page,page.pageCount,page.tasks.size)
+        val current=page.tasks.firstOrNull{it.infoHash.equals(task.infoHash,true)&&it.status==2&&it.fileId==task.fileId}
+            ?:error("已有任务位置或目录已变更，请重新查询")
+        UnifiedLog.event("magnet","existing_task_revalidated",code=item.sourcePage)
+        return scanDirectory(account,current.fileId,null,null)
     }
     private suspend fun scanDirectory(account:String,root:String,excludedParent:String?,stopWhen:((PreviewEntry)->Boolean)?):PreviewScan {
         val session=SessionGuard.capture(account)
@@ -288,7 +303,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if (!result.state) break
                 val matched = result.tasks.firstOrNull { it.infoHash.equals(record.hash,true) &&
                     (it.wpPathId == record.cid || it.fileId == record.cid) }
-                if (matched != null) return PreviewTaskState(matched,type)
+                if (matched != null) return PreviewTaskState(matched,type,page)
                 if (result.tasks.isEmpty() || (result.pageCount > 0 && page >= result.pageCount)) break
             }
         }

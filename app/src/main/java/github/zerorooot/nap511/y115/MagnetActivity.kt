@@ -44,6 +44,7 @@ class MagnetActivity : ComponentActivity() {
     private var autoParse by mutableStateOf(true)
     private var cloudFirst by mutableStateOf(true)
     private var autoConfirm by mutableStateOf(false)
+    private var historyPages by mutableIntStateOf(MagnetRoutePolicy.DEFAULT_HISTORY_PAGES)
     private var automaticCheckBlocked=false
     private var configReady by mutableStateOf(false)
     private var autoInputArmed by mutableStateOf(false)
@@ -113,6 +114,7 @@ class MagnetActivity : ComponentActivity() {
             autoParse=state.magnetAutoParse
             cloudFirst=state.magnetCloudFirst
             autoConfirm=state.magnetAutoConfirm
+            historyPages=state.magnetHistoryPages
             account = state.uid
             dest = intent.getStringExtra("cid")?.ifBlank { null } ?: state.defaultOfflineCid.ifBlank { "0" }
             if (UserSessionManager.uid != account) delay(1000)
@@ -267,7 +269,7 @@ class MagnetActivity : ComponentActivity() {
         showMatches=false;cachedTorrent=null;localMetadata=null;confirmCloud=null
         // Read the current persisted settings before choosing a route.
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
-        autoParse=cfg.magnetAutoParse;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm
+        autoParse=cfg.magnetAutoParse;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm;historyPages=cfg.magnetHistoryPages
         message="正在查询已有资源"
         UnifiedLog.event("magnet","route_cloud_first",code=if(cloudFirst)1 else 0)
         UnifiedLog.event("magnet","route_auto_confirm",code=if(autoConfirm)1 else 0)
@@ -275,7 +277,7 @@ class MagnetActivity : ComponentActivity() {
             runDirectCloud(link)
             return@runTask
         }
-        when(val result=MagnetLookup(this@MagnetActivity,repo,store,service).find(account,link,dest,cloudFirst)){
+        when(val result=MagnetLookup(this@MagnetActivity,repo,store,service).find(account,link,dest,cloudFirst,historyPages)){
             is MagnetLookupResult.Managed -> {
                 val item=result.record.copy(touched=System.currentTimeMillis()).also(store::put)
                 openRecord(item);load(item,fastFirst=true)
@@ -294,6 +296,7 @@ class MagnetActivity : ComponentActivity() {
             is MagnetLookupResult.Unresolved -> {
                 unresolvedLink=link;lookupSucceeded=result.cloudChecked;localConflict=result.localConflict
                 message=if(result.localConflict)"历史目录未能确认，请先检查网盘；不会自动重复提交"
+                    else if(result.cloudChecked && historyPages==0)"已跳过云端历史检查，可解析种子或提交云下载"
                     else if(result.cloudChecked)"本次有限查询未找到已有资源，可解析种子或明确提交云下载"
                     else "云任务查询未完成；请重试查询，或选择种子解析"
                 DiagnosticReport.event(this@MagnetActivity,"magnet","metadata_unavailable")
@@ -321,14 +324,16 @@ class MagnetActivity : ComponentActivity() {
     }
     private suspend fun runDirectCloud(link:String){
         UnifiedLog.event("magnet","direct_cloud_start")
-        message="正在检查已有云任务，完成后自动下载并过滤"
+        val budget=historyPages
+        message=if(budget==0)"已关闭历史检查，准备自动云下载" else "正在检查已有云任务，完成后自动下载并过滤"
         var mutationAnnounced=false
         val result=try{
-            service.prepareAutomatic(account,link,dest,onProgress={page,total->
-                message="检查已有任务 第 $page 页"+if(total>0)" / $total" else ""
+            service.prepareAutomatic(account,link,dest,maxPages=budget,onProgress={page,total->
+                message="检查已有任务 第 $page 页 / "+(if(total>0)minOf(total,budget) else budget)+"（每类）"
             },beforeMutation={
                 val cfg=settings.settingUiStateFlow.first{it.isLoaded}
                 check(cfg.magnetCloudFirst&&cfg.magnetAutoConfirm){"自动云下载已关闭，未提交"}
+                check(cfg.magnetHistoryPages==budget){"历史检查设置已变更，请重新解析"}
                 check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未自动提交"}
                 if(!mutationAnnounced){
                     UnifiedLog.event("magnet","auto_cloud_confirm")
@@ -359,7 +364,7 @@ class MagnetActivity : ComponentActivity() {
             confirmCloud=link
             return
         }
-        // Fail closed on incomplete task enumeration or network errors; do not automatically submit.
+        // Respect the configured history budget; actual network/pagination errors still block submission.
         submitInternal(link,automatic=true)
     }
     private suspend fun openExisting(item:PreviewTaskState){
@@ -395,7 +400,9 @@ class MagnetActivity : ComponentActivity() {
         val hash=MagnetIdentity.hash(link)
         val previous=store.records(account).any{it.hash==hash}
         if(previous)error("已存在该磁力历史记录，请返回查询或恢复")
-        val tasks=try{service.existingTasks(account,hash,requireComplete=automatic)}
+        val budget=settings.settingUiStateFlow.first{it.isLoaded}.magnetHistoryPages
+        historyPages=budget
+        val tasks=try{service.existingTasks(account,hash,activeFirst=automatic,maxPages=budget)}
         catch(e:CancellationException){throw e}
         catch(e:Exception){
             if(automatic){
@@ -410,6 +417,7 @@ class MagnetActivity : ComponentActivity() {
         if(automatic){
             val cfg=settings.settingUiStateFlow.first{it.isLoaded}
             if(!cfg.magnetAutoConfirm){confirmCloud=link;return}
+            check(cfg.magnetHistoryPages==budget){"历史检查设置已变更，请重新解析"}
             check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未自动提交"}
             UnifiedLog.event("magnet","auto_cloud_confirm")
         }
@@ -540,6 +548,7 @@ class MagnetActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
                     Text("目标目录 ID：$dest · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
                      Text("自动解析："+(if(autoParse)"开启" else "关闭")+" · 自动确认云下载："+(if(autoConfirm)"开启（可能消耗离线配额）" else "关闭"),style=MaterialTheme.typography.bodySmall)
+                    Text(if(historyPages==0)"云端历史任务检查：关闭（可能重复下载）" else "云端历史任务检查：每类最多 $historyPages 页",style=MaterialTheme.typography.bodySmall)
                     Text("只归档实际播放的视频；未播放资源保持原位。",style=MaterialTheme.typography.bodySmall)
                     Text(playedFolder?.name ?: "首次成功归档时建立 Y115-已播放 文件夹",style=MaterialTheme.typography.bodySmall)
                     Row{
@@ -688,7 +697,7 @@ class MagnetActivity : ComponentActivity() {
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
         confirmCloud?.let{link->AlertDialog(onDismissRequest={confirmCloud=null},
             title={Text("新建115云下载任务？")},
-            text={Text("会再次检查已有任务后提交，可能消耗离线配额。普通磁力需等云端出现视频文件才能尝试播放；不会自动删除原有资源。")},
+            text={Text((if(historyPages==0)"已关闭云端历史检查，可能重复下载。" else "提交前每类最多检查 $historyPages 页，更早任务可能未被发现。")+"可能消耗离线配额。普通磁力需等云端出现视频文件才能尝试播放；不会自动删除原有资源。")},
             confirmButton={TextButton(onClick={confirmCloud=null;submit(link)}){Text("确认云下载")}},
             dismissButton={TextButton(onClick={confirmCloud=null}){Text("取消")}})}
         dhtConsentLink?.let { link ->

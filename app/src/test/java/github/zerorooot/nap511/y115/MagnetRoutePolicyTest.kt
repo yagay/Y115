@@ -34,8 +34,14 @@ class MagnetRoutePolicyTest {
         assertFalse(MagnetRoutePolicy.directCloud(true,false))
         assertFalse(MagnetRoutePolicy.directCloud(false,true))
     }
-    @Test fun fullPaginationContinuesBeyondFive(){
-        assertTrue(MagnetRoutePolicy.pageLimit(true)>5)
+    @Test fun historyBudgetCanBeDisabledAndLimited(){
+        assertEquals(0,MagnetRoutePolicy.historyPageLimit(0))
+        assertEquals(0,MagnetRoutePolicy.historyPageLimit(-1))
+        assertEquals(3,MagnetRoutePolicy.DEFAULT_HISTORY_PAGES)
+        assertEquals(8,MagnetRoutePolicy.historyPageLimit(8))
+        assertEquals(200,MagnetRoutePolicy.historyPageLimit(1000))
+    }
+    @Test fun paginationEndsAtServerPage(){
         assertFalse(MagnetRoutePolicy.pageFinished(5,5,9,20))
         assertTrue(MagnetRoutePolicy.pageFinished(9,9,9,3))
         assertTrue(MagnetRoutePolicy.pageFinished(1,1,0,0))
