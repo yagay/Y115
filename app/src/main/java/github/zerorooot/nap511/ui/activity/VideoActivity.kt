@@ -228,6 +228,7 @@ class VideoActivity : AppCompatActivity() {
                         val manager=videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
                         val player=manager?.mediaPlayer as? ExoPlayer
                         if(player?.isPlaying==true)viewModel.observePlayback(player.currentPosition,player.duration)
+                        if(::videoDrawerController.isInitialized)videoDrawerController.qualityController.refresh()
                     }
                 }
             }
@@ -361,6 +362,7 @@ class VideoActivity : AppCompatActivity() {
                                     currentOrientationState = OrientationState.PENDING
                                     videoPlayer.hideAllDrawers()
                                 }
+                                videoDrawerController.qualityController.beforeSourceChange(event.isEpisodeSwitch)
                                 pendingResumeMs = event.resumePositionMs
                                 videoPlayer.playNext(event.videoUrl, event.title)
                                 if (event.videoUrl.isEmpty()) {
@@ -586,6 +588,7 @@ class VideoActivity : AppCompatActivity() {
             super.onPrepared(url, *objects)
             github.zerorooot.nap511.y115.DiagnosticReport.event(this@VideoActivity,"player","prepared")
             viewModel.onEpisodeLoaded()
+            if(::videoDrawerController.isInitialized)videoDrawerController.qualityController.prepared()
             if (pendingResumeMs > 0) {
                 val manager = videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
                 (manager?.mediaPlayer as? ExoPlayer)?.seekTo(pendingResumeMs)
@@ -626,7 +629,8 @@ class VideoActivity : AppCompatActivity() {
                 }
             XLog.e("播放失败 $errorStatus")
             if (!viewModel.rePlayNewVideo(videoPlayer.currentPositionWhenPlaying)) {
-                viewModel.back(videoPlayer.currentPositionWhenPlaying, errorStatus)
+                if(viewModel.manualPlaybackSource!=null)toastProvider.showToast("当前所选画质播放失败，可手动切换其他画质")
+                else viewModel.back(videoPlayer.currentPositionWhenPlaying, errorStatus)
             }
         }
     }

@@ -20,6 +20,7 @@ class VideoDrawerController(
     private val viewModel: VideoViewModel,
     private val subtitlePanelController: SubtitlePanelController
 ) {
+    val qualityController=VideoQualityController(videoPlayer,viewModel)
     private val episodeAdapter: VideoOptionAdapter
     private val speedAdapter: VideoOptionAdapter
     private val scaleAdapter: VideoOptionAdapter
@@ -138,6 +139,10 @@ class VideoDrawerController(
                             // 将当前行提前 3 行显示，使播放行接近中央
                             rvDrawer.scrollToPosition((currentIndex - 3).coerceAtLeast(0))
                         }
+                    }
+
+                    MyGSYVideoPlayer.DrawerType.QUALITY -> {
+                        qualityController.show(rvDrawer)
                     }
 
                     MyGSYVideoPlayer.DrawerType.SPEED -> {

@@ -49,7 +49,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
      * 抽屉类型枚举：选集、倍速、画面比例、字幕、循环模式
      */
     public enum DrawerType {
-        EPISODE, SPEED, SCALE, SUBTITLE, REPEAT
+        EPISODE, SPEED, SCALE, SUBTITLE, REPEAT, QUALITY
     }
 
     /**
@@ -224,6 +224,9 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         if (switchSubtitle != null) {
             switchSubtitle.setOnClickListener(v -> openDrawer(DrawerType.SUBTITLE, mTitleTextView.getText() + " " + CommonUtil.stringForTime(getDuration())));
         }
+
+        View quality = findViewById(R.id.switchQuality);
+        if (quality != null) quality.setOnClickListener(v -> openDrawer(DrawerType.QUALITY, "视频画质"));
 
         // 抽屉关闭按钮事件
         if (closeDrawer != null) {
@@ -555,6 +558,11 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
      * 设置倍速按钮展示文案
      * 针对双行胶囊布局进行智能格式化（如 1.0x / 1.5x），避免顶部数值与底部“倍速”标签重复
      */
+    public void setQualityText(String text) {
+        TextView label = findViewById(R.id.tv_quality_val);
+        if (label != null && !text.contentEquals(label.getText())) label.setText(text);
+    }
+
     public void setSpeedText(String text) {
         if (tvSpeedVal != null) {
             if ("倍速".equals(text) || "1.0X".equalsIgnoreCase(text) || "1.0".equalsIgnoreCase(text)) {

@@ -88,6 +88,33 @@
             android:textColor="#FF6B6B"
             android:textSize="12sp" />
 
+        <LinearLayout
+            android:id="@+id/switchQuality"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:background="@drawable/bg_capsule_item_ripple"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingHorizontal="5dp">
+            <TextView
+                android:id="@+id/tv_quality_val"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:text="画质"
+                android:textSize="12sp"
+                android:textColor="@android:color/white" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:text="画质"
+                android:textSize="9sp"
+                android:textColor="#99FFFFFF" />
+        </LinearLayout>
+
         <!-- 2. 播放倍速 (上下双行：1.5x / 倍速) -->
         <LinearLayout
             android:id="@+id/switchSpeed"
