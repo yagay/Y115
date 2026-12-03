@@ -112,11 +112,11 @@ class TransferActivity : ComponentActivity() {
                         DiagnosticReport.share(this@TransferActivity,"transfer",jobs.groupingBy{it.state.name}.eachCount().mapValues{it.value.toString()})
                     }) { Text("诊断摘要") } }
                     if(intent.hasExtra("cid")) Row {
-                        Checkbox(checked=skipIdentical,onCheckedChange={skipIdentical=it})
+                        Checkbox(checked=skipIdentical,enabled=!openInstant,onCheckedChange={skipIdentical=it})
                         Text("跳过目标目录中同名、同大小、SHA-1相同的文件",modifier=Modifier.padding(top=12.dp))
                     }
                     if(intent.hasExtra("cid")&&openLinked) Row {
-                        Checkbox(checked=openInstant,onCheckedChange={openInstant=it})
+                        Checkbox(checked=openInstant,onCheckedChange={openInstant=it;if(it)skipIdentical=false})
                         Text("开放平台秒传试验（未命中则停止，不自动普通上传）",modifier=Modifier.padding(top=12.dp))
                     }
                     if(!intent.getBooleanExtra("center",false)) Button(enabled=account.isNotBlank(),onClick={

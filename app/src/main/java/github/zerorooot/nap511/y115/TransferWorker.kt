@@ -132,7 +132,7 @@ class TransferWorker @AssistedInject constructor(
                     }
                     val receipt=UploadReceipt(account,cid,title,fingerprint)
                     verification.save(id.toString(),receipt)
-                    if(inputData.getBoolean("skipIdentical",false) && verification.tryExists(receipt)) {
+                    if(!inputData.getBoolean("openInstant",false) && inputData.getBoolean("skipIdentical",false) && verification.tryExists(receipt)) {
                         DiagnosticReport.event(applicationContext,"transfer","upload_skipped")
                         return Result.success(workDataOf("message" to "目标目录已有同名同内容文件，已跳过上传","bytes" to total))
                     }
@@ -140,7 +140,15 @@ class TransferWorker @AssistedInject constructor(
                     check(marker.edit().putBoolean(id.toString(),true).commit())
                     if(inputData.getBoolean("openInstant",false)){
                         setProgress(workDataOf("message" to "正在请求开放平台秒传","bytes" to 0L,"total" to total))
-                        val completed=OpenPlatform(applicationContext).instant(account,cid,title,fingerprint,source)
+                        val completed=try{OpenPlatform(applicationContext).instant(account,cid,title,fingerprint,source)}
+                            catch(e:CancellationException){throw e}
+                            catch(e:Exception){
+                                if(verification.tryExists(receipt)) {
+                                    DiagnosticReport.event(applicationContext,"transfer","upload_verified")
+                                    return Result.success(workDataOf("message" to "已核实存在同名同内容文件；秒传响应未确认","bytes" to total))
+                                }
+                                return failure((e.message ?: "开放平台秒传异常")+"；请先检查网盘，不会自动重传")
+                            }
                         if(!completed)return failure("服务器未命中秒传，需要普通上传；请核实目标目录后手动选择普通上传")
                         github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(cid)
                         DiagnosticReport.event(applicationContext,"transfer","instant_complete")
