@@ -113,8 +113,12 @@ class DefaultFileRepository @Inject constructor(
         sign: String,
     ): BaseReturnMessage {
         return offlineSubmissionMutex.withLock {
-            if (uid.isBlank() || uid != UserSessionManager.uid) BaseReturnMessage(errorMsg = "账号已切换或未登录")
-            else offlineApi.addTorrentTask(infoHash, wanted, savePath, uid, sign)
+            val session=try{github.zerorooot.nap511.y115.SessionGuard.capture(uid)}
+                catch(_:Exception){return@withLock BaseReturnMessage(errorMsg="账号已切换或未登录")}
+            if(!infoHash.matches(Regex("[0-9a-fA-F]{40}")) || !wanted.matches(Regex("[0-9]+(,[0-9]+)*")) || sign.isBlank())
+                return@withLock BaseReturnMessage(errorMsg="种子标识或文件索引无效")
+            session.requireValid()
+            offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign).also{session.requireValid()}
         }
     }
 
@@ -126,14 +130,17 @@ class DefaultFileRepository @Inject constructor(
         list: List<String>, currentCid: String, offlinePath: String, handle: (Boolean) -> Unit
     ): Pair<Boolean, String> = offlineSubmissionMutex.withLock {
         val account = UserSessionManager.uid
-        if (account.isBlank()) return@withLock Pair(false, "请先登录115")
+        val session=try{github.zerorooot.nap511.y115.SessionGuard.capture(account)}
+            catch(_:Exception){return@withLock Pair(false,"请先登录115或等待账号切换完成")}
+        val links=github.zerorooot.nap511.y115.OfflineQueuePolicy.normalize(list)
+        if(links.isEmpty() || !currentCid.matches(Regex("[0-9]{1,32}")))return@withLock Pair(false,"离线链接或目标目录无效")
         val downloadPath = setDownloadPath(currentCid)
-        XLog.i("add task downloadPath $downloadPath")
+        session.requireValid()
         if (!downloadPath.state) {
             return@withLock Pair(false, downloadPath.error)
         }
         val quota = offlineApi.quota()
-        val surplus = quota.surplus - list.size
+        val surplus = quota.surplus - links.size
 
         val map = HashMap<String, String>()
         map["savepath"] = ""
@@ -141,12 +148,13 @@ class DefaultFileRepository @Inject constructor(
         map["uid"] = account
         map["sign"] = getOfflineSign().sign
         map["time"] = (System.currentTimeMillis() / 1000).toString()
-        list.forEachIndexed { index, s ->
+        if(map["sign"].isNullOrBlank())return@withLock Pair(false,"无法获取离线授权")
+        links.forEachIndexed { index, s ->
             map["url[$index]"] = s
         }
-        if (UserSessionManager.uid != account) return@withLock Pair(false, "账号已切换")
+        session.requireValid()
         val addTask = offlineApi.addTask(map)
-        XLog.d("add task addTask $addTask")
+        session.requireValid()
         val message = if (addTask.state) {
             "成功将任务添加到‘${offlinePath}’目录，剩余配额${surplus}个"
         } else {

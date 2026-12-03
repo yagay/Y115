@@ -47,7 +47,9 @@ class OfflineTaskWorker @AssistedInject constructor(
         const val CHANNEL_ID = "file_download_channel"
     }
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = github.zerorooot.nap511.y115.OfflineQueue.serialized { submit() }
+
+    private suspend fun submit():Result {
         if(!github.zerorooot.nap511.y115.AccountRuntime.awaitReady()) return Result.retry()
         val listType = object : TypeToken<List<String?>?>() {}.type
         val a: List<String> = try {
@@ -56,9 +58,14 @@ class OfflineTaskWorker @AssistedInject constructor(
             emptyList()
         }
 
-        if (a.isEmpty()) {
-            return Result.failure()
-        }
+        if (a.isEmpty()) return Result.failure()
+        val account=inputData.getString("account").orEmpty()
+        val cid=inputData.getString("cid").orEmpty()
+        val path=inputData.getString("path").orEmpty()
+        if(account.isBlank() || cid.isBlank())return Result.failure(Data.Builder().putString("return","旧版队列缺少账号或目录，请重新提交").build())
+        val session=try{github.zerorooot.nap511.y115.SessionGuard.capture(account)}catch(_:Exception){return Result.failure()}
+        val marker=applicationContext.getSharedPreferences("y115_offline_attempts",0)
+        if(marker.getBoolean(id.toString(),false))return Result.failure(Data.Builder().putString("return","上次提交结果未知，请检查云端任务").build())
 
         val notificationManager =
             applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -66,31 +73,22 @@ class OfflineTaskWorker @AssistedInject constructor(
 
         try {
             setForeground(getForegroundInfo())
-        } catch (e: Exception) {
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch (e: Exception) {
             // Android 12+ 在后台无法启动前台服务，忽略异常继续在后台执行短任务
             XLog.w("OfflineTaskWorker setForeground 失败，将作为普通后台任务继续运行: ${e.message}")
         }
 
 
-        val cid = settingsRepository.getDataSuspend(ConfigKeyUtil.DEFAULT_OFFLINE_CID, "")
-        val path =
-            settingsRepository.getDataSuspend(ConfigKeyUtil.DEFAULT_OFFLINE_PATH, "/根目录/云下载")
-                .substringAfterLast("/")
-
-        val addTaskReturn = fileRepository.addOfflineTask(a, cid, path) {}
-
-        XLog.i("OfflineTaskWorker cid $cid addTaskReturn $addTaskReturn task size=${a.size} currentOfflineTask: $a")
-
-        val state = addTaskReturn.first
-        val message = addTaskReturn.second
-        if (state) {
-            //清空缓存
-            settingsRepository.saveData(
-                ConfigKeyUtil.CURRENT_OFFLINE_TASK,
-                ""
-            )
-        }
-        XLog.v("OfflineTaskWorker checkOfflineTask $message")
+        session.requireValid()
+        check(marker.edit().putBoolean(id.toString(),true).commit())
+        val addTaskReturn=try{fileRepository.addOfflineTask(a,cid,path){}}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){return Result.failure(Data.Builder().putString("return","离线提交结果未知，请检查云端任务").build())}
+        session.requireValid()
+        val state=addTaskReturn.first
+        val message=addTaskReturn.second
+        if(state)settingsRepository.removeSubmittedOfflineLinks(account,a)
 
         if (state) {
             toastProvider.showToast(message)

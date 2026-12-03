@@ -66,6 +66,7 @@ interface SettingsRepository {
     /**
      * 重置除登录凭证外的所有配置
      */
+    suspend fun removeSubmittedOfflineLinks(account:String,links:List<String>) {}
     suspend fun resetConfig()
     suspend fun activateAccount(uid:String,cookie:String,avatar:String,cid:String,path:String,password:String,pending:String) {
         error("此设置仓储不支持原子账号切换")
@@ -250,6 +251,14 @@ class DataStoreSettingsRepository @Inject constructor(
     /**
      * 重置除登录凭证外的所有配置
      */
+    override suspend fun removeSubmittedOfflineLinks(account:String,links:List<String>) {
+        dataStore.edit { p ->
+            if(p[stringPreferencesKey(ConfigKeyUtil.UID)]==account) {
+                val key=stringPreferencesKey(ConfigKeyUtil.CURRENT_OFFLINE_TASK)
+                p[key]=github.zerorooot.nap511.y115.OfflineQueuePolicy.remaining(p[key].orEmpty().lines(),links).joinToString("\n")
+            }
+        }
+    }
     override suspend fun resetConfig() {
         val currentUid = getDataSuspend(ConfigKeyUtil.UID, "")
         val currentCookie = getDataSuspend(ConfigKeyUtil.COOKIE, "")

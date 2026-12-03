@@ -343,14 +343,13 @@ class OfflineFileViewModel @Inject constructor(
     fun addTask(list: List<String>, currentCid: String, path: String, handle: (Boolean) -> Unit) {
         viewModelScope.launch {
             runCatching {
-                val addOfflineTask = fileRepository.addOfflineTask(list, currentCid, path, handle)
+                val account=github.zerorooot.nap511.data.network.client.UserSessionManager.uid
+                val session=github.zerorooot.nap511.y115.SessionGuard.capture(account)
+                val addOfflineTask = fileRepository.addOfflineTask(list, currentCid.ifBlank{"0"}, path, handle)
+                session.requireValid()
                 toastProvider.showToast(addOfflineTask.second)
                 if (addOfflineTask.first) {
-                    //清空缓存
-                    settingsRepository.saveData(
-                        ConfigKeyUtil.CURRENT_OFFLINE_TASK,
-                        ""
-                    )
+                    settingsRepository.removeSubmittedOfflineLinks(account,list)
                 }
             }.onFailureToastAndLog(toastProvider)
         }

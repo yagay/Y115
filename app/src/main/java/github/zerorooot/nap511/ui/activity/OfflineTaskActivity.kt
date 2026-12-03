@@ -112,121 +112,27 @@ class OfflineTaskActivity : ComponentActivity() {
     private fun startOfflineTaskImmediately() {
         lifecycleScope.launch {
             try {
-                check(github.zerorooot.nap511.y115.AccountRuntime.awaitReady()){"账号初始化或切换中"}
-                withContext(NonCancellable) {
-                    val workManager = WorkManager.getInstance(this@OfflineTaskActivity)
-                    val workQuery = WorkQuery.Builder.fromStates(
-                        listOf(
-                            WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING,
-//                    WorkInfo.State.SUCCEEDED,
-//                    WorkInfo.State.FAILED,
-                            WorkInfo.State.BLOCKED, WorkInfo.State.CANCELLED
-                        )
-                    ).build()
-
-                    // 统一使用异步挂起，避免阻塞
-                    val workInfos = workManager.getWorkInfos(workQuery).await()
-
-                    if (workInfos.isNotEmpty()) {
-                        workInfos.forEach { workManager.cancelWorkById(it.id) }
-                    }
-
-                    // 获取并过滤本地缓存任务
-                    val currentOfflineTask =
-                        settingsRepository.getDataSuspend(ConfigKeyUtil.CURRENT_OFFLINE_TASK, "")
-                            .split("\n")
-                            .filter { i -> i.isNotBlank() } // 简化过滤逻辑
-                            .toSet()
-                            .toMutableList()
-
-                    XLog.d(
-                        "startOfflineTaskImmediately , workInfos size=${workInfos.size}"
-                    )
-
-                    // 序列化并提交新任务
-                    val listType = object : TypeToken<List<String?>?>() {}.type
-                    val list = Gson().toJson(currentOfflineTask, listType)
-                    val data = Data.Builder().putString("list", list)
-                        .build()
-
-                    val constraints = Constraints.Builder()
-                        .setRequiredNetworkType(NetworkType.CONNECTED)
-                        .build()
-
-                    val request = OneTimeWorkRequest.Builder(OfflineTaskWorker::class.java)
-                        .addTag(ConfigKeyUtil.OFFLINE_TASK_WORKER)
-                        .setConstraints(constraints)
-                        .setInputData(data)
-                        .build()
-
-                    workManager.enqueue(request)
-
-                    val notificationManager =
-                        getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-                    notificationManager.cancel(PlatformConstants.NOTIFICATION_ID_OFFLINE_PENDING)
-                    toastProvider.showToast("开始离线下载")
-                }
-            } finally {
-                finishAndRemoveTask()
-            }
+                val count=github.zerorooot.nap511.y115.OfflineQueue.schedule(this@OfflineTaskActivity,settingsRepository,emptyList(),0)
+                (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(PlatformConstants.NOTIFICATION_ID_OFFLINE_PENDING)
+                toastProvider.showToast("已安排 $count 条离线链接")
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){toastProvider.showToast(e.message?:"离线任务安排失败")}
+            finally{finishAndRemoveTask()}
         }
     }
-
-    private fun handleText(text: String, tag: String) {
+    private fun handleText(text:String,tag:String) {
         lifecycleScope.launch {
             try {
-                check(github.zerorooot.nap511.y115.AccountRuntime.awaitReady()){"账号初始化或切换中"}
-                withContext(NonCancellable) {
-                    val urlList = text.handleText()
-
-                    XLog.i("OfflineTaskActivity $tag urlList: $urlList")
-
-                    //非空列表
-                    if (urlList.isNotEmpty()) {
-                        val currentOfflineTaskList =
-                            settingsRepository.getDataSuspend(
-                                ConfigKeyUtil.CURRENT_OFFLINE_TASK,
-                                ""
-                            )
-                                .split("\n")
-                                .filter { i -> i != "" && i != " " }
-                                .toSet()
-                                .toMutableSet()
-                        //添加所有
-                        currentOfflineTaskList.addAll(urlList)
-                        //检查离线任务时间
-                        val offlineTime = try {
-                            settingsRepository.getDataSuspend(
-                                ConfigKeyUtil.DEFAULT_OFFLINE_TIME,
-                                "5"
-                            )
-                                .toLong()
-                        } catch (e: Exception) {
-                            5L
-                        }
-                        val stringJoiner = currentOfflineTaskList.toSet().joinToString("\n")
-                        //写入缓存
-                        settingsRepository.saveData(
-                            ConfigKeyUtil.CURRENT_OFFLINE_TASK,
-                            stringJoiner
-                        )
-                        val allPath = settingsRepository.getDataSuspend(
-                            ConfigKeyUtil.DEFAULT_OFFLINE_PATH,
-                            "/根目录/云下载"
-                        )
-                        val path = allPath.substringAfterLast("/")
-                        val size = currentOfflineTaskList.size
-
-                        toastProvider.showToast("已添加到’$path‘，共${size}个链接，${offlineTime}分钟后开始离线下载")
-                        showPendingNotification(allPath, path, size)
-                        addOfflineTaskByTime(currentOfflineTaskList.toList(), offlineTime)
-                    } else {
-                        toastProvider.showToast("仅支持以http、ftp、magnet、ed2k开头的链接")
-                    }
-                }
-            } finally {
-                finishAndRemoveTask()
-            }
+                val links=text.handleText().filterNot{it.startsWith("magnet:",true)}
+                if(links.isEmpty()){toastProvider.showToast("没有可提交的普通离线链接");return@launch}
+                val time=settingsRepository.getDataSuspend(ConfigKeyUtil.DEFAULT_OFFLINE_TIME,"5").toLongOrNull()?.coerceIn(0,1440)?:5
+                val count=github.zerorooot.nap511.y115.OfflineQueue.schedule(this@OfflineTaskActivity,settingsRepository,links,time)
+                val path=settingsRepository.getDataSuspend(ConfigKeyUtil.DEFAULT_OFFLINE_PATH,"/根目录/云下载")
+                toastProvider.showToast("已安排 $count 条链接，$time 分钟后开始离线下载")
+                showPendingNotification(path,path.substringAfterLast("/"),count)
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){toastProvider.showToast(e.message?:"离线任务安排失败")}
+            finally{finishAndRemoveTask()}
         }
     }
 
@@ -265,35 +171,6 @@ class OfflineTaskActivity : ComponentActivity() {
             .build()
 
         notificationManager.notify(PlatformConstants.NOTIFICATION_ID_OFFLINE_PENDING, notification)
-    }
-
-    @SuppressLint("EnqueueWork")
-    private fun addOfflineTaskByTime(
-        currentOfflineTaskList: List<String>,
-        offlineTime: Long
-    ) {
-        val listType = object : TypeToken<List<String?>?>() {}.type
-        val list = Gson().toJson(currentOfflineTaskList, listType)
-        val data: Data = Data.Builder().putString("list", list)
-            .build()
-
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-
-        val request: OneTimeWorkRequest =
-            OneTimeWorkRequest.Builder(OfflineTaskWorker::class.java)
-                .setInputData(data)
-                .setConstraints(constraints)
-                .addTag(ConfigKeyUtil.OFFLINE_TASK_WORKER)
-                .setInitialDelay(offlineTime, TimeUnit.MINUTES)
-                .build()
-        WorkManager.getInstance(applicationContext)
-            .enqueueUniqueWork(
-                "addOfflineTaskByTime",
-                ExistingWorkPolicy.REPLACE,
-                request
-            )
     }
 
 }
