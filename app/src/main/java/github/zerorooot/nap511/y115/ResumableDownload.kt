@@ -24,15 +24,20 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
             chain.proceed(if (trusted) r else r.newBuilder().removeHeader("Cookie").build())
         }.build()
     suspend fun download(uri: Uri, account: String, pick: String, fid: String, expected: Long,
+        checkpoint: TransferCheckpoint? = null,
         onProgress: (Long, Long, Int) -> Unit): Long = withContext(Dispatchers.IO) {
-        var bytes = 0L
-        var validator: String? = null
-        var knownTotal = expected
+        val saved = checkpoint?.read()
+        var bytes = saved?.bytes ?: 0L
+        var validator: String? = saved?.tag
+        var knownTotal = saved?.total ?: expected
         val pfd = context.contentResolver.openFileDescriptor(uri,"rw") ?: error("无法打开保存位置")
         ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
             val fd = pfd.fileDescriptor
-            val seekable = try { Os.lseek(fd,0,OsConstants.SEEK_SET); Os.ftruncate(fd,0); true } catch (_: Exception) { false }
+            val actual = try { Os.fstat(fd).st_size } catch (_: Exception) { throw IOException("无法读取本地文件长度") }
+            if (saved != null && actual != bytes) throw IOException("本地部分文件已变化，请重新选择保存位置")
+            val seekable = try { Os.lseek(fd,bytes,OsConstants.SEEK_SET); true } catch (_: Exception) { false }
             if (!seekable) throw IOException("此文件提供器不支持可定位写入，请选择本地存储")
+            if (saved == null) { Os.ftruncate(fd,0); checkpoint?.clear() }
             var lastFailure: IOException? = null
             for (attempt in 1..3) {
                 ensureActive()
@@ -41,7 +46,7 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
                     val raw = repo.getDownloadUrl(pick,fid) ?: throw IOException("无法获取下载地址")
                     val url = raw.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: throw IOException("未获得安全 HTTPS 下载地址")
                     val resume = bytes > 0 && validator != null
-                    if (!resume) { Os.lseek(fd,0,OsConstants.SEEK_SET); Os.ftruncate(fd,0); bytes = 0L }
+                    if (!resume) { Os.lseek(fd,0,OsConstants.SEEK_SET); Os.ftruncate(fd,0); bytes = 0L; checkpoint?.clear() }
                     val request = Request.Builder().url(url).header("User-Agent",ConfigKeyUtil.USER_AGENT)
                         .header("Accept-Encoding","identity")
                     if (url.host == "115.com" || url.host.endsWith(".115.com")) request.header("Cookie",UserSessionManager.cookie)
@@ -65,6 +70,7 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
                             if (expected >= 0 && size >= 0 && expected != size) throw IOException("下载文件大小不匹配")
                             knownTotal = if (expected >= 0) expected else size
                             validator = etag
+                            checkpoint?.clear()
                         } else throw IOException("不支持的响应 HTTP ${res.code}")
                         res.body.byteStream().use { src ->
                             val buffer = ByteArray(65536)
@@ -76,14 +82,29 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
                                 if (knownTotal >= 0 && bytes + n > knownTotal) throw IOException("文件超出预期大小")
                                 out.write(buffer,0,n); bytes += n
                                 val now = android.os.SystemClock.elapsedRealtime()
-                                if (now-lastProgress > 300) { onProgress(bytes,knownTotal,attempt); lastProgress = now }
+                                if (now-lastProgress > 1000) {
+                                    if (checkpoint != null && validator != null) {
+                                        out.flush()
+                                        checkpoint.write(bytes,validator!!,knownTotal)
+                                    }
+                                    onProgress(bytes,knownTotal,attempt); lastProgress = now
+                                }
                             }
                         }
                         if (knownTotal >= 0 && bytes != knownTotal) throw IOException("下载中断，长度不完整")
                         out.flush(); onProgress(bytes,knownTotal,attempt)
+                        checkpoint?.clear()
                         return@withContext bytes
                     }
+                } catch (e: CancellationException) {
+                    if (checkpoint != null && validator != null && bytes > 0) {
+                        out.flush(); checkpoint.write(bytes,validator!!,knownTotal)
+                    }
+                    throw e
                 } catch (e: IOException) {
+                    if (checkpoint != null && validator != null && bytes > 0) {
+                        out.flush(); checkpoint.write(bytes,validator!!,knownTotal)
+                    } else checkpoint?.clear()
                     lastFailure = e
                     if (attempt < 3) { onProgress(bytes,knownTotal,attempt); delay(attempt * 1000L) }
                 }

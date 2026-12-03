@@ -1,0 +1,115 @@
+package github.zerorooot.nap511.y115
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.hilt.work.HiltWorker
+import androidx.work.*
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
+import github.zerorooot.nap511.R
+import github.zerorooot.nap511.data.network.client.UserSessionManager
+import github.zerorooot.nap511.data.repository.FileRepository
+import github.zerorooot.nap511.data.repository.SettingsRepository
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+
+@HiltWorker
+class TransferWorker @AssistedInject constructor(
+    @Assisted context: Context, @Assisted params: WorkerParameters,
+    private val repo: FileRepository, private val settings: SettingsRepository
+) : CoroutineWorker(context,params) {
+    private val title = inputData.getString("name") ?: "文件"
+    private val type = inputData.getString("type").orEmpty()
+    private val notificationId = 30000 + (id.hashCode() and 0x3fffffff)
+    private var lastProgress = 0L
+    private fun info(received: Long = 0, total: Long = -1, text: String = "正在传输"): ForegroundInfo {
+        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(NotificationChannel("y115_transfer","Y115 文件传输",NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(applicationContext,notificationId,
+            Intent(applicationContext,TransferActivity::class.java).putExtra("center",true),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val percent = if(total > 0) (received.toDouble()/total*100).toInt().coerceIn(0,100) else 0
+        val notification = NotificationCompat.Builder(applicationContext,"y115_transfer")
+            .setSmallIcon(R.mipmap.ic_launcher).setContentTitle(title).setContentText(text)
+            .setOnlyAlertOnce(true).setOngoing(true).setContentIntent(open)
+            .setProgress(100,percent,total <= 0)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel,"取消",WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)).build()
+        return if(Build.VERSION.SDK_INT >= 29) ForegroundInfo(notificationId,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else ForegroundInfo(notificationId,notification)
+    }
+    override suspend fun getForegroundInfo() = info()
+    private fun failure(reason: String) = Result.failure(workDataOf("message" to reason.take(500)))
+    override suspend fun doWork(): Result {
+        val account = inputData.getString("account").orEmpty()
+        val uri = inputData.getString("uri")?.let(Uri::parse) ?: return failure("文件位置缺失")
+        val cfg = settings.settingUiStateFlow.first { it.isLoaded }
+        if (cfg.uid != account || account.isBlank() || cfg.cookie.isBlank()) return failure("账号已退出或切换")
+        if (UserSessionManager.uid != account) delay(1000)
+        if (UserSessionManager.uid != account) return failure("账号尚未准备好")
+        try { setForeground(info()) } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            return if (runAttemptCount < 2) Result.retry() else failure("系统不允许启动后台传输")
+        }
+        return try {
+            if (type == "download") {
+                val size = inputData.getLong("size",-1)
+                val pick = inputData.getString("pick").orEmpty()
+                val fid = inputData.getString("fid").orEmpty()
+                check(pick.isNotBlank() && fid.isNotBlank()) { "文件信息缺失" }
+                val count = ResumableDownload(applicationContext,repo).download(uri,account,pick,fid,size,
+                    TransferCheckpoint(applicationContext,id.toString())) { bytes,total,attempt ->
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if(now-lastProgress >= 1000 || bytes == total) {
+                        lastProgress = now
+                        setProgressAsync(workDataOf("bytes" to bytes,"total" to total,"message" to "下载 · 连接 $attempt"))
+                        setForegroundAsync(info(bytes,total,"下载 ${bytes/1048576} MiB"))
+                    }
+                }
+                Result.success(workDataOf("message" to "下载完成","bytes" to count))
+            } else if (type == "upload") {
+                // A killed upload may already have succeeded remotely. Never silently resubmit it.
+                val marker = applicationContext.getSharedPreferences("y115_upload_attempts",0)
+                if(marker.getBoolean(id.toString(),false)) return failure("上次上传结果未知，请先检查网盘")
+                val tmp = withContext(Dispatchers.IO) { File.createTempFile("y115-transfer-", ".tmp", applicationContext.cacheDir) }
+                try {
+                    withContext(Dispatchers.IO) {
+                        applicationContext.contentResolver.openInputStream(uri)?.use { src -> tmp.outputStream().use { out ->
+                            val buffer = ByteArray(65536)
+                            while(true) { ensureActive(); val n = src.read(buffer); if(n<0) break; out.write(buffer,0,n) }
+                        } } ?: error("无法读取本地文件")
+                    }
+                    check(UserSessionManager.uid == account) { "账号已切换" }
+                    check(marker.edit().putBoolean(id.toString(),true).commit())
+                    setProgress(workDataOf("message" to "正在上传"))
+                    val cid = inputData.getString("cid") ?: "0"
+                    val result = repo.uploadFile(tmp,cid,title,applicationContext.contentResolver.getType(uri) ?: "application/octet-stream")
+                    check(result.state) { result.message.ifBlank { "上传失败，请检查网盘" } }
+                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(cid)
+                    Result.success(workDataOf("message" to "上传完成"))
+                } finally { tmp.delete() }
+            } else failure("未知任务")
+        } catch(e: CancellationException) { throw e }
+        catch(e: IOException) { if(type=="download" && runAttemptCount<2 && !e.message.orEmpty().contains("本地部分文件已变化")) Result.retry() else failure(e.message ?: "传输失败") }
+        catch(e: Exception) { failure(e.message ?: "传输失败") }
+    }
+    companion object {
+        const val TAG = "y115-transfer"
+        fun enqueue(context: Context, data: Data, label: String): UUID {
+            val request = OneTimeWorkRequestBuilder<TransferWorker>()
+                .setInputData(data)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .addTag(TAG).addTag("label:$label").build()
+            WorkManager.getInstance(context).enqueue(request)
+            return request.id
+        }
+    }
+}

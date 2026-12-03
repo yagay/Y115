@@ -592,13 +592,14 @@ fun FileScreen(
         onCutPaste = { fileViewModel.removeFile() },
         onAddFolder = {
             android.app.AlertDialog.Builder(context).setTitle("添加")
-                .setItems(arrayOf("新建文件夹", "上传本地文件", "磁力 / 临时目录")) { _, which ->
+                .setItems(arrayOf("新建文件夹", "上传本地文件", "磁力 / 临时目录", "本地传输任务")) { _, which ->
                     when (which) {
                         0 -> fileViewModel.openCreateFolderDialog()
                         1 -> if (!fileViewModel.contentState.value.isQueryState) {
                             context.startActivity(github.zerorooot.nap511.y115.TransferActivity.uploadIntent(context, fileViewModel.currentCid))
                         } else toastProvider.showToast("请先进入目标文件夹")
                         2 -> context.startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(context, emptyList(), fileViewModel.currentCid))
+                        3 -> context.startActivity(github.zerorooot.nap511.y115.TransferActivity.centerIntent(context))
                     }
                 }.show()
         })

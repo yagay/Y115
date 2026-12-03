@@ -57,6 +57,14 @@ class MagnetActivity : ComponentActivity() {
     private var forgetRecord by mutableStateOf<PreviewRecord?>(null)
     private var job: Job? = null
     private val prefs by lazy { getSharedPreferences("y115_filter", 0) }
+    private var expectedSeedHash = ""
+    private val seedPicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri != null && expectedSeedHash.isNotBlank()) {
+            startActivity(Intent(this,github.zerorooot.nap511.ui.activity.TorrentTaskActivity::class.java)
+                .setAction(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .putExtra("expectedHash",expectedSeedHash).putExtra("targetCid",dest))
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (intent.getBooleanExtra("external", false)) setTheme(github.zerorooot.nap511.R.style.Theme_TransparentNoAnimation)
@@ -252,7 +260,13 @@ class MagnetActivity : ComponentActivity() {
                             action = Intent.ACTION_VIEW; data = android.net.Uri.parse("nap511://detail/check")
                         })
                     }) { Text("账号验证") }
-                    if (links.size == 1) Button(onClick = { submit(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("解析并选择") }
+                    if (links.size == 1) {
+                        Button(onClick = { submit(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("云下载后过滤") }
+                        OutlinedButton(enabled = !busy && MagnetIdentity.hash(links.first()).isNotBlank(), onClick = {
+                            expectedSeedHash = MagnetIdentity.hash(links.first())
+                            seedPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))
+                        }) { Text("选择匹配的种子 · 提交前过滤") }
+                    }
                     if (links.size > 1) {
                         Text("共 ${links.size} 条链接，逐条选择，避免重复消耗云下载配额")
                     }

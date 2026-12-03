@@ -80,7 +80,7 @@ class TorrentTaskActivity : ComponentActivity() {
     private fun parse(uri: Uri) = runTask {
         val cfg = settingsRepository.settingUiStateFlow.first { it.isLoaded }
         account = cfg.uid
-        cid = cfg.defaultOfflineCid.ifBlank { "0" }
+        cid = intent.getStringExtra("targetCid")?.ifBlank { null } ?: cfg.defaultOfflineCid.ifBlank { "0" }
         if (UserSessionManager.uid != account) delay(1000)
         check(account.isNotBlank() && UserSessionManager.uid == account && UserSessionManager.cookie.isNotBlank()) { "请先登录115" }
         val tmp = File.createTempFile("y115-torrent-", ".torrent", cacheDir)
@@ -106,6 +106,9 @@ class TorrentTaskActivity : ComponentActivity() {
                 check(total > 0) { "空种子文件" }
                 digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
             }
+            val localHash = withContext(Dispatchers.IO) { github.zerorooot.nap511.y115.TorrentInfoHash.read(tmp.readBytes()) }
+            val expected = intent.getStringExtra("expectedHash")
+            check(expected.isNullOrBlank() || expected.equals(localHash,true)) { "种子与磁力不匹配，未上传" }
             check(UserSessionManager.uid == account)
             status = "正在上传种子"
             val result = fileRepository.uploadFile(tmp, cid, name, "application/x-bittorrent")
@@ -115,6 +118,7 @@ class TorrentTaskActivity : ComponentActivity() {
             check(UserSessionManager.uid == account)
             val sign = fileRepository.getOfflineSign().sign
             val bean = fileRepository.getOfflineTorrentTaskList(sha, sign, account)
+            check(!bean.state || bean.infoHash.equals(localHash,true)) { "115 返回的种子标识与本地不一致" }
             check(bean.state && bean.torrentFileListWeb.isNotEmpty()) { bean.errorMessage.ifBlank { "115尚未返回种子文件列表，请从网盘打开已上传种子重试" } }
             torrent = bean.copy(fileSizeString = bean.fileSize.formatFileSize(), torrentFileListWeb = bean.torrentFileListWeb.map { it.copy(sizeString = it.size.formatFileSize()) })
             status = "请选择需要离线的文件"
