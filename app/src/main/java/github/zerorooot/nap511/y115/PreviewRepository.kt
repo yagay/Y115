@@ -70,7 +70,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(result.first) { result.second }
         record.copy(submitted = true).also(store::put)
     }
-    suspend fun scan(record: PreviewRecord): PreviewScan {
+    suspend fun scan(record: PreviewRecord, stopWhen:((PreviewEntry)->Boolean)?=null): PreviewScan {
         requireAccount(record.account)
         val entries = mutableListOf<PreviewEntry>()
         val queue = ArrayDeque<Pair<String, String>>().apply { add(record.cid to "") }
@@ -84,6 +84,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val seen = mutableSetOf<List<String>>()
             while (offset < 5000 && entries.size < 5000) {
                 val page = repo.getFiles(cid = cid, limit = 200, offset = offset, fcMix = 1)
+                requireAccount(record.account)
                 check(page.isSuccess) { "读取云端文件失败" }
                 val items = page.fileBeanList
                 if (items.isEmpty()) break
@@ -95,6 +96,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     if (entries.size >= 5000) { truncated = true; break }
                 }
                 offset += items.size
+                // Stop after an entire page, not in the middle of an entry; never claim a partial scan is complete.
+                if(stopWhen!=null && entries.any(stopWhen) && (queue.isNotEmpty() || page.count<=0 || offset<page.count))
+                    return PreviewScan(entries.distinctBy{it.file.fileId}.sortedBy{it.path},true)
                 if (page.count > 0 && offset >= page.count) break
             }
             if (offset >= 5000) truncated = true

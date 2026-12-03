@@ -30,6 +30,13 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
         val hash=MagnetIdentity.hash(link)
         require(hash.isNotBlank()) { "暂仅支持有效的 BTIH 磁力" }
         withContext(Dispatchers.IO) {
+            val account=UserSessionManager.uid
+            check(account.isNotBlank() && !AccountRuntime.switching.get()){"请先登录115"}
+            val key="$account:$hash"
+            metadataCache.get(key)?.let { cached ->
+                if(TorrentInfoHash.read(cached.bytes)==hash)return@withContext cached.copy(bytes=cached.bytes.copyOf())
+                metadataCache.remove(key)
+            }
             val dir=File(context.cacheDir,"y115-dht-"+UUID.randomUUID())
             check(dir.mkdirs()) { "无法创建临时解析目录" }
             var manager:SessionManager?=null
@@ -51,7 +58,10 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
                 check(TorrentInfoHash.read(data)==hash) { "元数据与磁力不匹配" }
                 val torrent=TorrentInfo(data)
                 check(torrent.isValid && torrent.numFiles() in 1..5000 && torrent.totalSize()>=0) { "种子清单无效或超过5000项" }
-                LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize())
+                check(UserSessionManager.uid==account && !AccountRuntime.switching.get()){"账号已切换"}
+                LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize()).also {
+                    metadataCache.put(key,it.copy(bytes=it.bytes.copyOf()))
+                }
             } catch(e:LinkageError) {
                 throw IllegalStateException("DHT原生库不可用，请使用已有种子或云下载")
             } finally {
@@ -81,5 +91,9 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
                 ?: error("种子已上传，115尚未返回清单；请用已有资源查询重试")
         } finally { withContext(Dispatchers.IO){file.delete()} }
     }
-    companion object { private val fetchLock=Mutex() }
+    companion object {
+        private val fetchLock=Mutex()
+        // Maximum four verified seeds, up to 5 MiB each, no disk persistence.
+        private val metadataCache=ExpiringCache<String,LocalMagnetMetadata>(4,15*60*1000L,android.os.SystemClock::elapsedRealtime)
+    }
 }

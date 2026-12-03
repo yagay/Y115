@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.MediaType
 import java.io.File
@@ -361,6 +363,11 @@ class VideoViewModel @Inject constructor(
     /** 标记是否正在重新加载获取新视频地址，防止重复发起 */
     private val reloadingVideo = AtomicBoolean(false)
     private var retriesForEpisode = 0
+    private var prefetchJob:Job?=null
+    private var prefetchPick=""
+    private var lastPrefetchMs=0L
+    private var loadGeneration=0L
+    private var lastStablePosition=0L
     private val playbackResolver by lazy { github.zerorooot.nap511.y115.PlaybackResolver(fileRepository) }
 
     /** 进入视频播放页面时的初始星标状态快照 (fileId -> isStar)，用于状态抵消与差分计算 */
@@ -375,6 +382,10 @@ class VideoViewModel @Inject constructor(
      * @param params 启动视频播放所需参数（包含视频信息、播放列表等）
      */
     fun initParams(params: LaunchVideoParams) {
+        prefetchJob?.cancel()
+        prefetchPick=""
+        loadGeneration++
+        lastStablePosition=0
         lastEmittedTargetLandscape = null
         retriesForEpisode = 0
         launchVideoParams = params
@@ -479,6 +490,10 @@ class VideoViewModel @Inject constructor(
      * @param targetIndex 目标视频在 currentVideoList 中的索引
      */
     private fun loadVideoAt(targetIndex: Int) {
+        val generation=++loadGeneration
+        lastStablePosition=0L
+        // Let an in-flight prefetch of the requested file finish; cancel unrelated work.
+        if(prefetchPick!=videoList.getOrNull(targetIndex)?.pickCode)prefetchJob?.cancel()
         lastEmittedTargetLandscape = null // 切集加载重置朝向判定快照
         val fileBean = videoList.getOrNull(targetIndex)
         if (fileBean == null) {
@@ -506,6 +521,7 @@ class VideoViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 val video = playbackResolver.resolve(fileBean, targetIndex, forceTranscode = videoLinkMode)
+                if(generation!=loadGeneration)return@launch
                 _uiState.update {
                     it.copy(videoInfo = video)
                 }
@@ -524,7 +540,8 @@ class VideoViewModel @Inject constructor(
                 }
             }.onFailure { e ->
                 if (e is CancellationException) throw e
-                XLog.e("加载视频失败 pickCode: ${fileBean.pickCode}", e)
+                if(generation!=loadGeneration)return@launch
+                XLog.e("加载视频失败")
                 toastProvider.showToast("加载视频失败，请重试")
                 // 防假死：网络异常时重置 loading 状态
                 _uiState.update { it.copy(isLoadingEpisode = false) }
@@ -681,19 +698,30 @@ class VideoViewModel @Inject constructor(
             reloadingVideo.set(false)
             return false
         }
+        val generation=++loadGeneration
+        val resume=maxOf(positionMs,lastStablePosition,0L)
+        prefetchJob?.cancel()
+        playbackResolver.invalidate(file)
         viewModelScope.launch {
             try {
                 _uiState.update { it.copy(isLoadingEpisode = true) }
                 toastProvider.showToast("播放失败，正在重新解析115转码流")
-                val video = playbackResolver.resolve(file, currentIndex, forceTranscode = true)
-                if (_uiState.value.fileBeanIndex != currentIndex) return@launch
+                val video = withTimeoutOrNull(20000) { playbackResolver.resolve(file, currentIndex, forceTranscode = true,fresh=true) }
+                    ?: error("重新解析超时")
+                if (generation!=loadGeneration || _uiState.value.fileBeanIndex != currentIndex) return@launch
                 _uiState.update { it.copy(videoInfo = video) }
                 _uiEvent.emit(VideoUiEvent.PlayNext(video.videoUrl, video.fileName,
-                    isEpisodeSwitch = false, resumePositionMs = positionMs.coerceAtLeast(0)))
+                    isEpisodeSwitch = false, resumePositionMs = resume))
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 _uiState.update { it.copy(isLoadingEpisode = false) }
                 toastProvider.showToast("重新获取播放地址失败，请重试")
+                if(generation==loadGeneration && retriesForEpisode<2) {
+                    viewModelScope.launch {
+                        delay(1500)
+                        if(generation==loadGeneration && !_uiState.value.isLoadingEpisode)rePlayNewVideo(resume)
+                    }
+                }
             } finally {
                 reloadingVideo.set(false)
             }
@@ -706,6 +734,27 @@ class VideoViewModel @Inject constructor(
      */
     fun onEpisodeLoaded() {
         _uiState.update { it.copy(isLoadingEpisode = false) }
+        prefetchNext()
+    }
+
+    fun observePlayback(position:Long,duration:Long) {
+        if(_uiState.value.isLoadingEpisode)return
+        if(position>0)lastStablePosition=position
+        if(duration>0 && duration-position in 1..30000)prefetchNext()
+    }
+
+    private fun prefetchNext() {
+        if(reloadingVideo.get() || _uiState.value.isLoadingEpisode)return
+        val next=_uiState.value.fileBeanIndex+1
+        val file=videoList.getOrNull(next)?:return
+        val now=SystemClock.elapsedRealtime()
+        if(prefetchPick==file.pickCode && (prefetchJob?.isActive==true || now-lastPrefetchMs<20000))return
+        prefetchJob?.cancel()
+        prefetchPick=file.pickCode;lastPrefetchMs=now
+        prefetchJob=viewModelScope.launch {
+            try { withTimeoutOrNull(12000) { playbackResolver.resolve(file,next,forceTranscode=videoLinkMode) } }
+            catch(e:CancellationException){throw e}catch(_:Exception){/* prefetch must not interrupt playback */}
+        }
     }
 
     /**

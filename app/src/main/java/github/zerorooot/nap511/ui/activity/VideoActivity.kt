@@ -63,6 +63,7 @@ import github.zerorooot.nap511.ui.viewmodel.VideoViewModel
 import github.zerorooot.nap511.platform.ToastProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import tv.danmaku.ijk.media.exo2.Exo2PlayerManager
 import androidx.core.view.isVisible
 
@@ -220,6 +221,18 @@ class VideoActivity : AppCompatActivity() {
         }
 
         // 初始化 ExoPlayer 内核的 OkHttp 拦截器错误回调
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while(true) {
+                    delay(2000)
+                    if(::videoPlayer.isInitialized) {
+                        val manager=videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
+                        val player=manager?.mediaPlayer as? ExoPlayer
+                        if(player?.isPlaying==true)viewModel.observePlayback(player.currentPosition,player.duration)
+                    }
+                }
+            }
+        }
         ExoPlayerInitializer.initGSYExoPlayerWithOkHttp { url, contentType, errorBody ->
             viewModel.handleInterceptorError(
                 currentPositionMs = videoPlayer.currentPositionWhenPlaying,
@@ -587,7 +600,7 @@ class VideoActivity : AppCompatActivity() {
                 return
             }
             XLog.i(
-                "VideoActivity onAutoComplete: url=$url, duration=${videoPlayer.duration}, " +
+                "VideoActivity onAutoComplete: duration=${videoPlayer.duration}, " +
                         "currentPosition=${videoPlayer.currentPositionWhenPlaying}"
             )
             viewModel.onPlaybackCompleted(videoPlayer.duration)
@@ -635,8 +648,7 @@ class VideoActivity : AppCompatActivity() {
                 } else {
                     "UNKNOWN_ERROR"
                 }
-            val title = viewModel.uiState.value.videoInfo?.fileName ?: ""
-            XLog.e("$title 播放失败 $errorStatus")
+            XLog.e("播放失败 $errorStatus")
             if (!viewModel.rePlayNewVideo(videoPlayer.currentPositionWhenPlaying)) {
                 viewModel.back(videoPlayer.currentPositionWhenPlaying, errorStatus)
             }

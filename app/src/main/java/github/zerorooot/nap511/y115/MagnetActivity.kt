@@ -143,11 +143,16 @@ class MagnetActivity : ComponentActivity() {
         fileSearch = ""; selectedOnly = false
     }
     private suspend fun load(item: PreviewRecord, fastFirst:Boolean=false) {
-        val scan = service.scan(item)
-        entries = scan.files; applySelection()
+        val scan = service.scan(item,stopWhen=if(fastFirst) { entry ->
+            val f=entry.file
+            f.pickCode.isNotBlank() && MagnetFilter.isVideo(f.name,f.isVideo==1) &&
+                (overrides[f.fileId] ?: MagnetFilter.matches(f.name,f.size.toLongOrNull() ?: -1,minMiB,videoOnly,f.isVideo==1))
+        } else null)
+        entries = if(fastFirst && scan.truncated) (entries+scan.files).distinctBy{it.file.fileId}.sortedBy{it.path} else scan.files
+        applySelection()
         if(fastFirst && entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() &&
                 MagnetFilter.isVideo(it.file.name,it.file.isVideo==1) }) {
-            message="已发现可播放的选中文件，可立即尝试播放；云任务状态将在后续刷新"
+            message="已发现可播放的选中文件，可立即尝试播放；完整清单与任务状态将在后续刷新"
             return
         }
         val now = android.os.SystemClock.elapsedRealtime()
