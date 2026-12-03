@@ -120,7 +120,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         moved
     }
-    suspend fun existingTasks(account:String,hash:String):List<PreviewTaskState> {
+    suspend fun existingTasks(account:String,hash:String,requireComplete:Boolean=false):List<PreviewTaskState> {
         val session=SessionGuard.capture(account)
         require(hash.matches(Regex("[0-9a-fA-F]{40}")))
         val sign=repo.getOfflineSign().sign
@@ -134,6 +134,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 check(result.state) { "读取离线任务失败" }
                 matches.addAll(result.tasks.filter{it.infoHash.equals(hash,true)}.map{PreviewTaskState(it,type)})
                 if(matches.isNotEmpty() || result.tasks.isEmpty() || (result.pageCount>0 && page>=result.pageCount))break
+                check(!requireComplete||page<5){"已有任务查询超出自动确认范围，请手动核实后确认"}
             }
             if(matches.isNotEmpty())break
         }

@@ -8,4 +8,10 @@ object MagnetRoutePolicy {
         completed&&status==2&&fileId!="0"&&DirectoryScope.validId(fileId)
     fun maySubmit(lookupSucceeded:Boolean,existingResource:Boolean):Boolean =
         lookupSucceeded&&!existingResource
+    fun autoLink(links:List<String>,enabled:Boolean,armed:Boolean):String? =
+        links.singleOrNull()?.takeIf{enabled&&armed&&MagnetIdentity.hash(it).isNotBlank()}
+    fun preferCloud(enabled:Boolean,lookupSucceeded:Boolean,localConflict:Boolean):Boolean =
+        enabled&&maySubmit(lookupSucceeded,localConflict)
+    fun autoConfirm(enabled:Boolean,lookupSucceeded:Boolean,localConflict:Boolean):Boolean =
+        enabled&&maySubmit(lookupSucceeded,localConflict)
 }

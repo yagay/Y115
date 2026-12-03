@@ -16,7 +16,7 @@ sealed interface MagnetLookupResult {
 /** Read-only discovery. It never uploads, submits, deletes or starts DHT. */
 class MagnetLookup(private val context:Context,private val repo:FileRepository,
     private val store:PreviewStore,private val previews:PreviewRepository) {
-    suspend fun find(account:String,link:String,dest:String):MagnetLookupResult {
+    suspend fun find(account:String,link:String,dest:String,cloudFirst:Boolean=false):MagnetLookupResult {
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(link)
         require(hash.isNotBlank()){"暂仅支持有效BTIH磁力"}
@@ -33,6 +33,7 @@ class MagnetLookup(private val context:Context,private val repo:FileRepository,
             catch(e:CancellationException){throw e}catch(_:Exception){null}
         session.requireValid()
         if(!cloud.isNullOrEmpty())return MagnetLookupResult.Cloud(cloud)
+        if(MagnetRoutePolicy.preferCloud(cloudFirst,cloud!=null,conflict))return MagnetLookupResult.Unresolved(true,false)
         val seed=try{SeedIndex(context).resolve(repo,account,hash)}
             catch(e:CancellationException){throw e}catch(_:Exception){null}
         session.requireValid()

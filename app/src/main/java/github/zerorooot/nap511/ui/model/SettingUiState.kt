@@ -54,6 +54,9 @@ data class SettingUiState(
     @SerializedName(ConfigKeyUtil.Y115_SEEK_SECONDS) val seekSeconds: Int = 10,
     @SerializedName(ConfigKeyUtil.Y115_CONTROL_HIDE) val controlHideSeconds: Int = 3,
     @SerializedName(ConfigKeyUtil.Y115_MEDIA_PREFIX) val mediaPrefixEnabled:Boolean=false,
+    @SerializedName(ConfigKeyUtil.Y115_MAGNET_AUTO_PARSE) val magnetAutoParse:Boolean=true,
+    @SerializedName(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST) val magnetCloudFirst:Boolean=true,
+    @SerializedName(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM) val magnetAutoConfirm:Boolean=false,
 
     /** 是否启用应用动态配色（根据系统壁纸自动衍生应用配色，仅支持 Android 12+） */
     @SerializedName(ConfigKeyUtil.DYNAMIC_COLOR) val dynamicColorEnabled: Boolean = true,

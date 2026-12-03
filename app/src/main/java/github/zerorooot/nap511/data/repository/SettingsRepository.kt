@@ -142,6 +142,9 @@ class DataStoreSettingsRepository @Inject constructor(
                 seekSeconds = (pref[intPreferencesKey(ConfigKeyUtil.Y115_SEEK_SECONDS)] ?: 10).coerceIn(5,60),
                 controlHideSeconds = (pref[intPreferencesKey(ConfigKeyUtil.Y115_CONTROL_HIDE)] ?: 3).coerceIn(1,15),
                 mediaPrefixEnabled = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MEDIA_PREFIX)] ?: false,
+                magnetAutoParse = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_AUTO_PARSE)] ?: default.magnetAutoParse,
+                magnetCloudFirst = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST)] ?: default.magnetCloudFirst,
+                magnetAutoConfirm = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM)] ?: default.magnetAutoConfirm,
                 dynamicColorEnabled = pref[booleanPreferencesKey(ConfigKeyUtil.DYNAMIC_COLOR)]
                     ?: default.dynamicColorEnabled,
                 themeMode = pref[stringPreferencesKey(ConfigKeyUtil.THEME_MODE)]

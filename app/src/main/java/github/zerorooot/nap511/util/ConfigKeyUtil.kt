@@ -67,6 +67,9 @@ class ConfigKeyUtil {
         const val Y115_SEEK_SECONDS = "y115SeekSeconds"
         const val Y115_CONTROL_HIDE = "y115ControlHide"
         const val Y115_MEDIA_PREFIX = "y115MediaPrefix"
+        const val Y115_MAGNET_AUTO_PARSE = "y115MagnetAutoParse"
+        const val Y115_MAGNET_CLOUD_FIRST = "y115MagnetCloudFirst"
+        const val Y115_MAGNET_AUTO_CONFIRM = "y115MagnetAutoConfirm"
 
         /**
          * 头像信息bean的json信息,包含头像url、过期时间、用户名、过期时间等

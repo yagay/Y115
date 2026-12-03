@@ -77,6 +77,12 @@ fun LazyListScope.downloadAria2PreferenceItems(
 ) {
     item { PreferenceCategoryHeader("磁力与传输") }
     item { PreferenceItem(title="磁力过滤与临时目录",summary="打开磁力工作台管理过滤、历史及清理",onClick={onActionClick("Y115Magnets")}) }
+    item { SwitchPreferenceItem(title="自动解析磁力",summary="打开或粘贴单条有效磁力时自动查询已有资源；多条仍逐条处理",
+        checked=uiState.magnetAutoParse,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_AUTO_PARSE,it)}) }
+    item { SwitchPreferenceItem(title="优先云下载后过滤",summary="没有已有资源时优先进入115云下载流程；关闭则优先查找可在提交前过滤的种子",
+        checked=uiState.magnetCloudFirst,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST,it)}) }
+    item { SwitchPreferenceItem(title="自动确认云下载",summary="开启后可跳过确认弹窗并消耗离线配额；仍需通过重复任务检查，查询异常时停止",
+        checked=uiState.magnetAutoConfirm,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM,it)}) }
     item { PreferenceItem(title="本地传输任务",summary="上传、下载、断点恢复与任务管理",onClick={onActionClick("Y115Transfers")}) }
     item { PreferenceCategoryHeader("Aria2 与离线配置") }
     item {
