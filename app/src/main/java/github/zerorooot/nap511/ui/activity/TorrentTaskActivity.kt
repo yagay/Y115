@@ -1,88 +1,131 @@
 package github.zerorooot.nap511.ui.activity
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
+import github.zerorooot.nap511.data.model.TorrentFileBean
+import github.zerorooot.nap511.data.network.client.UserSessionManager
 import github.zerorooot.nap511.data.repository.FileRepository
 import github.zerorooot.nap511.data.repository.SettingsRepository
-import github.zerorooot.nap511.util.ConfigKeyUtil
-import github.zerorooot.nap511.platform.ToastProvider
-import kotlinx.coroutines.launch
+import github.zerorooot.nap511.ui.dialog.CreateSelectTorrentFileDialog
+import github.zerorooot.nap511.ui.theme.Nap511Theme
+import github.zerorooot.nap511.util.formatFileSize
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import java.io.File
-import java.io.FileOutputStream
-import java.io.InputStream
-import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.Locale
+import javax.inject.Inject
 
 @AndroidEntryPoint
-class TorrentTaskActivity : androidx.activity.ComponentActivity() {
-
-    @Inject
-    lateinit var fileRepository: FileRepository
-
-    @Inject
-    lateinit var settingsRepository: SettingsRepository
-
-    @Inject
-    lateinit var toastProvider: ToastProvider
+class TorrentTaskActivity : ComponentActivity() {
+    @Inject lateinit var fileRepository: FileRepository
+    @Inject lateinit var settingsRepository: SettingsRepository
+    private var busy by mutableStateOf(false)
+    private var status by mutableStateOf("上传种子后由115解析；提交任务之前可选择文件。")
+    private var torrent by mutableStateOf<TorrentFileBean?>(null)
+    private var account = ""
+    private var cid = "0"
+    private var job: Job? = null
+    private var uploaded = false
+    private val source: Uri? get() = intent.data
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
-            val torrentFile = fileFromContentUri(this, intent.data!!)
-            lifecycleScope.launch {
-                val defaultOfflineCid =
-                    settingsRepository.getDataSuspend(ConfigKeyUtil.DEFAULT_OFFLINE_CID, "")
-                val result = fileRepository.uploadFile(
-                    file = torrentFile,
-                    targetCid = defaultOfflineCid,
-                    mimeType = "application/x-bittorrent"
-                )
-                val message = if (result.state) {
-                    "上传种子文件成功,种子文件保存到默认离线位置中"
-                } else {
-                    "上传种子文件失败,${result.message}"
+        if (intent.action != Intent.ACTION_VIEW || source == null) { finish(); return }
+        setContent { Nap511Theme {
+            androidx.compose.ui.window.Dialog(onDismissRequest = { finish() },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                Surface(Modifier.fillMaxWidth(0.92f), shape = MaterialTheme.shapes.extraLarge) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("BT 种子解析", style = MaterialTheme.typography.titleLarge)
+                        Text(status)
+                        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (!busy && torrent == null && !uploaded) Button(onClick = { source?.let(::parse) }) { Text("上传并解析") }
+                        TextButton(onClick = { job?.cancel(); finish() }) { Text("关闭") }
+                    }
                 }
-                toastProvider.showToast(message)
-                moveTaskToBack(true)
-                finishAndRemoveTask()
             }
-        } else {
-            moveTaskToBack(true)
-            finishAndRemoveTask()
+            torrent?.let { bean ->
+                CreateSelectTorrentFileDialog(bean) { hash, path, wanted ->
+                    torrent = null
+                    if (wanted.isBlank()) { status = "已取消；已上传种子保留在网盘" }
+                    else submit(hash, path, wanted)
+                }
+            }
+        } }
+    }
+
+    private fun runTask(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        job = lifecycleScope.launch {
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { status = e.message ?: "种子处理失败" }
+            finally { busy = false }
         }
     }
 
-    private fun fileFromContentUri(context: Context, contentUri: Uri): File {
-        val fileName = File(contentUri.path!!).name
-        val tempFile = File(context.cacheDir, fileName)
-        if (tempFile.exists()) {
-            tempFile.delete()
-        }
-        tempFile.createNewFile()
+    private fun parse(uri: Uri) = runTask {
+        val cfg = settingsRepository.settingUiStateFlow.first { it.isLoaded }
+        account = cfg.uid
+        cid = cfg.defaultOfflineCid.ifBlank { "0" }
+        if (UserSessionManager.uid != account) delay(1000)
+        check(account.isNotBlank() && UserSessionManager.uid == account && UserSessionManager.cookie.isNotBlank()) { "请先登录115" }
+        val tmp = File.createTempFile("y115-torrent-", ".torrent", cacheDir)
         try {
-            val oStream = FileOutputStream(tempFile)
-            val inputStream = context.contentResolver.openInputStream(contentUri)
-            inputStream?.let {
-                copy(inputStream, oStream)
+            val name = withContext(Dispatchers.IO) {
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() } ?: "seed.torrent"
             }
-            oStream.flush()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-
-        return tempFile
+            val sha = withContext(Dispatchers.IO) {
+                val digest = MessageDigest.getInstance("SHA-1")
+                var total = 0L
+                contentResolver.openInputStream(uri)?.use { src -> tmp.outputStream().use { dst ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        ensureActive()
+                        val n = src.read(buffer); if (n < 0) break
+                        total += n
+                        check(total <= 32L * 1024 * 1024) { "种子超过32 MiB" }
+                        digest.update(buffer, 0, n); dst.write(buffer, 0, n)
+                    }
+                } } ?: error("无法读取种子")
+                check(total > 0) { "空种子文件" }
+                digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+            }
+            check(UserSessionManager.uid == account)
+            status = "正在上传种子"
+            val result = fileRepository.uploadFile(tmp, cid, name, "application/x-bittorrent")
+            check(result.state) { result.message.ifBlank { "种子上传失败" } }
+            uploaded = true
+            status = "正在请求115解析"
+            check(UserSessionManager.uid == account)
+            val sign = fileRepository.getOfflineSign().sign
+            val bean = fileRepository.getOfflineTorrentTaskList(sha, sign, account)
+            check(bean.state && bean.torrentFileListWeb.isNotEmpty()) { bean.errorMessage.ifBlank { "115尚未返回种子文件列表，请从网盘打开已上传种子重试" } }
+            torrent = bean.copy(fileSizeString = bean.fileSize.formatFileSize(), torrentFileListWeb = bean.torrentFileListWeb.map { it.copy(sizeString = it.size.formatFileSize()) })
+            status = "请选择需要离线的文件"
+        } finally { tmp.delete() }
     }
 
-    @Throws(java.io.IOException::class)
-    private fun copy(source: InputStream, target: OutputStream) {
-        val buf = ByteArray(8192)
-        var length: Int
-        while (source.read(buf).also { length = it } > 0) {
-            target.write(buf, 0, length)
-        }
+    private fun submit(hash: String, path: String, wanted: String) = runTask {
+        check(account.isNotBlank() && UserSessionManager.uid == account) { "账号已切换" }
+        check(hash.isNotBlank() && wanted.isNotBlank())
+        val result = fileRepository.addOfflineTorrentTask(hash, wanted, path, account, fileRepository.getOfflineSign().sign)
+        check(result.state) { result.errorMsg.ifBlank { result.message } }
+        status = "已提交所选文件，请到离线任务查看进度和在线播放"
     }
 }

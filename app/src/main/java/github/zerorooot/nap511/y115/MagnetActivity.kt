@@ -187,6 +187,14 @@ class MagnetActivity : ComponentActivity() {
                     OutlinedTextField(value = input, onValueChange = { input = it }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
                     Text("目标目录 ID：$dest · 普通磁力先云下载再过滤")
+                    if (account.isBlank() || UserSessionManager.uid != account) TextButton(onClick = {
+                        startActivity(Intent(this@MagnetActivity, github.zerorooot.nap511.MainActivity::class.java)); finish()
+                    }) { Text("打开网盘登录") }
+                    TextButton(enabled = !busy, onClick = {
+                        startActivity(Intent(this@MagnetActivity, github.zerorooot.nap511.MainActivity::class.java).apply {
+                            action = Intent.ACTION_VIEW; data = android.net.Uri.parse("nap511://detail/check")
+                        })
+                    }) { Text("账号验证") }
                     if (links.size == 1) Button(onClick = { submit(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("解析并选择") }
                     if (links.size > 1) {
                         Text("共 ${links.size} 条链接，逐条选择，避免重复消耗云下载配额")

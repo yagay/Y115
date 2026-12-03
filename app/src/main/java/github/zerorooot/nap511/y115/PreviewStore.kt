@@ -3,7 +3,6 @@ package github.zerorooot.nap511.y115
 import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 data class PreviewRecord(val account: String, val key: String, val hash: String, val cid: String,
@@ -20,24 +19,6 @@ object PreviewUse {
     fun busy() = videoBusy() || screens.get() > 0
 }
 
-object MagnetIdentity {
-    fun hash(link: String): String {
-        val raw = link.substringAfter('?').split('&').firstOrNull {
-            it.startsWith("xt=urn:btih:", true)
-        }?.substringAfterLast(':')?.uppercase(Locale.ROOT) ?: return ""
-        if (raw.matches(Regex("[0-9A-F]{40}"))) return raw.lowercase(Locale.ROOT)
-        if (!raw.matches(Regex("[A-Z2-7]{32}"))) return ""
-        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-        var bits = 0; var buffer = 0
-        val bytes = ArrayList<Int>()
-        for (ch in raw) {
-            buffer = (buffer shl 5) or alphabet.indexOf(ch)
-            bits += 5
-            if (bits >= 8) { bits -= 8; bytes.add((buffer shr bits) and 255) }
-        }
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
-}
 
 class PreviewStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("y115_previews", 0)

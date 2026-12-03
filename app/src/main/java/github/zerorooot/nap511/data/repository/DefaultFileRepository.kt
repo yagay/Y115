@@ -40,6 +40,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -66,6 +68,8 @@ class DefaultFileRepository @Inject constructor(
     private val fileApi: FileApi,
     private val offlineApi: OfflineApi
 ) : FileRepository {
+
+    private val offlineSubmissionMutex = Mutex()
 
     //-----------------离线下载相关--------------------------------
     override suspend fun getOfflineSign(): SignBean {
@@ -98,7 +102,10 @@ class DefaultFileRepository @Inject constructor(
         uid: String,
         sign: String,
     ): BaseReturnMessage {
-        return offlineApi.addTorrentTask(infoHash, wanted, savePath, uid, sign)
+        return offlineSubmissionMutex.withLock {
+            if (uid.isBlank() || uid != UserSessionManager.uid) BaseReturnMessage(errorMsg = "账号已切换或未登录")
+            else offlineApi.addTorrentTask(infoHash, wanted, savePath, uid, sign)
+        }
     }
 
     override suspend fun quota(): QuotaBean {
@@ -107,11 +114,13 @@ class DefaultFileRepository @Inject constructor(
 
     override suspend fun addOfflineTask(
         list: List<String>, currentCid: String, offlinePath: String, handle: (Boolean) -> Unit
-    ): Pair<Boolean, String> {
+    ): Pair<Boolean, String> = offlineSubmissionMutex.withLock {
+        val account = UserSessionManager.uid
+        if (account.isBlank()) return@withLock Pair(false, "请先登录115")
         val downloadPath = setDownloadPath(currentCid)
         XLog.i("add task downloadPath $downloadPath")
         if (!downloadPath.state) {
-            return Pair(false, downloadPath.error)
+            return@withLock Pair(false, downloadPath.error)
         }
         val quota = offlineApi.quota()
         val surplus = quota.surplus - list.size
@@ -119,12 +128,13 @@ class DefaultFileRepository @Inject constructor(
         val map = HashMap<String, String>()
         map["savepath"] = ""
         map["wp_path_id"] = currentCid
-        map["uid"] = UserSessionManager.uid
+        map["uid"] = account
         map["sign"] = getOfflineSign().sign
         map["time"] = (System.currentTimeMillis() / 1000).toString()
         list.forEachIndexed { index, s ->
             map["url[$index]"] = s
         }
+        if (UserSessionManager.uid != account) return@withLock Pair(false, "账号已切换")
         val addTask = offlineApi.addTask(map)
         XLog.d("add task addTask $addTask")
         val message = if (addTask.state) {
@@ -136,7 +146,7 @@ class DefaultFileRepository @Inject constructor(
             "任务添加失败，${addTask.errorMsg}"
         }
 
-        return Pair(addTask.state, message)
+        Pair(addTask.state, message)
     }
 
     override suspend fun deleteOfflineTask(body: HashMap<String, String>): BaseReturnMessage {
