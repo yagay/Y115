@@ -65,7 +65,10 @@ class OfflineTaskWorker @AssistedInject constructor(
         if(account.isBlank() || cid.isBlank())return Result.failure(Data.Builder().putString("return","旧版队列缺少账号或目录，请重新提交").build())
         val session=try{github.zerorooot.nap511.y115.SessionGuard.capture(account)}catch(_:Exception){return Result.failure()}
         val marker=applicationContext.getSharedPreferences("y115_offline_attempts",0)
-        if(marker.getBoolean(id.toString(),false))return Result.failure(Data.Builder().putString("return","上次提交结果未知，请检查云端任务").build())
+        if(marker.getBoolean(id.toString(),false)) {
+            settingsRepository.removeSubmittedOfflineLinks(account,a)
+            return Result.failure(Data.Builder().putString("return","上次提交结果未知，请检查云端任务；不会自动重发").build())
+        }
 
         val notificationManager =
             applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -81,15 +84,20 @@ class OfflineTaskWorker @AssistedInject constructor(
 
 
         session.requireValid()
+        // Detach the exact batch from the future scheduling list before the network mutation.
+        // The WorkManager request still holds the original links, for explicit recovery.
+        settingsRepository.removeSubmittedOfflineLinks(account,a)
+        session.requireValid()
         check(marker.edit().putBoolean(id.toString(),true).commit())
         val addTaskReturn=try{fileRepository.addOfflineTask(a,cid,path){}}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(_:Exception){return Result.failure(Data.Builder().putString("return","离线提交结果未知，请检查云端任务").build())}
+            catch(_:Exception){
+                if(session.valid())toast("离线提交结果未知，请先检查云端任务",a,cid)
+                return Result.failure(Data.Builder().putString("return","离线提交结果未知，请检查云端任务").build())
+            }
         session.requireValid()
         val state=addTaskReturn.first
         val message=addTaskReturn.second
-        if(state)settingsRepository.removeSubmittedOfflineLinks(account,a)
-
         if (state) {
             toastProvider.showToast(message)
         } else {
@@ -126,7 +134,7 @@ class OfflineTaskWorker @AssistedInject constructor(
             action = Intent.ACTION_VIEW
         }
         //flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-        if (message.contains("任务添加失败")) {
+        if (message.contains("任务添加失败") || message.contains("结果未知")) {
             if (message.contains("请验证账号")) {
                 intent.data = "nap511://detail/check".toUri()
                 notification.setContentText("$message。点我跳转验证账号页面")

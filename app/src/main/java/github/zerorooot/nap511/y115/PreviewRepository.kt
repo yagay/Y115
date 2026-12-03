@@ -13,18 +13,19 @@ data class PreviewTaskState(val task: OfflineTask, val type: OfflineTaskType)
 
 class PreviewRepository(private val repo: FileRepository, private val store: PreviewStore) {
     private fun requireAccount(account: String) {
-        check(account.isNotBlank() && UserSessionManager.uid == account && UserSessionManager.cookie.isNotBlank()) { "请先登录115，或账号已经切换" }
+        SessionGuard.capture(account).requireValid()
     }
     suspend fun owned(record: PreviewRecord): Boolean {
         val session=SessionGuard.capture(record.account)
-        if (record.cid.isBlank() || record.cid == "0" || record.cid == record.parent || !record.name.startsWith("Y115-preview-")) return false
+        if (!DirectoryScope.childFolder(record.parent,record.cid,record.parent) || !record.name.startsWith("Y115-preview-")) return false
         var offset = 0
         val seen = mutableSetOf<List<String>>()
         while (offset < 10000) {
             val page = repo.getFiles(cid = record.parent, limit = 200, offset = offset, fcMix = 1)
             session.requireValid()
-            check(page.isSuccess) { "无法验证临时目录归属" }
-            if (page.fileBeanList.any { it.fileId.isBlank() && it.categoryId == record.cid && it.name == record.name }) return true
+            check(page.isSuccess && DirectoryScope.matches(record.parent,page.cid,page.path.lastOrNull()?.cid)) { "无法验证临时目录归属：目录响应不一致" }
+            if (page.fileBeanList.any { it.fileId.isBlank() && it.categoryId == record.cid && it.name == record.name &&
+                DirectoryScope.childFolder(record.parent,it.categoryId,it.parentId) }) return true
             val ids = page.fileBeanList.map { it.fileId.ifBlank { it.categoryId } }
             if (ids.isEmpty() || !seen.add(ids)) return false
             offset += ids.size
@@ -33,7 +34,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return false
     }
     suspend fun existingTasks(account:String,hash:String):List<PreviewTaskState> {
-        requireAccount(account)
+        val session=SessionGuard.capture(account)
         require(hash.matches(Regex("[0-9a-fA-F]{40}")))
         val sign=repo.getOfflineSign().sign
         check(sign.isNotBlank()) { "无法获取115签名" }
@@ -42,6 +43,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             for(page in 1..5) {
                 requireAccount(account)
                 val result=repo.getOfflineTaskList(account,sign,page,type)
+                session.requireValid()
                 check(result.state) { "读取离线任务失败" }
                 matches.addAll(result.tasks.filter{it.infoHash.equals(hash,true)}.map{PreviewTaskState(it,type)})
                 if(result.tasks.isEmpty() || (result.pageCount>0 && page>=result.pageCount))break
@@ -51,7 +53,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return matches.distinctBy { it.task.infoHash+":"+it.task.fileId+":"+it.task.wpPathId+":"+it.type.name }
     }
     suspend fun prepare(account: String, magnet: String, dest: String): PreviewRecord = submitLock.withLock {
-        requireAccount(account)
+        val session=SessionGuard.capture(account)
+        require(DirectoryScope.validId(dest)) { "无效目标目录" }
         val hash = MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()) { "暂仅支持含有效 BTIH 的磁力链接" }
         val previous = store.records(account).firstOrNull { it.hash == hash && it.parent == dest }
@@ -61,18 +64,21 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         val name = "Y115-preview-${UUID.randomUUID().toString().take(12)}"
         val folder = repo.createFolder(dest, name)
-        check(folder.state && folder.cid.isNotBlank() && folder.cid != dest) { "无法创建独立临时目录" }
+        session.requireValid()
+        check(folder.state && DirectoryScope.childFolder(dest,folder.cid,dest)) { "无法创建独立临时目录" }
         val time = System.currentTimeMillis()
         val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, dest, name, time, time)
         store.put(record)
         requireAccount(account)
         // Existing repository updates the global 115 download destination. Do not retry an ambiguous submit.
         val result = repo.addOfflineTask(listOf(magnet), record.cid, name) {}
+        session.requireValid()
         check(result.first) { result.second }
         record.copy(submitted = true).also(store::put)
     }
     suspend fun scan(record: PreviewRecord, stopWhen:((PreviewEntry)->Boolean)?=null): PreviewScan {
         val session=SessionGuard.capture(record.account)
+        check(DirectoryScope.childFolder(record.parent,record.cid,record.parent)) { "临时目录无效" }
         val entries = mutableListOf<PreviewEntry>()
         val queue = ArrayDeque<Pair<String, String>>().apply { add(record.cid to "") }
         val visited = mutableSetOf<String>()
@@ -86,14 +92,17 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             while (offset < 5000 && entries.size < 5000) {
                 val page = repo.getFiles(cid = cid, limit = 200, offset = offset, fcMix = 1)
                 session.requireValid()
-                check(page.isSuccess) { "读取云端文件失败" }
+                check(page.isSuccess && DirectoryScope.matches(cid,page.cid,page.path.lastOrNull()?.cid)) { "读取云端文件失败：目录响应不一致" }
                 val items = page.fileBeanList
                 if (items.isEmpty()) break
                 if (!seen.add(items.map { it.fileId.ifBlank { it.categoryId } })) { truncated = true; break }
                 for (f in items) {
                     val path = if (prefix.isEmpty()) f.name else "$prefix/${f.name}"
-                    if (f.fileId.isBlank() && f.categoryId.isNotBlank() && f.categoryId != cid) queue.add(f.categoryId to path)
-                    else if (f.fileId.isNotBlank()) entries.add(PreviewEntry(f, cid, path))
+                    if (f.fileId.isBlank() && DirectoryScope.childFolder(cid,f.categoryId,f.parentId) && f.categoryId!=record.parent)
+                        queue.add(f.categoryId to path)
+                    else if (f.fileId.isNotBlank() && DirectoryScope.validId(f.fileId) && DirectoryScope.fileBelongs(cid,f.parentId,f.categoryId))
+                        entries.add(PreviewEntry(f, cid, path))
+                    else truncated=true
                     if (entries.size >= 5000) { truncated = true; break }
                 }
                 offset += items.size
@@ -109,7 +118,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun taskState(record: PreviewRecord, types: List<OfflineTaskType> = listOf(
         OfflineTaskType.DownloadingList, OfflineTaskType.CompletedList, OfflineTaskType.FailedList
     ), maxPages: Int = 3): PreviewTaskState? {
-        requireAccount(record.account)
+        val session=SessionGuard.capture(record.account)
         if (record.hash.isBlank()) return null
         val sign = repo.getOfflineSign().sign
         if (sign.isBlank()) return null
@@ -117,6 +126,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             for (page in 1..maxPages.coerceIn(1,20)) {
                 requireAccount(record.account)
                 val result = repo.getOfflineTaskList(record.account, sign, page, type)
+                session.requireValid()
                 if (!result.state) break
                 val matched = result.tasks.firstOrNull { it.infoHash.equals(record.hash,true) &&
                     (it.wpPathId == record.cid || it.fileId == record.cid) }
@@ -132,7 +142,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return state?.task?.status == 2
     }
     suspend fun cleanup(record: PreviewRecord, automatic: Boolean = false): Boolean = submitLock.withLock {
-        requireAccount(record.account)
+        val session=SessionGuard.capture(record.account)
         if (PreviewUse.videoBusy() || (automatic && PreviewUse.busy())) return@withLock false
         if (!finished(record) || !owned(record)) return@withLock false
         requireAccount(record.account)
@@ -142,7 +152,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val days = store.retention(record.account)
             if (days <= 0 || latest.touched >= System.currentTimeMillis() - days * 86400000L) return@withLock false
         }
+        session.requireValid()
         val result = repo.delete(record.parent, record.cid)
+        session.requireValid()
         if (result.state) store.remove(record)
         result.state
     }

@@ -361,9 +361,12 @@ class DefaultFileRepository @Inject constructor(
         delayMs: Long = 1000L,
         block: suspend () -> BaseReturnMessage
     ): BaseReturnMessage {
+        val session=github.zerorooot.nap511.y115.SessionGuard.capture()
         var retries = 0
         while (true) {
+            session.requireValid()
             val res = block()
+            session.requireValid()
             if (res.state) {
                 return res
             }

@@ -21,15 +21,15 @@ class UploadVerification(context:Context,private val repo:FileRepository) {
     fun remove(id:String,account:String){if(read(id,account)!=null)prefs.edit().remove(id).apply()}
     suspend fun exists(receipt:UploadReceipt):Boolean {
         val uid=receipt.account
-        check(uid.isNotBlank() && UserSessionManager.uid==uid && !AccountRuntime.switching.get()){"账号已切换"}
+        val session=SessionGuard.capture(uid)
         var offset=0
         val seen=HashSet<String>()
         repeat(10) {
             currentCoroutineContext().ensureActive()
             check(UserSessionManager.uid==uid)
             val page=repo.getFiles(cid=receipt.cid,showDir=1,limit=200,offset=offset,fcMix=1)
-            check(UserSessionManager.uid==uid && !AccountRuntime.switching.get())
-            if(!page.isSuccess || (page.cid!=receipt.cid && page.path.lastOrNull()?.cid!=receipt.cid))return false
+            session.requireValid()
+            if(!page.isSuccess || !DirectoryScope.matches(receipt.cid,page.cid,page.path.lastOrNull()?.cid))return false
             val entries=page.fileBeanList
             if(entries.any{it.fileId.isNotBlank() && receipt.fingerprint.matches(receipt.name,it.name,it.size.toLongOrNull(),it.sha1)})return true
             if(entries.isEmpty() || !seen.add(entries.joinToString("|"){it.fileId.ifBlank{it.categoryId}}))return false

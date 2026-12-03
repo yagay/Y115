@@ -264,7 +264,7 @@ class MagnetActivity : ComponentActivity() {
     } }
     private fun play(startId: String? = null) = runTask {
         val item = record ?: return@runTask
-        check(UserSessionManager.uid == account)
+        val session=SessionGuard.capture(account)
         val chosen = entries.filter { (it.file.fileId in selected || it.file.fileId == startId) && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }
         check(chosen.isNotEmpty()) { "没有可播放的已选视频" }
         val requestedIndex = chosen.indexOfFirst { it.file.fileId == startId }.coerceAtLeast(0)
@@ -281,18 +281,22 @@ class MagnetActivity : ComponentActivity() {
             holdSpeedEnabled = cfg.holdSpeedEnabled, seekSeconds = cfg.seekSeconds, controlHideSeconds = cfg.controlHideSeconds),
             extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
             queue.map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name) }, first.parent)
+        session.requireValid()
         store.put(item.copy(touched = System.currentTimeMillis()))
         startActivity(Intent(this, VideoActivity::class.java).putExtra("bean", Gson().toJson(params)))
         message = if (chosen.size > 500) "播放队列上限500项" else "已打开播放器"
     }
     private fun save() = runTask {
         val item = record ?: return@runTask
-        check(UserSessionManager.uid == account && service.owned(item)) { "临时目录已变更" }
+        val session=SessionGuard.capture(account)
+        check(service.owned(item)) { "临时目录已变更" }
         val fresh = service.scan(item)
+        check(!fresh.truncated) { "文件清单不完整，不能确认选中文件的归属；请使用网盘文件管理" }
         val chosen = fresh.files.filter { it.file.fileId in selected }
         check(chosen.isNotEmpty() && chosen.size == selected.size && item.parent != item.cid) { "文件列表已变更，请刷新后重试" }
-        check(UserSessionManager.uid == account)
+        session.requireValid()
         val result = repo.removeAllFile(item.parent, chosen.map { it.file })
+        session.requireValid()
         check(result.state) { result.errorMsg.ifBlank { result.message } }
         github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(item.parent)
         val touched = item.copy(touched = System.currentTimeMillis()).also(store::put)

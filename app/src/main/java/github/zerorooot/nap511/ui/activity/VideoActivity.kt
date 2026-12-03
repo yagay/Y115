@@ -639,7 +639,7 @@ class VideoActivity : AppCompatActivity() {
                 return
             }
 
-            super.onPlayError(url, objects)
+            super.onPlayError(url, *objects)
             // 解析错误码获取对应中文或可读性强的错误描述
             val errorStatus =
                 if (objects.getOrNull(2) is Int && videoPlayer.gsyVideoManager.player is Exo2PlayerManager) {
