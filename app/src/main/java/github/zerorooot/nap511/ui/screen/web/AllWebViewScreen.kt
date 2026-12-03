@@ -1151,6 +1151,7 @@ fun LoginWebViewScreen(
 ) {
     // Authentication uses a normal WebView, not the legacy desktop compatibility layer.
     val official="https://115.com/"
+    val loginContext=androidx.compose.ui.platform.LocalContext.current
     var web by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf("请在115官网完成登录，再点击完成登录") }
@@ -1182,6 +1183,9 @@ fun LoginWebViewScreen(
             androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
                 horizontalArrangement=androidx.compose.foundation.layout.Arrangement.SpaceBetween) {
                 androidx.compose.material3.TextButton(onClick={loading=true;message="正在重新加载官网";web?.reload()}){Text("刷新网页")}
+                androidx.compose.material3.TextButton(onClick={
+                    loginContext.startActivity(android.content.Intent(loginContext,github.zerorooot.nap511.y115.DiagnosticsActivity::class.java))
+                }){Text("日志")}
                 androidx.compose.material3.TextButton(onClick={
                     updateCookieState()
                     github.zerorooot.nap511.y115.UnifiedLog.event("login",if(ready)"web_submit" else "web_missing_cookie")

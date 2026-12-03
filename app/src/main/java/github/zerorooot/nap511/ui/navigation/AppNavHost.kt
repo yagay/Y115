@@ -96,6 +96,9 @@ fun AppNavHost(
         (uiState.gridCellMinSize.toIntOrNull()?.takeIf { i -> i > 0 } ?: 340).dp
     val isGridScreen = uiState.gridScreenEnabled
     val context = LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(backStack.lastOrNull()){
+        github.zerorooot.nap511.y115.UnifiedLog.event("navigation",backStack.lastOrNull()?.javaClass?.simpleName ?: "unknown")
+    }
     val toastProvider = LocalToastProvider.current
     val mediaViewerStateHolder = remember { MediaViewerStateHolder() }
     val audioPlayerController = remember(audioViewModel) {

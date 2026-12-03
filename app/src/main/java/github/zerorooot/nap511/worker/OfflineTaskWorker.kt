@@ -47,7 +47,9 @@ class OfflineTaskWorker @AssistedInject constructor(
         const val CHANNEL_ID = "file_download_channel"
     }
 
-    override suspend fun doWork(): Result = github.zerorooot.nap511.y115.OfflineQueue.serialized { submit() }
+    override suspend fun doWork(): Result = github.zerorooot.nap511.y115.OfflineQueue.serialized {
+        github.zerorooot.nap511.y115.UnifiedLog.event("offline","worker_start",code=runAttemptCount)
+        submit() }
 
     private suspend fun submit():Result {
         if(!github.zerorooot.nap511.y115.AccountRuntime.awaitReady()) return Result.retry()

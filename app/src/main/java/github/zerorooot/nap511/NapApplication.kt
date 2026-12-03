@@ -146,7 +146,16 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
         val build=LogConfiguration.Builder().tag("XLOG").addInterceptor(AutoTagInterceptor())
             .addInterceptor(object:AbstractFilterInterceptor(){
                 override fun reject(log:LogItem?):Boolean {
-                    if(log!=null)github.zerorooot.nap511.y115.UnifiedLog.event("legacy","call")
+                    if(log!=null){
+                        val frame=Thread.currentThread().stackTrace.firstOrNull{
+                            it.className.startsWith("github.zerorooot.nap511.") &&
+                                !it.className.startsWith("github.zerorooot.nap511.NapApplication") &&
+                                !it.className.startsWith("github.zerorooot.nap511.AutoTagInterceptor")
+                        }
+                        if(frame!=null)github.zerorooot.nap511.y115.UnifiedLog.event("legacy",
+                            github.zerorooot.nap511.y115.LogSafety.symbol(frame.className.substringAfterLast('.'))+"."+
+                                github.zerorooot.nap511.y115.LogSafety.symbol(frame.methodName),code=frame.lineNumber)
+                    }
                     return true
                 }
             }).build()

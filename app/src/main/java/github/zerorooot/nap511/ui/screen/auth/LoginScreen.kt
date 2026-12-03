@@ -125,6 +125,7 @@ fun LoginScreen(
     var showAdvancedSheet by remember { mutableStateOf(false) }
     val toastProvider = LocalToastProvider.current
     val uid = UserSessionManager.uid
+    val viewContext=LocalContext.current
 
     if(selectedTab==1){
         androidx.activity.compose.BackHandler{selectedTab=0}
@@ -221,6 +222,9 @@ fun LoginScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("配置导入 / Cookie登录 / 扫码同步")
                 }
+                TextButton(onClick={
+                    viewContext.startActivity(android.content.Intent(viewContext,github.zerorooot.nap511.y115.DiagnosticsActivity::class.java))
+                }){Text("诊断日志 / 导出")}
             }
         }
     }

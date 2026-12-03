@@ -54,7 +54,9 @@ class TransferWorker @AssistedInject constructor(
         DiagnosticReport.event(applicationContext,"transfer","failed")
         return Result.failure(workDataOf("message" to reason.take(500)))
     }
-    override suspend fun doWork(): Result = transferMutex.withLock { performTransfer() }
+    override suspend fun doWork(): Result = transferMutex.withLock {
+        github.zerorooot.nap511.y115.UnifiedLog.event("transfer","worker_start",code=runAttemptCount)
+        performTransfer() }
     private suspend fun performTransfer(): Result {
         if(!AccountRuntime.awaitReady()) return Result.retry()
         if (isStopped) return failure("任务已取消")

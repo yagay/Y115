@@ -28,13 +28,14 @@ class LoginViewModel @Inject constructor(
 
     fun performLogin(credential: LoginCredential, onLoginSuccess: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
+            github.zerorooot.nap511.y115.UnifiedLog.event("login","validation_start")
             val success = when (credential) {
                 is LoginCredential.Cookie -> {
                     val replace = credential.cookieString.replace(" ", "")
                         .replace("[\r\n]".toRegex(), "")
                     authRepository.checkLogin(replace)
                         .onSuccess { toastProvider.showToast("登录成功～") }
-                        .onFailure { toastProvider.showToast("验证失败: ${it.localizedMessage}") }
+                        .onFailure { github.zerorooot.nap511.y115.UnifiedLog.event("login","validation_error",error=it);toastProvider.showToast("验证失败: ${it.localizedMessage}") }
                         .isSuccess
                 }
 
@@ -49,7 +50,7 @@ class LoginViewModel @Inject constructor(
                                 settingsRepository.importConfig(jsonObject)
                                 toastProvider.showToast("登录成功～")
                             }
-                            .onFailure { toastProvider.showToast("验证失败: ${it.localizedMessage}") }
+                            .onFailure { github.zerorooot.nap511.y115.UnifiedLog.event("login","validation_error",error=it);toastProvider.showToast("验证失败: ${it.localizedMessage}") }
                             .isSuccess
                     } catch (e: Exception) {
                         toastProvider.showToast("解析配置失败")
@@ -60,6 +61,7 @@ class LoginViewModel @Inject constructor(
                     }
                 }
             }
+            github.zerorooot.nap511.y115.UnifiedLog.event("login",if(success)"validation_success" else "validation_failed")
             if (success) {
                 withContext(Dispatchers.Main) {
                     onLoginSuccess()

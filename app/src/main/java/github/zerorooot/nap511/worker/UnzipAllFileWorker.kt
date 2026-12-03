@@ -178,6 +178,8 @@ class UnzipAllFileWorker @AssistedInject constructor(
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        github.zerorooot.nap511.y115.UnifiedLog.event("unzip","worker_start",code=runAttemptCount)
+       
         if(!github.zerorooot.nap511.y115.AccountRuntime.awaitReady()) return@withContext Result.retry()
         createNotificationChannel()
 
