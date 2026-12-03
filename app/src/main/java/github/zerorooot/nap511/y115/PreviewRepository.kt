@@ -17,21 +17,108 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     suspend fun owned(record: PreviewRecord): Boolean {
         val session=SessionGuard.capture(record.account)
-        if (!DirectoryScope.childFolder(record.parent,record.cid,record.parent) || !record.name.startsWith("Y115-preview-")) return false
+        if(!record.name.startsWith("Y115-preview-"))return false
+        return containsFolder(session,record.parent,record.cid,record.name)
+    }
+    private suspend fun containsFolder(session:SessionGuard,parent:String,cid:String,name:String):Boolean{
+        if(!DirectoryScope.childFolder(parent,cid,parent))return false
         var offset = 0
         val seen = mutableSetOf<List<String>>()
         while (offset < 10000) {
-            val page = repo.getFiles(cid = record.parent, limit = 200, offset = offset, fcMix = 1)
+            val page = repo.getFiles(cid = parent, limit = 200, offset = offset, fcMix = 1)
             session.requireValid()
-            check(page.isSuccess && DirectoryScope.matches(record.parent,page.cid,page.path.lastOrNull()?.cid)) { "无法验证临时目录归属：目录响应不一致" }
-            if (page.fileBeanList.any { it.fileId.isBlank() && it.categoryId == record.cid && it.name == record.name &&
-                DirectoryScope.childFolder(record.parent,it.categoryId,it.parentId) }) return true
+            check(page.isSuccess && DirectoryScope.matches(parent,page.cid,page.path.lastOrNull()?.cid)) { "无法验证临时目录归属：目录响应不一致" }
+            if (page.fileBeanList.any { it.fileId.isBlank() && it.categoryId == cid && it.name == name &&
+                DirectoryScope.childFolder(parent,it.categoryId,it.parentId) }) return true
             val ids = page.fileBeanList.map { it.fileId.ifBlank { it.categoryId } }
             if (ids.isEmpty() || !seen.add(ids)) return false
             offset += ids.size
             if (page.count > 0 && offset >= page.count) return false
         }
         return false
+    }
+    suspend fun playedRoot(account:String):PlayedRoot?{
+        val session=SessionGuard.capture(account)
+        val root=store.playedRoot(account)?:return null
+        check(root.name.startsWith("Y115-已播放-")&&containsFolder(session,"0",root.cid,root.name)){"已播放文件夹已移动、重命名或无法确认"}
+        return root
+    }
+    private suspend fun ensurePlayedRoot(account:String,session:SessionGuard):PlayedRoot{
+        playedRoot(account)?.let{return it}
+        val name="Y115-已播放-"+UUID.randomUUID().toString().take(8)
+        session.requireValid()
+        val created=repo.createFolder("0",name)
+        session.requireValid()
+        check(created.state&&DirectoryScope.childFolder("0",created.cid,"0")){"无法创建已播放文件夹"}
+        val root=PlayedRoot(created.cid,name)
+        store.putPlayedRoot(account,root)
+        check(containsFolder(session,"0",root.cid,root.name)){"无法核实已播放文件夹"}
+        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh("0")
+        UnifiedLog.event("magnet","played_folder_created")
+        return root
+    }
+    private suspend fun directEntries(session:SessionGuard,cid:String):List<FileBean>{
+        val files=mutableListOf<FileBean>()
+        var offset=0
+        val seen=mutableSetOf<List<String>>()
+        while(offset<10000){
+            val page=repo.getFiles(cid=cid,limit=200,offset=offset,fcMix=1)
+            session.requireValid()
+            check(page.isSuccess&&DirectoryScope.matches(cid,page.cid,page.path.lastOrNull()?.cid)){"无法核实已播放文件夹内容"}
+            val items=page.fileBeanList
+            if(items.isEmpty())return files
+            check(seen.add(items.map{it.fileId.ifBlank{it.categoryId}})){"已播放文件夹分页异常"}
+            files.addAll(items)
+            offset+=items.size
+            if(page.count>0&&offset>=page.count)return files
+        }
+        error("已播放文件夹过大，请在网盘整理后重试")
+    }
+    /** Move only confirmed played IDs from app-owned, completed temporary tasks, never an entire folder. */
+    suspend fun archivePlayed(account:String):Int=submitLock.withLock{
+        val session=SessionGuard.capture(account)
+        if(PreviewUse.videoBusy())return@withLock 0
+        var moved=0
+        val pending=store.pendingPlayed(account).take(40)
+        for((key,items) in pending.groupBy{it.recordKey}){
+            if(PreviewUse.videoBusy())break
+            val record=store.records(account).firstOrNull{it.key==key}?:continue
+            if(!owned(record)||!finished(record))continue
+            val scan=scan(record)
+            if(scan.truncated)continue
+            for(item in items){
+                if(PreviewUse.videoBusy())break
+                session.requireValid()
+                val entry=scan.files.firstOrNull{it.file.fileId==item.fileId&&it.file.pickCode==item.pickCode&&MagnetFilter.isVideo(it.file.name,it.file.isVideo==1)}
+                val existing=playedRoot(account)
+                if(entry==null){
+                    if(existing!=null&&directEntries(session,existing.cid).any{it.fileId==item.fileId&&it.pickCode==item.pickCode}){
+                        store.clearPlayed(account,setOf(item.fileId));moved++
+                    }
+                    continue
+                }
+                val root=existing?:ensurePlayedRoot(account,session)
+                val files=directEntries(session,root.cid)
+                if(files.any{it.fileId==item.fileId&&it.pickCode==item.pickCode}){
+                    store.clearPlayed(account,setOf(item.fileId));moved++;continue
+                }
+                if(files.any{it.name.equals(entry.file.name,true)}){
+                    UnifiedLog.event("magnet","played_name_conflict");continue
+                }
+                if(PreviewUse.videoBusy())break
+                session.requireValid()
+                val result=repo.removeAllFile(root.cid,listOf(entry.file))
+                session.requireValid()
+                if(!result.state){UnifiedLog.event("magnet","played_move_failed");continue}
+                if(directEntries(session,root.cid).any{it.fileId==item.fileId&&it.pickCode==item.pickCode}){
+                    store.clearPlayed(account,setOf(item.fileId));moved++
+                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
+                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(root.cid)
+                    UnifiedLog.event("magnet","played_archived")
+                }else UnifiedLog.event("magnet","played_move_unconfirmed")
+            }
+        }
+        moved
     }
     suspend fun existingTasks(account:String,hash:String):List<PreviewTaskState> {
         val session=SessionGuard.capture(account)
@@ -158,6 +245,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun cleanup(record: PreviewRecord, automatic: Boolean = false): Boolean = submitLock.withLock {
         val session=SessionGuard.capture(record.account)
         if (PreviewUse.videoBusy() || (automatic && PreviewUse.busy())) return@withLock false
+        if(store.pendingPlayed(record.account).any{it.recordKey==record.key})return@withLock false
         if (!finished(record) || !owned(record)) return@withLock false
         requireAccount(record.account)
         val latest = store.records(record.account).firstOrNull { it.cid == record.cid && it.key == record.key } ?: return@withLock false

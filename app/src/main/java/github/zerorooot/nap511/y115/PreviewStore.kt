@@ -8,6 +8,9 @@ import java.util.concurrent.atomic.AtomicInteger
 data class PreviewRecord(val account: String, val key: String, val hash: String, val cid: String,
     val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false)
 
+data class PlayedPending(val recordKey:String,val fileId:String,val pickCode:String)
+data class PlayedRoot(val cid:String,val name:String)
+
 object PreviewUse {
     private val videos = AtomicInteger()
     private val screens = AtomicInteger()
@@ -37,6 +40,28 @@ class PreviewStore(context: Context) {
     }
     fun remove(item: PreviewRecord) = synchronized(lock) {
         prefs.edit().putString("records", gson.toJson(read().filterNot { it.account == item.account && it.cid == item.cid })).commit()
+    }
+    fun playedRoot(account:String):PlayedRoot?=synchronized(lock){
+        prefs.getString("played_root_$account",null)?.let{gson.fromJson(it,PlayedRoot::class.java)}
+    }
+    fun putPlayedRoot(account:String,root:PlayedRoot)=synchronized(lock){
+        check(prefs.edit().putString("played_root_$account",gson.toJson(root)).commit()){"已播放文件夹记录保存失败"}
+    }
+    fun pendingPlayed(account:String):List<PlayedPending> = synchronized(lock){
+        gson.fromJson<List<PlayedPending>>(prefs.getString("played_pending_$account","[]"),
+            object:TypeToken<List<PlayedPending>>(){}.type)?:emptyList()
+    }
+    fun markPlayed(account:String,recordKey:String,fileId:String,pickCode:String)=synchronized(lock){
+        SessionGuard.capture(account)
+        if(!DirectoryScope.validId(fileId)||fileId=="0"||pickCode.isBlank()||
+            records(account).none{it.key==recordKey})return@synchronized
+        val pending=pendingPlayed(account)
+        if(pending.any{it.fileId==fileId})return@synchronized
+        check(pending.size<5000){"已播放待归档记录已满"}
+        check(prefs.edit().putString("played_pending_$account",gson.toJson(pending+PlayedPending(recordKey,fileId,pickCode))).commit()){"无法保存已播放记录"}
+    }
+    fun clearPlayed(account:String,ids:Set<String>)=synchronized(lock){
+        check(prefs.edit().putString("played_pending_$account",gson.toJson(pendingPlayed(account).filterNot{it.fileId in ids})).commit()){"无法更新归档记录"}
     }
     fun retention(account: String) = prefs.getInt("retention_$account", 0).coerceIn(0, 30)
     fun setRetention(account: String, days: Int) { prefs.edit().putInt("retention_$account", days.coerceIn(0, 30)).apply() }

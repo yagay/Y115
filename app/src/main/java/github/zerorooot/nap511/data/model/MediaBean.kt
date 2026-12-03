@@ -41,7 +41,9 @@ data class LaunchVideoParams(
     val videoAttribute: VideoAttributeBean,
     val localSubtitleItem: List<SubtitleItem>,
     val videoList: List<VideoBean>,
-    val categoryId: String
+    val categoryId: String,
+    val previewRecordKey:String?=null,
+    val previewAccount:String?=null
 )
 
 data class VideoAttributeBean(

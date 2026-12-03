@@ -97,6 +97,26 @@ class VideoActivity : AppCompatActivity() {
     private var captchaDialog: Dialog? = null
 
     private lateinit var launchVideoParams: LaunchVideoParams
+    private val recordedPlayed=mutableSetOf<String>()
+    private fun recordActualPlayback(player:ExoPlayer?){
+        if(player==null||!player.isPlaying||player.currentPosition<=0||player.videoFormat==null)return
+        val key=launchVideoParams.previewRecordKey?:return
+        val account=launchVideoParams.previewAccount?:return
+        val state=viewModel.uiState.value
+        if(state.isLoadingEpisode)return
+        val info=state.videoInfo?:return
+        val entry=viewModel.videoList.getOrNull(state.fileBeanIndex)?:return
+        if(entry.fileId!=info.fileId||entry.pickCode!=info.pickCode||entry.fileId in recordedPlayed)return
+        val uri=player.currentMediaItem?.localConfiguration?.uri?.toString()?:return
+        if(uri!=info.videoUrl.ifBlank{info.downloadUrl})return
+        try{
+            github.zerorooot.nap511.y115.PreviewStore(this).markPlayed(account,key,entry.fileId,entry.pickCode)
+            recordedPlayed.add(entry.fileId)
+            github.zerorooot.nap511.y115.UnifiedLog.event("magnet","played_confirmed")
+        }catch(e:Exception){
+            github.zerorooot.nap511.y115.UnifiedLog.event("magnet","played_record_failed",error=e)
+        }
+    }
 
     /** 移除 Snackbar 引用（用于复用原生生命周期与及时清理） */
     private var activeSnackbar: Snackbar? = null
@@ -228,6 +248,7 @@ class VideoActivity : AppCompatActivity() {
                         val manager=videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
                         val player=manager?.mediaPlayer as? ExoPlayer
                         if(player?.isPlaying==true)viewModel.observePlayback(player.currentPosition,player.duration)
+                        recordActualPlayback(player)
                         if(::videoDrawerController.isInitialized){
                             videoDrawerController.qualityController.refresh()
                             videoDrawerController.mediaInfoController.refresh()
@@ -676,6 +697,7 @@ class VideoActivity : AppCompatActivity() {
     override fun onPause() {
         viewModel.stopMediaPrefetch()
         if (::videoPlayer.isInitialized) {
+            if(::launchVideoParams.isInitialized)recordActualPlayback((videoPlayer.gsyVideoManager.player as? Exo2PlayerManager)?.mediaPlayer as? ExoPlayer)
             videoPlayer.endTemporarySpeed()
             videoPlayer.onVideoPause()
         }
