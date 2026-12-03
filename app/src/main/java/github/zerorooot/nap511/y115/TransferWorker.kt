@@ -19,6 +19,8 @@ import github.zerorooot.nap511.data.repository.FileRepository
 import github.zerorooot.nap511.data.repository.SettingsRepository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -52,7 +54,9 @@ class TransferWorker @AssistedInject constructor(
         DiagnosticReport.event(applicationContext,"transfer","failed")
         return Result.failure(workDataOf("message" to reason.take(500)))
     }
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = transferMutex.withLock { performTransfer() }
+    private suspend fun performTransfer(): Result {
+        if (isStopped) return failure("任务已取消")
         val account = inputData.getString("account").orEmpty()
         val uri = inputData.getString("uri")?.let(Uri::parse) ?: return failure("文件位置缺失")
         val cfg = settings.settingUiStateFlow.first { it.isLoaded }
@@ -69,7 +73,7 @@ class TransferWorker @AssistedInject constructor(
                 val fid = inputData.getString("fid").orEmpty()
                 check(pick.isNotBlank() && fid.isNotBlank()) { "文件信息缺失" }
                 val count = ResumableDownload(applicationContext,repo).download(uri,account,pick,fid,size,
-                    TransferCheckpoint(applicationContext,id.toString())) { bytes,total,attempt ->
+                    TransferCheckpoint(applicationContext,inputData.getString("recovery") ?: id.toString())) { bytes,total,attempt ->
                     val now = android.os.SystemClock.elapsedRealtime()
                     if(now-lastProgress >= 1000 || bytes == total) {
                         lastProgress = now
@@ -108,11 +112,20 @@ class TransferWorker @AssistedInject constructor(
     }
     companion object {
         const val TAG = "y115-transfer"
+        private val transferMutex=Mutex()
         fun enqueue(context: Context, data: Data, label: String): UUID {
-            val request = OneTimeWorkRequestBuilder<TransferWorker>()
-                .setInputData(data)
+            val key=if(data.getString("type")=="download") data.getString("recovery") ?: UUID.randomUUID().toString() else null
+            val actual=if(key!=null) Data.Builder().putAll(data).putString("recovery",key).build() else data
+            val builder=OneTimeWorkRequestBuilder<TransferWorker>().setInputData(actual)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .addTag(TAG).addTag("account:${data.getString("account").orEmpty()}").addTag("label:$label").build()
+                .addTag(TAG).addTag("account:${data.getString("account").orEmpty()}").addTag("label:$label")
+            if(key!=null) builder.addTag("recovery:$key")
+            val request=builder.build()
+            if(key!=null) {
+                TransferRecovery(context).save(RecoverableDownload(key,data.getString("account").orEmpty(),
+                    data.getString("uri").orEmpty(),label,data.getString("pick").orEmpty(),data.getString("fid").orEmpty(),
+                    data.getLong("size",-1),request.id.toString()))
+            }
             WorkManager.getInstance(context).enqueue(request)
             return request.id
         }

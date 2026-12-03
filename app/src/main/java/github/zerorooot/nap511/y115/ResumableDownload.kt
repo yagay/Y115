@@ -39,8 +39,8 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
                 throw IOException("已完成的本地文件已变化，请重新选择保存位置")
             }
             if (saved != null && actual != bytes) throw IOException("本地部分文件已变化，请重新选择保存位置")
-            if (saved == null && checkpoint?.started() == true && actual > 0)
-                throw IOException("本地部分文件缺少有效断点，请重新选择保存位置")
+            if (saved == null && actual > 0)
+                throw IOException("本地文件缺少有效断点，请重新选择保存位置")
             val seekable = try { Os.lseek(fd,bytes,OsConstants.SEEK_SET); true } catch (_: Exception) { false }
             if (!seekable) throw IOException("此文件提供器不支持可定位写入，请选择本地存储")
             if (saved == null) { checkpoint?.markStarted(); Os.ftruncate(fd,0); checkpoint?.clear() }
@@ -65,12 +65,12 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
                         if (res.code == 206) {
                             val total = DownloadRangePolicy.validatedTotal(res.header("Content-Range"),bytes,validator,etag,knownTotal,res.body.contentLength())
                             if (!resume || total == null) {
-                                validator = null
-                                throw IOException("断点文件已变化，将重新下载")
+                                throw IOException("断点文件已变化，请重新选择保存位置")
                             }
                             knownTotal = total
                             Os.lseek(fd,bytes,OsConstants.SEEK_SET)
                         } else if (res.code == 200) {
+                            if (resume) throw IOException("服务器不接受原断点，请重新选择保存位置")
                             Os.lseek(fd,0,OsConstants.SEEK_SET); Os.ftruncate(fd,0); bytes = 0L
                             val size = res.body.contentLength()
                             if (expected >= 0 && size >= 0 && expected != size) throw IOException("下载文件大小不匹配")
@@ -116,6 +116,7 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
                     if (checkpoint != null && validator != null && bytes > 0) {
                         out.flush(); out.fd.sync(); checkpoint.write(bytes,validator!!,knownTotal)
                     } else checkpoint?.clear()
+                    if (e.message.orEmpty().contains("重新选择保存位置")) throw e
                     lastFailure = e
                     if (attempt < 3) { onProgress(bytes,knownTotal,attempt); delay(attempt * 1000L) }
                 }

@@ -24,5 +24,6 @@ class TransferCheckpoint(context: Context, private val id: String) {
             check(prefs.edit().putLong("$id.bytes",bytes).putString("$id.tag",tag).putLong("$id.total",total).commit()) { "断点记录保存失败" }
         }
     }
+    fun forget() { prefs.edit().remove("$id.started").remove("$id.complete").remove("$id.bytes").remove("$id.tag").remove("$id.total").commit() }
     fun clear() { prefs.edit().remove("$id.bytes").remove("$id.tag").remove("$id.total").commit() }
 }

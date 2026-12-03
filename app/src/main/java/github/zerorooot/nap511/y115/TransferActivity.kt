@@ -35,6 +35,9 @@ class TransferActivity : ComponentActivity() {
     private var account by mutableStateOf("")
     private var jobs by mutableStateOf(emptyList<WorkInfo>())
     private val manager by lazy { WorkManager.getInstance(this) }
+    private val recovery by lazy { TransferRecovery(this) }
+    private var filter by mutableStateOf("全部")
+    private var acting by mutableStateOf(false)
     private val choices by lazy {
         try { Gson().fromJson<List<BatchFile>>(intent.getStringExtra("batch"),object:TypeToken<List<BatchFile>>(){}.type) ?: emptyList() }
         catch(_:Exception) { emptyList<BatchFile>() }
@@ -91,7 +94,7 @@ class TransferActivity : ComponentActivity() {
         lifecycleScope.launch {
             account = settings.settingUiStateFlow.first { it.isLoaded }.uid
             manager.getWorkInfosByTagLiveData(TransferWorker.TAG).observe(this@TransferActivity) { list ->
-                jobs = list.orEmpty().filter { account.isNotBlank() && "account:$account" in it.tags }
+                jobs = list.orEmpty().filter { account.isNotBlank() && "account:$account" in it.tags && recovery.visible(it) }
             }
         }
         setContent { Nap511Theme {
@@ -107,8 +110,19 @@ class TransferActivity : ComponentActivity() {
                         else download.launch(intent.getStringExtra("name") ?: "download")
                     }) { Text(if(intent.hasExtra("cid")) "选择上传文件" else if(choices.isNotEmpty()) "批量下载 ${choices.size} 个文件" else "选择保存位置") }
                     Text("传输由系统后台任务管理；下载可安全重试，上传结果未知时不会重复提交。",style=MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                        listOf("全部","进行中","完成","失败").forEach { mode ->
+                            FilterChip(selected=filter==mode,onClick={filter=mode},label={Text(mode)})
+                        }
+                    }
+                    val visible=jobs.filter { when(filter) {
+                        "进行中" -> !it.state.isFinished
+                        "完成" -> it.state==WorkInfo.State.SUCCEEDED
+                        "失败" -> it.state==WorkInfo.State.FAILED || it.state==WorkInfo.State.CANCELLED
+                        else -> true
+                    } }
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        items(jobs.sortedBy { if(it.state.isFinished) 1 else 0 },key={it.id.toString()}) { work ->
+                        items(visible.sortedBy { if(it.state.isFinished) 1 else 0 },key={it.id.toString()}) { work ->
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                                     Text(work.tags.firstOrNull { it.startsWith("label:") }?.removePrefix("label:") ?: "文件")
@@ -127,7 +141,26 @@ class TransferActivity : ComponentActivity() {
                                         if(total>0) LinearProgressIndicator(progress={ (bytes.toDouble()/total).toFloat().coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
                                         else LinearProgressIndicator(Modifier.fillMaxWidth())
                                     }
-                                    if(!work.state.isFinished) TextButton(onClick={manager.cancelWorkById(work.id)}) { Text("取消任务") }
+                                    Row {
+                                        if(!work.state.isFinished) TextButton(onClick={manager.cancelWorkById(work.id)}) { Text("取消任务") }
+                                        if(work.state in listOf(WorkInfo.State.FAILED,WorkInfo.State.CANCELLED) &&
+                                            recovery.forWork(work,account)!=null) TextButton(enabled=!acting,onClick={
+                                            acting=true
+                                            lifecycleScope.launch {
+                                                try { recovery.retry(work,account); status="已重新排队，将验证原断点" }
+                                                catch(e:CancellationException){throw e} catch(_:Exception){status="无法恢复该任务"}
+                                                finally{acting=false}
+                                            }
+                                        }) { Text("继续下载") }
+                                        if(work.state.isFinished) TextButton(enabled=!acting,onClick={
+                                            acting=true
+                                            lifecycleScope.launch {
+                                                try { recovery.remove(work,account); jobs=jobs.filterNot{it.id==work.id}; status="已移除本地记录" }
+                                                catch(e:CancellationException){throw e} catch(_:Exception){status="任务尚未结束或无法移除"}
+                                                finally{acting=false}
+                                            }
+                                        }) { Text("移除记录") }
+                                    }
                                 }
                             }
                         }
