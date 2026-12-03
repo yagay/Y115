@@ -80,7 +80,7 @@ class DefaultAuthRepository(
                 }
 
                 val bodyStr = response.body.string()
-                XLog.v("checkLogin avatarResp: $bodyStr")
+                // Do not log raw login responses or account identifiers.
 
                 val type = object : TypeToken<Base115Response<AvatarBean>>() {}.type
                 val result = gson.fromJson<Base115Response<AvatarBean>>(bodyStr, type)
@@ -98,7 +98,7 @@ class DefaultAuthRepository(
                 settingsRepository.saveData(ConfigKeyUtil.COOKIE, cookie)
                 settingsRepository.saveData(ConfigKeyUtil.UID, avatarBean.userId)
                 settingsRepository.saveData(ConfigKeyUtil.AVATAR_BEAN, gson.toJson(avatarBean))
-                XLog.d("DefaultAuthRepository: checkLogin successful for userId ${avatarBean.userId}")
+                XLog.d("DefaultAuthRepository: login validated")
 
                 avatarBean
             }

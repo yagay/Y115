@@ -167,3 +167,6 @@
 # -------------------------------------------------------------------------
 # 完整保留 Worker 类名与构造器，防止因类名混淆导致持久化在 SQLite 中的任务在跨版本升级后抛出 ClassNotFoundException
 -keep class * extends androidx.work.ListenableWorker { *; }
+
+# libtorrent4j native SWIG JNI bridge
+-keep class org.libtorrent4j.swig.** { *; }

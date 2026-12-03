@@ -60,6 +60,9 @@ class MagnetActivity : ComponentActivity() {
     private var job: Job? = null
     private val prefs by lazy { getSharedPreferences("y115_filter", 0) }
     private var expectedSeedHash = ""
+    private var dhtConsentLink by mutableStateOf<String?>(null)
+    private var localMetadata by mutableStateOf<LocalMagnetMetadata?>(null)
+    private var metadataBusy by mutableStateOf(false)
     private var cachedTorrent by mutableStateOf<TorrentFileBean?>(null)
     private var matchingTasks by mutableStateOf(emptyList<PreviewTaskState>())
     private var showMatches by mutableStateOf(false)
@@ -166,6 +169,26 @@ class MagnetActivity : ComponentActivity() {
         }
         message = "$status · 已发现 ${entries.size} 个文件" +
             if (scan.truncated) "（达到扫描上限）" else ""
+    }
+    private fun fetchMetadata(link:String) = runTask {
+        check(account.isNotBlank() && UserSessionManager.uid==account) { "请先登录115" }
+        metadataBusy=true
+        message="DHT解析中：只获取种子元数据，不提交115离线任务"
+        try {
+            localMetadata=MagnetMetadataResolver(this@MagnetActivity,repo).fetch(link)
+            message="已验证磁力元数据，等待确认上传种子"
+            DiagnosticReport.event(this@MagnetActivity,"magnet","dht_hit")
+        } catch(e:CancellationException) { message="已取消解析";throw e }
+        catch(e:Exception) {
+            message=e.message ?: "DHT解析失败"
+            DiagnosticReport.event(this@MagnetActivity,"magnet","dht_failed")
+        } finally {metadataBusy=false}
+    }
+    private fun uploadMetadata(metadata:LocalMagnetMetadata) = runTask {
+        localMetadata=null
+        message="上传已验证种子并读取115文件清单"
+        cachedTorrent=MagnetMetadataResolver(this@MagnetActivity,repo).uploadAndResolve(metadata,account,dest)
+        message="请选择需要离线的文件"
     }
     private fun inspectMagnet(link:String) = runTask {
         val hash=MagnetIdentity.hash(link)
@@ -293,6 +316,7 @@ class MagnetActivity : ComponentActivity() {
             Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (metadataBusy) TextButton(onClick={job?.cancel()}){Text("取消DHT解析")}
                 if (record == null) {
                     OutlinedTextField(value = input, onValueChange = { input = it }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
@@ -307,6 +331,7 @@ class MagnetActivity : ComponentActivity() {
                     }) { Text("账号验证") }
                     if (links.size == 1) {
                         Button(onClick = { inspectMagnet(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("查询已有资源 / 预解析") }
+                        OutlinedButton(onClick={dhtConsentLink=links.first()},enabled=!busy && account.isNotBlank() && MagnetIdentity.hash(links.first()).isNotBlank()){Text("DHT解析 · 提交前过滤（实验）")}
                         OutlinedButton(onClick = { submit(links.first()) }, enabled = !busy && account.isNotBlank()) { Text("云下载后过滤（新建任务）") }
                         OutlinedButton(enabled = !busy && MagnetIdentity.hash(links.first()).isNotBlank(), onClick = {
                             expectedSeedHash = MagnetIdentity.hash(links.first())
@@ -327,6 +352,7 @@ class MagnetActivity : ComponentActivity() {
                                 Text(link.take(90),style=MaterialTheme.typography.bodySmall)
                                 Row {
                                     TextButton(enabled = !busy && account.isNotBlank(), onClick = { inspectMagnet(link) }) { Text("查询") }
+                                    TextButton(enabled=!busy && account.isNotBlank() && MagnetIdentity.hash(link).isNotBlank(),onClick={dhtConsentLink=link}){Text("DHT解析")}
                                     TextButton(enabled = !busy && account.isNotBlank(), onClick = { submit(link) }) { Text("云下载") }
                                 }
                             }
@@ -419,6 +445,18 @@ class MagnetActivity : ComponentActivity() {
             text = { Text("不会删除网盘目录或取消云下载。再次提交同一磁力可能消耗配额，请先检查现有任务。") },
             confirmButton = { TextButton(onClick = { store.remove(item); updateRecords(); forgetRecord = null }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
+        dhtConsentLink?.let { link ->
+            AlertDialog(onDismissRequest={dhtConsentLink=null},title={Text("连接BT网络解析磁力？")},
+                text={Text("会连接DHT及对等节点，你的公网IP可能被其他节点看到。只获取元数据，不下载媒体、不提交115离线任务。最多等待45秒。仅使用你有权访问的资源。")},
+                confirmButton={TextButton(onClick={dhtConsentLink=null;fetchMetadata(link)}){Text("开始解析")}},
+                dismissButton={TextButton(onClick={dhtConsentLink=null}){Text("取消")}})
+        }
+        localMetadata?.let { metadata ->
+            AlertDialog(onDismissRequest={localMetadata=null},title={Text("已获取并验证种子")},
+                text={Text("共 ${metadata.files} 个文件 · ${metadata.size/1048576} MiB。上传种子后由115返回可选择的文件索引，不会直接提交离线任务。")},
+                confirmButton={TextButton(enabled=!busy,onClick={uploadMetadata(metadata)}){Text("上传并选择文件")}},
+                dismissButton={TextButton(onClick={localMetadata=null}){Text("取消")}})
+        }
         cachedTorrent?.let { bean ->
             github.zerorooot.nap511.ui.dialog.CreateSelectTorrentFileDialog(bean) { hash,path,wanted ->
                 cachedTorrent=null

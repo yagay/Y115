@@ -181,6 +181,9 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.gif)
     implementation(libs.retrofit)
+    // Explicit metadata-only DHT support; ARM64 native runtime.
+    implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
+    implementation("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39")
 //json to bean
     implementation(libs.okhttp)
     implementation(libs.converter.gson)

@@ -48,6 +48,8 @@ class LoginViewModel @Inject constructor(
                             .onSuccess {
                                 //因为checkLogin里已经设置了
                                 jsonObject.remove(ConfigKeyUtil.AVATAR_BEAN)
+                                jsonObject.remove(ConfigKeyUtil.UID)
+                                jsonObject.remove(ConfigKeyUtil.COOKIE)
                                 jsonObject.entrySet().forEach { (key, element) ->
                                     if (element.isJsonPrimitive) {
                                         val primitive = element.asJsonPrimitive
@@ -77,8 +79,7 @@ class LoginViewModel @Inject constructor(
                     } catch (e: Exception) {
                         toastProvider.showToast("解析配置失败")
                         XLog.e(
-                            "LoginScreen LoginCredential.ConfigFile jsonString ${credential.rawJson}",
-                            e
+                            "LoginScreen: invalid configuration file"
                         )
                         false
                     }
