@@ -12,12 +12,13 @@ import java.io.IOException
  * On any mismatch, discard the prefix and open the original request unchanged.
  */
 @OptIn(UnstableApi::class)
-class PrefixDataSource(private val normal:DataSource.Factory,private val quiet:DataSource.Factory):DataSource {
+class PrefixDataSource(private val normal:DataSource.Factory,private val quiet:DataSource.Factory,
+    private val onReuse:()->Unit={}):DataSource {
     private var source:DataSource?=null
     private var entry:PlaybackPrefix.Entry?=null
     private var pos=0
     private var end=0
-    private var url:String?=null
+    private var reported=false
     private val listeners=mutableListOf<TransferListener>()
     override fun addTransferListener(transferListener:TransferListener){
         listeners.add(transferListener);source?.addTransferListener(transferListener)
@@ -26,7 +27,7 @@ class PrefixDataSource(private val normal:DataSource.Factory,private val quiet:D
     private fun header(ds:DataSource,key:String)=ds.responseHeaders.entries.firstOrNull{it.key.equals(key,true)}?.value?.firstOrNull()
     override fun open(dataSpec:DataSpec):Long {
         val address=dataSpec.uri.toString()
-        url=address
+        reported=false
         val cached=if(dataSpec.httpMethod==DataSpec.HTTP_METHOD_GET&&dataSpec.uriPositionOffset==0L&&
             !dataSpec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP)&&dataSpec.httpRequestHeaders.keys.none{it.equals("Range",true)||it.equals("If-Range",true)})
             PlaybackPrefix.lookup(address) else null
@@ -37,8 +38,8 @@ class PrefixDataSource(private val normal:DataSource.Factory,private val quiet:D
                 source=ds
                 try{
                     val rest=dataSpec.subrange(take.toLong()).withAdditionalHeaders(mapOf("If-Range" to cached.tag,"Accept-Encoding" to "identity"))
-                    val opened=ds.open(rest)
-                    if(cached.session.valid()&&PrefixPolicy.join(header(ds,"Content-Range"),header(ds,"ETag"),header(ds,"Content-Encoding"),
+                    ds.open(rest)
+                    if(cached.session.valid()&&ds.uri?.toString()==cached.finalUrl&&PrefixPolicy.join(header(ds,"Content-Range"),header(ds,"ETag"),header(ds,"Content-Encoding"),
                         cached.tag,cached.total,rest.position,rest.length)){
                         entry=cached;pos=dataSpec.position.toInt();end=pos+take
                         return if(dataSpec.length>=0)dataSpec.length else cached.total-dataSpec.position
@@ -58,13 +59,18 @@ class PrefixDataSource(private val normal:DataSource.Factory,private val quiet:D
         if(cached!=null&&pos<end){
             val n=minOf(length,end-pos)
             cached.bytes.copyInto(buffer,offset,pos,pos+n);pos+=n
+            if(!reported){reported=true;runCatching{onReuse()}}
             return n
         }
         return source?.read(buffer,offset,length)?:-1
     }
     override fun getUri():Uri?=source?.uri
-    override fun getResponseHeaders():Map<String,List<String>> = source?.responseHeaders.orEmpty()
+    override fun getResponseHeaders():Map<String,List<String>> {
+        val headers=source?.responseHeaders.orEmpty()
+        // Underlying headers describe only the continuation request, not the combined stream.
+        return if(entry==null)headers else headers.filterKeys{!it.equals("Content-Range",true)&&!it.equals("Content-Length",true)}
+    }
     override fun close(){
-        try{source?.close()}finally{source=null;entry=null;pos=0;end=0;url=null}
+        try{source?.close()}finally{source=null;entry=null;pos=0;end=0;reported=false}
     }
 }

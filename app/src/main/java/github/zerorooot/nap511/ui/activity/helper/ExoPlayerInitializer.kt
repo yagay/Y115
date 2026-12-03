@@ -18,6 +18,7 @@ object ExoPlayerInitializer {
 
     fun initGSYExoPlayerWithOkHttp(
         prefixEnabled:Boolean=false,
+        onPrefixUsed:()->Unit={},
         onErrorInterceptor: (url: String, contentType: MediaType, errorBody: String) -> Boolean
     ) {
         val baseClient = OkHttpClient.Builder()
@@ -65,8 +66,8 @@ object ExoPlayerInitializer {
                 }
                 val normal=factory(customOkHttpClient)
                 if(!prefixEnabled)return normal
-                val quiet=factory(baseClient)
-                return DataSource.Factory { github.zerorooot.nap511.y115.PrefixDataSource(normal,quiet) }
+                val quiet=factory(baseClient.newBuilder().followSslRedirects(false).build())
+                return DataSource.Factory { github.zerorooot.nap511.y115.PrefixDataSource(normal,quiet,onPrefixUsed) }
             }
 
             @OptIn(UnstableApi::class)

@@ -17,7 +17,7 @@ import kotlin.coroutines.resume
 
 /** Process-only media prefix cache: no disk, no extra player and no cloud mutations. */
 object PlaybackPrefix {
-    class Entry(val bytes:ByteArray,val total:Long,val tag:String,val session:SessionGuard)
+    class Entry(val bytes:ByteArray,val total:Long,val tag:String,val finalUrl:String,val session:SessionGuard)
     private val cache=ExpiringCache<String,Entry>(2,30000L,SystemClock::elapsedRealtime)
     private val lock=Mutex()
     private val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS)
@@ -72,7 +72,7 @@ object PlaybackPrefix {
                                     pos+=n
                                 }
                             }
-                            if(pos==size&&session.valid())Entry(bytes,range.total,res.header("ETag")!!,session) else null
+                            if(pos==size&&session.valid())Entry(bytes,range.total,res.header("ETag")!!,res.request.url.toString(),session) else null
                         }
                     }catch(_:Exception){null}
                     if(cont.isActive)cont.resume(value)
