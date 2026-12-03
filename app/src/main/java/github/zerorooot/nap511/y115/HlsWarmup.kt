@@ -22,7 +22,7 @@ object HlsWarmup {
         val age:Long,val received:Long,val freshness:Long,val session:SessionGuard)
     private val cache=ExpiringCache<String,Payload>(2,30000L,SystemClock::elapsedRealtime)
     private val lock=Mutex()
-    private val client=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    private val client=OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("hls")).followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(5,TimeUnit.SECONDS).readTimeout(5,TimeUnit.SECONDS)
         .callTimeout(8,TimeUnit.SECONDS).build()
     private fun trusted(url:HttpUrl)=url.host=="115.com"||url.host.endsWith(".115.com")

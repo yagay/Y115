@@ -165,7 +165,7 @@ class OpenPlatform(context:Context){
     }
     companion object{
         private val lock=Mutex()
-        private val client=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        private val client=OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("openapi")).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).connectTimeout(10,TimeUnit.SECONDS).readTimeout(35,TimeUnit.SECONDS)
             .callTimeout(40,TimeUnit.SECONDS).build()
     }

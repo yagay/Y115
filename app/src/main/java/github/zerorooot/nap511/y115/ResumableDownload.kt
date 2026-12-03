@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 
 /** Foreground, bounded retry; only resume an entity whose strong ETag and byte range match. */
 class ResumableDownload(private val context: Context, private val repo: FileRepository) {
-    private val client = OkHttpClient.Builder().connectTimeout(30,TimeUnit.SECONDS).readTimeout(45,TimeUnit.SECONDS)
+    private val client = OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("download")).connectTimeout(30,TimeUnit.SECONDS).readTimeout(45,TimeUnit.SECONDS)
         .addNetworkInterceptor { chain ->
             val r = chain.request()
             val trusted = r.url.isHttps && (r.url.host == "115.com" || r.url.host.endsWith(".115.com"))

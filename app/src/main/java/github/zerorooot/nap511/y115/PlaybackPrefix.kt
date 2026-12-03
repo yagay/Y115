@@ -20,7 +20,7 @@ object PlaybackPrefix {
     class Entry(val bytes:ByteArray,val total:Long,val tag:String,val finalUrl:String,val session:SessionGuard)
     private val cache=ExpiringCache<String,Entry>(2,30000L,SystemClock::elapsedRealtime)
     private val lock=Mutex()
-    private val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS)
+    private val client=OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("prefix")).connectTimeout(8,TimeUnit.SECONDS)
         .readTimeout(8,TimeUnit.SECONDS).callTimeout(10,TimeUnit.SECONDS).retryOnConnectionFailure(false)
         .addNetworkInterceptor { chain ->
             val r=chain.request()

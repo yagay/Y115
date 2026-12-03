@@ -11,7 +11,7 @@ object NetworkClient {
      * 用于核心业务 API 与数据仓库交互，共享连接池 (ConnectionPool)、线程池 (Dispatcher) 和 TLS 状态。
      */
     val sharedOkHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("api"))
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -32,7 +32,7 @@ object NetworkClient {
         }
         val connectionPool = ConnectionPool(20, 2, TimeUnit.MINUTES)
 
-        OkHttpClient.Builder()
+        OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("api"))
             .dispatcher(dispatcher)
             .connectionPool(connectionPool)
             .connectTimeout(15, TimeUnit.SECONDS)

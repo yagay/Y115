@@ -76,7 +76,7 @@ class OneOneFiveAuthManager {
         }
     }
 
-    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+    val okHttpClient: OkHttpClient = OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("login"))
         .cookieJar(cookieJar)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)

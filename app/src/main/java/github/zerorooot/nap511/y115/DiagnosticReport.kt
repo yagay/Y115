@@ -13,6 +13,7 @@ object DiagnosticReport {
     private val lock=Any()
     fun event(context:Context,section:String,state:String) {
         if(section !in sections || state !in states)return
+        UnifiedLog.event(section,state)
         synchronized(lock) {
             val prefs=context.applicationContext.getSharedPreferences("y115_diagnostic_events",0)
             val old=runCatching{JSONArray(prefs.getString("events","[]"))}.getOrElse{JSONArray()}

@@ -22,7 +22,7 @@ object ExoPlayerInitializer {
         onHlsUsed:()->Unit={},
         onErrorInterceptor: (url: String, contentType: MediaType, errorBody: String) -> Boolean
     ) {
-        val baseClient = OkHttpClient.Builder()
+        val baseClient = OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("media"))
             .addNetworkInterceptor { chain ->
                 val req = chain.request()
                 val trusted = req.url.isHttps && (req.url.host == "115.com" || req.url.host.endsWith(".115.com"))
