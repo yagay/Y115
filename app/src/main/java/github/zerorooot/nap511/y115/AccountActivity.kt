@@ -100,6 +100,9 @@ class AccountActivity:ComponentActivity() {
                 OutlinedTextField(value=credential,onValueChange={credential=it},label={Text("新增或更新账号 Cookie")},
                     visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth(),enabled=!busy,singleLine=true)
                 Button(onClick=::add,enabled=!busy&&credential.isNotBlank()){Text("验证并保存")}
+                OutlinedButton(enabled=!busy&&active.isNotBlank(),onClick={
+                    startActivity(android.content.Intent(this@AccountActivity,OpenAuthorizationActivity::class.java))
+                }){Text("115开放平台授权")}
                 Text("账号切换会关闭当前页面和内存会话。请先结束后台任务；各账号保留独立离线目录。",style=MaterialTheme.typography.bodySmall)
                 LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     items(profiles,key={it.uid}){item->

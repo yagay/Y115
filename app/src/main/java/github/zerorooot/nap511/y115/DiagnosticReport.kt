@@ -9,7 +9,7 @@ import org.json.JSONObject
 
 object DiagnosticReport {
     private val sections=setOf("magnet","player","transfer")
-    private val states=setOf("existing_task","managed_hit","existing_playable","seed_hit","metadata_unavailable","dht_hit","dht_failed","selected_submit","prepared","prefix_ready","prefix_hit","hls_ready","hls_hit","hls_skipped","play_error","download_complete","upload_complete","upload_verified","upload_skipped","failed","retry","cancelled")
+    private val states=setOf("existing_task","managed_hit","existing_playable","seed_hit","metadata_unavailable","dht_hit","dht_failed","selected_submit","prepared","prefix_ready","prefix_hit","hls_ready","hls_hit","hls_skipped","play_error","download_complete","upload_complete","instant_complete","upload_verified","upload_skipped","failed","retry","cancelled")
     private val lock=Any()
     fun event(context:Context,section:String,state:String) {
         if(section !in sections || state !in states)return

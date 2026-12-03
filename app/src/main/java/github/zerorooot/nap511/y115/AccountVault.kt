@@ -82,6 +82,23 @@ class AccountVault(context:Context) {
             profiles.put(uid,p);write(root)
         }
     }
+    fun openGrant(uid:String):OpenGrant?=synchronized(lock){
+        val p=profile(read(),uid)?.optJSONObject("openGrant")?:return@synchronized null
+        OpenGrant(uid,p.getString("appId"),p.getString("access"),p.getString("refresh"),p.getLong("expiresAt"),p.optBoolean("refreshPending"))
+    }
+    fun saveOpenGrant(grant:OpenGrant)=synchronized(lock){
+        require(grant.uid.isNotBlank()&&grant.appId.isNotBlank()&&grant.access.isNotBlank()&&grant.refresh.isNotBlank())
+        val root=read()
+        val p=profile(root,grant.uid)?:error("请先保存当前账号")
+        p.put("openGrant",JSONObject().put("appId",grant.appId).put("access",grant.access)
+            .put("refresh",grant.refresh).put("expiresAt",grant.expiresAt).put("refreshPending",grant.refreshPending))
+        write(root)
+    }
+    fun removeOpenGrant(uid:String)=synchronized(lock){
+        val root=read()
+        profile(root,uid)?.remove("openGrant")
+        write(root)
+    }
     fun remove(uid:String) = synchronized(lock){
         val root=read()
         check(root.optString("switchTo")!=uid){"账号正在切换"}

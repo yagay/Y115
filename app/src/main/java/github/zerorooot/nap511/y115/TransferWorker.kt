@@ -138,6 +138,14 @@ class TransferWorker @AssistedInject constructor(
                     }
                     check(UserSessionManager.uid==account && !AccountRuntime.switching.get())
                     check(marker.edit().putBoolean(id.toString(),true).commit())
+                    if(inputData.getBoolean("openInstant",false)){
+                        setProgress(workDataOf("message" to "正在请求开放平台秒传","bytes" to 0L,"total" to total))
+                        val completed=OpenPlatform(applicationContext).instant(account,cid,title,fingerprint,source)
+                        if(!completed)return failure("服务器未命中秒传，需要普通上传；请核实目标目录后手动选择普通上传")
+                        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(cid)
+                        DiagnosticReport.event(applicationContext,"transfer","instant_complete")
+                        return Result.success(workDataOf("message" to "115开放平台确认秒传成功","bytes" to total))
+                    }
                     setProgress(workDataOf("message" to "正在上传","bytes" to 0L,"total" to total))
                     val result=try { repo.uploadStream(total,cid,title,resolver.getType(uri) ?: "application/octet-stream",
                         { VerifiedUploadSource(source(),fingerprint) }) { bytes,size ->

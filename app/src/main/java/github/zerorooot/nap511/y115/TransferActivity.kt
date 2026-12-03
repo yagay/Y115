@@ -34,6 +34,8 @@ class TransferActivity : ComponentActivity() {
     @Inject lateinit var fileRepository: github.zerorooot.nap511.data.repository.FileRepository
     private val verification by lazy {UploadVerification(this,fileRepository)}
     private var skipIdentical by mutableStateOf(false)
+    private var openInstant by mutableStateOf(false)
+    private var openLinked by mutableStateOf(false)
     private var verifiedJobs by mutableStateOf(emptySet<String>())
     private var status by mutableStateOf("请选择本地文件或保存位置")
     private var account by mutableStateOf("")
@@ -73,7 +75,7 @@ class TransferActivity : ComponentActivity() {
                     contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     val name = withContext(Dispatchers.IO) { displayName(uri) }
                     TransferWorker.enqueue(this@TransferActivity,workDataOf("type" to "upload","account" to account,"uri" to uri.toString(),
-                        "cid" to (intent.getStringExtra("cid") ?: "0"),"name" to name,"skipIdentical" to skipIdentical),name)
+                        "cid" to (intent.getStringExtra("cid") ?: "0"),"name" to name,"skipIdentical" to skipIdentical,"openInstant" to openInstant),name)
                     queued++
                 } catch(e: CancellationException) { throw e } catch(e: Exception) { status = "部分文件无法加入队列：${e.message.orEmpty()}" }
             }
@@ -98,6 +100,7 @@ class TransferActivity : ComponentActivity() {
         lifecycleScope.launch {
             if(!AccountRuntime.awaitReady()){status="账号初始化或切换中";return@launch}
             account = settings.settingUiStateFlow.first { it.isLoaded }.uid
+            openLinked=withContext(Dispatchers.IO){runCatching{AccountVault(this@TransferActivity).openGrant(account)?.let{!it.refreshPending}==true}.getOrDefault(false)}
             manager.getWorkInfosByTagLiveData(TransferWorker.TAG).observe(this@TransferActivity) { list ->
                 jobs = list.orEmpty().filter { account.isNotBlank() && "account:$account" in it.tags && recovery.visible(it) }
             }
@@ -111,6 +114,10 @@ class TransferActivity : ComponentActivity() {
                     if(intent.hasExtra("cid")) Row {
                         Checkbox(checked=skipIdentical,onCheckedChange={skipIdentical=it})
                         Text("跳过目标目录中同名、同大小、SHA-1相同的文件",modifier=Modifier.padding(top=12.dp))
+                    }
+                    if(intent.hasExtra("cid")&&openLinked) Row {
+                        Checkbox(checked=openInstant,onCheckedChange={openInstant=it})
+                        Text("开放平台秒传试验（未命中则停止，不自动普通上传）",modifier=Modifier.padding(top=12.dp))
                     }
                     if(!intent.getBooleanExtra("center",false)) Button(enabled=account.isNotBlank(),onClick={
                         if(intent.hasExtra("cid")) upload.launch(arrayOf("*/*"))
