@@ -129,7 +129,13 @@ class MagnetActivity : ComponentActivity() {
         if (lastTaskCheck == 0L || now - lastTaskCheck >= 15000) {
             lastTaskCheck = now
             try {
+                val previousType = cloudState?.type
                 cloudState = service.taskState(item)
+                if (cloudState?.type == OfflineTaskType.CompletedList && previousType != OfflineTaskType.CompletedList) {
+                    val finalScan = service.scan(item)
+                    entries = finalScan.files
+                    applySelection()
+                }
                 if (!item.submitted && cloudState != null) {
                     record = item.copy(submitted = true, touched = System.currentTimeMillis()).also(store::put)
                 }

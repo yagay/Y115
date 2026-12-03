@@ -48,15 +48,12 @@ class ResumableDownload(private val context: Context, private val repo: FileRepo
                     if (resume) request.header("Range","bytes=$bytes-").header("If-Range",validator!!)
                     client.newCall(request.build()).execute().use { res ->
                         if (!res.isSuccessful) throw IOException("下载 HTTP ${res.code}")
-                        val etag = res.header("ETag")?.takeIf { it.startsWith("\"") && it.endsWith("\"") }
+                        if (!res.header("Content-Encoding").orEmpty().let { it.isBlank() || it.equals("identity",true) })
+                            throw IOException("服务器未返回原始字节流")
+                        val etag = DownloadRangePolicy.strongTag(res.header("ETag"))
                         if (res.code == 206) {
-                            val range = Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(res.header("Content-Range").orEmpty())
-                                ?: throw IOException("服务器返回无效断点范围")
-                            val start = range.groupValues[1].toLong()
-                            val end = range.groupValues[2].toLong()
-                            val total = range.groupValues[3].toLong()
-                            if (!resume || start != bytes || etag != validator || total <= end || end < start ||
-                                (knownTotal > 0 && knownTotal != total)) {
+                            val total = DownloadRangePolicy.validatedTotal(res.header("Content-Range"),bytes,validator,etag,knownTotal,res.body.contentLength())
+                            if (!resume || total == null) {
                                 validator = null
                                 throw IOException("断点文件已变化，将重新下载")
                             }

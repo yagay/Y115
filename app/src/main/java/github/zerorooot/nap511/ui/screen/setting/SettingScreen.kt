@@ -100,7 +100,7 @@ data class SettingCategoryData(
 val SETTING_CATEGORIES = listOf(
     SettingCategoryData("账号与安全", "用户ID、Cookie、安全操作密钥", Icons.Default.AccountCircle),
     SettingCategoryData("下载与Aria2", "Aria2 RPC、离线下载保存目录", Icons.Default.CloudDownload),
-    SettingCategoryData("播放与媒体", "自动旋转、视频解析模式、缓冲提示", Icons.Default.PlayCircle),
+    SettingCategoryData("播放与媒体", "原文件画质、自动重试、缓冲提示", Icons.Default.PlayCircle),
     SettingCategoryData("大屏与扩展", "自适应网格总开关、单列最小宽度", Icons.Default.AspectRatio),
     SettingCategoryData("文件与缓存", "搜索模式、缓存清理、自动刷新", Icons.Default.Folder),
     SettingCategoryData("界面与体验", "动态取色、亮暗主题、FAB 位置", Icons.Default.Palette),

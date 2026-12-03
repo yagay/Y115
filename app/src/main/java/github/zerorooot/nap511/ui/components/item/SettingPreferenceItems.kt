@@ -179,8 +179,8 @@ fun LazyListScope.mediaPlaybackPreferenceItems(
     }
     item {
         SwitchPreferenceItem(
-            title = "视频解析模式",
-            summary = "开启：通过 API 获取播放链接（稳定但稍慢）；关闭：直接请求视频链接（更快但可能失效）",
+            title = "优先使用转码视频",
+            summary = "默认关闭：优先原文件画质，失败时回退至115转码；开启：直接使用转码流",
             checked = uiState.videoLinkMode,
             onCheckedChange = { onSaveConfig(ConfigKeyUtil.VIDEO_LINK_MODE, it) }
         )
@@ -203,10 +203,9 @@ fun LazyListScope.mediaPlaybackPreferenceItems(
     }
     item {
         SwitchPreferenceItem(
-            title = "自动跳转重试",
-            summary = "未开启“视频解析模式”时生效。若播放提示“视频地址错误”，自动重新解析并获取正确链接",
+            title = "播放失败自动重试",
+            summary = "重新解析播放地址，每部视频最多重试两次，并尝试恢复进度",
             checked = uiState.autoJumpRetry,
-            enabled = !uiState.videoLinkMode,
             onCheckedChange = { onSaveConfig(ConfigKeyUtil.AUTO_JUMP_RETRY, it) }
         )
     }

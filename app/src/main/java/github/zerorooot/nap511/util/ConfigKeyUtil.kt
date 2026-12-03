@@ -55,13 +55,12 @@ class ConfigKeyUtil {
         const val AUTO_ROTATE = "autoRotate"
 
         /**
-         * 开启后，每次播放将实时请求 API 接口获取最新有效的视频链接，确保高可用性，但会引入额外加载等待时间。
-         * 关闭后，将使用本地预置规则快速生成播放链接，响应极快，但链接存在一定失效风险，可能偶尔无法播放。
+         * 开启后优先115转码流；关闭后优先原文件地址，失败时回退转码。
          */
         const val VIDEO_LINK_MODE = "videoLinkMode"
 
         /**
-         * 当未开启“视频解析模式”且播放视频提示“视频地址错误”时，自动重新解析获取正确链接
+         * 任一模式播放失败时有限次重新解析播放地址
          */
         const val AUTO_JUMP_RETRY = "autoJumpRetry"
 
