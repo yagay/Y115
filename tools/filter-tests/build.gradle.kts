@@ -7,11 +7,11 @@ kotlin {
     sourceSets {
         main {
             kotlin.srcDir("../../app/src/main/java/github/zerorooot/nap511/y115")
-            kotlin.include("MagnetFilter.kt", "MagnetIdentity.kt", "DownloadRangePolicy.kt", "TorrentInfoHash.kt", "UploadStreamPolicy.kt", "UploadFingerprint.kt", "VerifiedUploadSource.kt", "ExpiringCache.kt", "SelectionPolicy.kt", "OfflineQueuePolicy.kt", "DirectoryScope.kt", "PrefixPolicy.kt", "MagnetRoutePolicy.kt")
+            kotlin.include("MagnetFilter.kt", "MagnetIdentity.kt", "DownloadRangePolicy.kt", "TorrentInfoHash.kt", "UploadStreamPolicy.kt", "UploadFingerprint.kt", "VerifiedUploadSource.kt", "ExpiringCache.kt", "SelectionPolicy.kt", "OfflineQueuePolicy.kt", "DirectoryScope.kt", "PrefixPolicy.kt", "MagnetRoutePolicy.kt", "HlsWarmPolicy.kt")
         }
         test {
             kotlin.srcDir("../../app/src/test/java/github/zerorooot/nap511/y115")
-            kotlin.include("MagnetFilterTest.kt", "MagnetIdentityTest.kt", "DownloadRangePolicyTest.kt", "TorrentInfoHashTest.kt", "UploadStreamPolicyTest.kt", "UploadFingerprintTest.kt", "ExpiringCacheTest.kt", "SelectionPolicyTest.kt", "OfflineQueuePolicyTest.kt", "DirectoryScopeTest.kt", "PrefixPolicyTest.kt", "MagnetRoutePolicyTest.kt")
+            kotlin.include("MagnetFilterTest.kt", "MagnetIdentityTest.kt", "DownloadRangePolicyTest.kt", "TorrentInfoHashTest.kt", "UploadStreamPolicyTest.kt", "UploadFingerprintTest.kt", "ExpiringCacheTest.kt", "SelectionPolicyTest.kt", "OfflineQueuePolicyTest.kt", "DirectoryScopeTest.kt", "PrefixPolicyTest.kt", "MagnetRoutePolicyTest.kt", "HlsWarmPolicyTest.kt")
         }
     }
 }

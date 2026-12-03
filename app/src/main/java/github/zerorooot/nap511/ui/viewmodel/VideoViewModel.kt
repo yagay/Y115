@@ -707,6 +707,7 @@ class VideoViewModel @Inject constructor(
         val resume=if(positionMs>0)positionMs else lastStablePosition.coerceAtLeast(0L)
         stopMediaPrefetch()
         _uiState.value.videoInfo?.videoUrl?.let(github.zerorooot.nap511.y115.PlaybackPrefix::discard)
+        github.zerorooot.nap511.y115.HlsWarmup.clear()
         prefetchJob?.cancel()
         playbackResolver.invalidate(file)
         viewModelScope.launch {
@@ -771,8 +772,14 @@ class VideoViewModel @Inject constructor(
             try{
                 withTimeoutOrNull(15000){
                     val resolved=playbackResolver.resolve(file,next,forceTranscode=videoLinkMode)
-                    if(resolved.sourceMode=="original"&&github.zerorooot.nap511.y115.PlaybackPrefix.warm(context,resolved.videoUrl))
-                        github.zerorooot.nap511.y115.DiagnosticReport.event(context,"player","prefix_ready")
+                    if(resolved.sourceMode=="original"){
+                        if(github.zerorooot.nap511.y115.PlaybackPrefix.warm(context,resolved.videoUrl))
+                            github.zerorooot.nap511.y115.DiagnosticReport.event(context,"player","prefix_ready")
+                    }else if(resolved.sourceMode=="transcode"){
+                        if(github.zerorooot.nap511.y115.HlsWarmup.warm(context,resolved.videoUrl))
+                            github.zerorooot.nap511.y115.DiagnosticReport.event(context,"player","hls_ready")
+                        else github.zerorooot.nap511.y115.DiagnosticReport.event(context,"player","hls_skipped")
+                    }
                 }
             }catch(e:CancellationException){throw e}catch(_:Exception){/* never interrupt the current video */}
         }

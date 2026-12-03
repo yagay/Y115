@@ -234,7 +234,8 @@ class VideoActivity : AppCompatActivity() {
             }
         }
         ExoPlayerInitializer.initGSYExoPlayerWithOkHttp(launchVideoParams.videoAttribute.mediaPrefixEnabled,
-            onPrefixUsed={github.zerorooot.nap511.y115.DiagnosticReport.event(applicationContext,"player","prefix_hit")}) { url, contentType, errorBody ->
+            onPrefixUsed={github.zerorooot.nap511.y115.DiagnosticReport.event(applicationContext,"player","prefix_hit")},
+            onHlsUsed={github.zerorooot.nap511.y115.DiagnosticReport.event(applicationContext,"player","hls_hit")}) { url, contentType, errorBody ->
             viewModel.handleInterceptorError(
                 currentPositionMs = videoPlayer.currentPositionWhenPlaying,
                 url = url,
@@ -750,6 +751,7 @@ class VideoActivity : AppCompatActivity() {
         viewModel.stopMediaPrefetch()
         GSYVideoManager.releaseAllVideos()
         github.zerorooot.nap511.y115.PlaybackPrefix.clear()
+        github.zerorooot.nap511.y115.HlsWarmup.clear()
         super.onDestroy()
     }
 }

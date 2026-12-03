@@ -19,6 +19,7 @@ object ExoPlayerInitializer {
     fun initGSYExoPlayerWithOkHttp(
         prefixEnabled:Boolean=false,
         onPrefixUsed:()->Unit={},
+        onHlsUsed:()->Unit={},
         onErrorInterceptor: (url: String, contentType: MediaType, errorBody: String) -> Boolean
     ) {
         val baseClient = OkHttpClient.Builder()
@@ -28,7 +29,10 @@ object ExoPlayerInitializer {
                 chain.proceed(if (trusted) req else req.newBuilder().removeHeader("Cookie").build())
             }
             .build()
-        val customOkHttpClient = baseClient.newBuilder()
+        val playbackClient=baseClient.newBuilder().apply{
+            if(prefixEnabled)addInterceptor(github.zerorooot.nap511.y115.HlsWarmup.interceptor(onHlsUsed))
+        }.build()
+        val customOkHttpClient = playbackClient.newBuilder()
             .addInterceptor(VideoErrorInterceptor { url, contentType, errorBody ->
                 onErrorInterceptor(url, contentType, errorBody)
             })
