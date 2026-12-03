@@ -40,10 +40,27 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - run: chmod +x gradlew
       - name: Test Y115 filter independently of incomplete upstream test fixtures
-        run: ./gradlew -p tools/filter-tests test
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew -p tools/filter-tests test --stacktrace 2>&1 | tee filter-test.log; then
+              exit 0
+            fi
+            if ! grep -Eqi '429|Too Many Requests|502|503|504|Read timed out|Connection reset' filter-test.log; then
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 15))
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Y115-filter-test-results
           path: tools/filter-tests/build/test-results/test/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Y115-filter-diagnostics
+          path: filter-test.log
           if-no-files-found: warn
