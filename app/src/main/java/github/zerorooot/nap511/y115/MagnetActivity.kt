@@ -253,7 +253,9 @@ class MagnetActivity : ComponentActivity() {
     private suspend fun openExisting(item:PreviewTaskState){
         val scan=service.scanExisting(account,item)
         check(scan.files.isNotEmpty()){"已有任务目录未返回可读取文件"}
-        record=null;existingResource=item;cloudState=null;overrides.clear();fileSearch="";selectedOnly=false
+        val sameResource=existingResource?.task?.let{it.infoHash==item.task.infoHash&&it.fileId==item.task.fileId}==true
+        record=null;existingResource=item;cloudState=null
+        if(!sameResource){overrides.clear();fileSearch="";selectedOnly=false}
         activeScanIncomplete=scan.truncated;entries=scan.files;applySelection()
         showMatches=false
         message="已有云资源 · 只读列表 · ${entries.size} 个文件"+if(scan.truncated)"（清单不完整）" else ""
