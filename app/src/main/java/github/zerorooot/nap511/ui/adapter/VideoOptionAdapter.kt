@@ -48,8 +48,8 @@ class VideoOptionAdapter(
             if (isSelectable && selectedIndex != position) {
                 val oldIndex = selectedIndex
                 selectedIndex = position
-                notifyItemChanged(oldIndex)
-                notifyItemChanged(selectedIndex)
+                if(oldIndex in options.indices)notifyItemChanged(oldIndex)
+                if(selectedIndex in options.indices)notifyItemChanged(selectedIndex)
             }
             onOptionSelected(position, titleText)
         }
