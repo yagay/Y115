@@ -52,7 +52,10 @@ data class VideoAttributeBean(
     val positionAfterAt: Boolean = false,
     val automaticSubtitle: Boolean = false,
     /** 循环模式（播完暂停 / 自动连播 / 列表循环 / 单集循环），随 Intent 快照下发，播放中改变设置不影响当前播放 */
-    val videoRepeatMode: String = ConfigKeyUtil.REPEAT_MODE_NONE
+    val videoRepeatMode: String = ConfigKeyUtil.REPEAT_MODE_NONE,
+    val holdSpeedEnabled: Boolean = true,
+    val seekSeconds: Int = 10,
+    val controlHideSeconds: Int = 3
 )
 
 @Immutable

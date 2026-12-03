@@ -264,6 +264,7 @@ class VideoActivity : AppCompatActivity() {
             titleTextView.visibility = View.VISIBLE
             titleTextView.isSelected = true // 开启文本跑马灯滚动效果
             seekRatio = 10f // 设置滑动手势快进/快退的灵敏比例
+            configureY115Gestures(launchVideoParams.videoAttribute.holdSpeedEnabled, launchVideoParams.videoAttribute.seekSeconds, launchVideoParams.videoAttribute.controlHideSeconds)
             backButton.visibility = View.VISIBLE
             isShowFullAnimation = false // 关闭全屏切换默认动画
 
@@ -643,12 +644,15 @@ class VideoActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        videoPlayer.onVideoPause()
+        if (::videoPlayer.isInitialized) {
+            videoPlayer.endTemporarySpeed()
+            videoPlayer.onVideoPause()
+        }
         super.onPause()
     }
 
     override fun onResume() {
-        videoPlayer.onVideoResume()
+        if (::videoPlayer.isInitialized) videoPlayer.onVideoResume()
         super.onResume()
     }
 
@@ -728,6 +732,7 @@ class VideoActivity : AppCompatActivity() {
         activeSnackbar = null
         captchaDialog?.dismiss()
         captchaDialog = null
+        if (::videoPlayer.isInitialized) videoPlayer.endTemporarySpeed()
         GSYVideoManager.releaseAllVideos()
         super.onDestroy()
     }

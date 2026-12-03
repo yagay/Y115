@@ -267,7 +267,8 @@ class MagnetActivity : ComponentActivity() {
             index, forceTranscode = cfg.videoLinkMode).copy(parentId = first.parent, fileSize = first.file.size)
         val params = LaunchVideoParams(video, VideoAttributeBean(isAutoRotate = cfg.autoRotateEnabled,
             videoLinkMode = cfg.videoLinkMode, autoJumpRetry = cfg.autoJumpRetry, hideLoading = cfg.hideLoadingView,
-            positionAfterAt = cfg.positionAfterAt, automaticSubtitle = cfg.automaticSubtitle, videoRepeatMode = cfg.videoRepeatMode),
+            positionAfterAt = cfg.positionAfterAt, automaticSubtitle = cfg.automaticSubtitle, videoRepeatMode = cfg.videoRepeatMode,
+            holdSpeedEnabled = cfg.holdSpeedEnabled, seekSeconds = cfg.seekSeconds, controlHideSeconds = cfg.controlHideSeconds),
             extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
             queue.map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name) }, first.parent)
         store.put(item.copy(touched = System.currentTimeMillis()))

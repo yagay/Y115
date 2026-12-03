@@ -209,6 +209,33 @@ fun LazyListScope.mediaPlaybackPreferenceItems(
             onCheckedChange = { onSaveConfig(ConfigKeyUtil.AUTO_JUMP_RETRY, it) }
         )
     }
+    item { PreferenceCategoryHeader("播放器手势") }
+    item {
+        SwitchPreferenceItem(
+            title = "两侧长按临时2倍速",
+            summary = "播放中长按画面左右两侧，松手恢复原倍速",
+            checked = uiState.holdSpeedEnabled,
+            onCheckedChange = { onSaveConfig(ConfigKeyUtil.Y115_HOLD_SPEED,it) }
+        )
+    }
+    item {
+        ListPreferenceItem(
+            title = "双击快进快退时间",
+            value = uiState.seekSeconds.toString(),
+            entries = arrayOf("5秒","10秒","15秒","20秒","30秒","60秒"),
+            entryValues = arrayOf("5","10","15","20","30","60"),
+            onValueSave = { onSaveConfig(ConfigKeyUtil.Y115_SEEK_SECONDS,it.toIntOrNull() ?: 10) }
+        )
+    }
+    item {
+        ListPreferenceItem(
+            title = "播放控件自动隐藏时间",
+            value = uiState.controlHideSeconds.toString(),
+            entries = arrayOf("1秒","2秒","3秒","5秒","8秒","10秒","15秒"),
+            entryValues = arrayOf("1","2","3","5","8","10","15"),
+            onValueSave = { onSaveConfig(ConfigKeyUtil.Y115_CONTROL_HIDE,it.toIntOrNull() ?: 3) }
+        )
+    }
     item {
         SwitchPreferenceItem(
             title = "隐藏加载提示",

@@ -79,6 +79,54 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     private int mCustomRotation = 0;
 
     long forwardRewindIncrementMs = 10000;
+    private boolean holdSpeedEnabled = true;
+    private boolean holdSpeedActive = false;
+    private float savedSpeed = 1f;
+    private final Handler seekFeedbackHandler = new Handler(Looper.getMainLooper());
+    private final Runnable hideSeekFeedback = this::dismissProgressDialog;
+
+    public void configureY115Gestures(boolean holdSpeed, int seekSeconds, int hideSeconds) {
+        holdSpeedEnabled = holdSpeed;
+        forwardRewindIncrementMs = Math.max(5, Math.min(60, seekSeconds)) * 1000L;
+        setDismissControlTime(Math.max(1, Math.min(15, hideSeconds)) * 1000);
+    }
+
+    @Override
+    protected void touchLongPress(MotionEvent event) {
+        if (!holdSpeedEnabled || holdSpeedActive || mLockCurScreen || isAnyDrawerShowing()
+                || mCurrentState != CURRENT_STATE_PLAYING || getWidth() <= 0) return;
+        float x = event.getX();
+        if (x > getWidth() * 0.3f && x < getWidth() * 0.7f) return;
+        savedSpeed = getSpeed();
+        holdSpeedActive = true;
+        setSpeed(2f, true);
+        setSpeedText("2.0x");
+        android.widget.Toast.makeText(getContext(), "2× 临时倍速", android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    public void endTemporarySpeed() {
+        if (!holdSpeedActive) return;
+        holdSpeedActive = false;
+        setSpeed(savedSpeed, true);
+        setSpeedText(savedSpeed == 1f ? "倍速" : savedSpeed + "x");
+    }
+
+    @Override
+    public boolean onTouch(View v, MotionEvent event) {
+        if (holdSpeedActive) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                    || action == MotionEvent.ACTION_POINTER_DOWN) {
+                endTemporarySpeed();
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                try { super.onTouch(v, cancel); } finally { cancel.recycle(); }
+                startDismissControlViewTimer();
+            }
+            return true;
+        }
+        return super.onTouch(v, event);
+    }
     private TextView batteryTextView;
     private TextView timeTextView;
     private View layoutStatusInfo;
@@ -231,6 +279,8 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         stopClockTimer();
+        endTemporarySpeed();
+        seekFeedbackHandler.removeCallbacksAndMessages(null);
     }
 
     private void startClockTimer() {
@@ -309,10 +359,9 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         String totalTime = CommonUtil.stringForTime(totalTimeDuration);
         getGSYVideoManager().seekTo(mSeekTimePosition);
 
-        new Handler(Objects.requireNonNull(Looper.myLooper())).postDelayed(() -> {
-            showProgressDialog(time, seekTime, mSeekTimePosition, totalTime, totalTimeDuration);
-        }, 100);
-        new Handler(Objects.requireNonNull(Looper.myLooper())).postDelayed(this::dismissProgressDialog, 600);
+        seekFeedbackHandler.removeCallbacksAndMessages(null);
+        showProgressDialog(time, seekTime, mSeekTimePosition, totalTime, totalTimeDuration);
+        seekFeedbackHandler.postDelayed(hideSeekFeedback, 650);
     }
 
     private void checkAndNotifyDimensions() {
@@ -405,6 +454,9 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     }
 
     public void playNext(String url, String title) {
+        endTemporarySpeed();
+        seekFeedbackHandler.removeCallbacksAndMessages(null);
+        dismissProgressDialog();
         setUp(url, mCache, null, title, true);
         mTitleTextView.setText(title);
         startPlayLogic();

@@ -266,7 +266,10 @@ class FileOpener(
             positionAfterAt = settings.positionAfterAt,
             automaticSubtitle = settings.automaticSubtitle,
             // 循环模式随快照下发：播放中改设置不影响当前播放，下次打开生效
-            videoRepeatMode = settings.videoRepeatMode
+            videoRepeatMode = settings.videoRepeatMode,
+            holdSpeedEnabled = settings.holdSpeedEnabled,
+            seekSeconds = settings.seekSeconds,
+            controlHideSeconds = settings.controlHideSeconds
         )
         val launchVideoParams = LaunchVideoParams(
             videoInfo = video,

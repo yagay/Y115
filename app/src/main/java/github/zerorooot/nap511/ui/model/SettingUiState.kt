@@ -50,6 +50,9 @@ data class SettingUiState(
 
     /** 是否开启有限次数播放重试（原文件或转码播放异常时重新解析） */
     @SerializedName(ConfigKeyUtil.AUTO_JUMP_RETRY) val autoJumpRetry: Boolean = true,
+    @SerializedName(ConfigKeyUtil.Y115_HOLD_SPEED) val holdSpeedEnabled: Boolean = true,
+    @SerializedName(ConfigKeyUtil.Y115_SEEK_SECONDS) val seekSeconds: Int = 10,
+    @SerializedName(ConfigKeyUtil.Y115_CONTROL_HIDE) val controlHideSeconds: Int = 3,
 
     /** 是否启用应用动态配色（根据系统壁纸自动衍生应用配色，仅支持 Android 12+） */
     @SerializedName(ConfigKeyUtil.DYNAMIC_COLOR) val dynamicColorEnabled: Boolean = true,
