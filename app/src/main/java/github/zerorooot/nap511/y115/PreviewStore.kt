@@ -6,7 +6,7 @@ import com.google.gson.reflect.TypeToken
 import java.util.concurrent.atomic.AtomicInteger
 
 data class PreviewRecord(val account: String, val key: String, val hash: String, val cid: String,
-    val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false)
+    val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false,val superseded:Boolean=false)
 
 data class PlayedPending(val recordKey:String,val fileId:String,val pickCode:String)
 data class PlayedRoot(val cid:String,val name:String,val parent:String?=null)
@@ -35,6 +35,14 @@ class PreviewStore(context: Context) {
             object : TypeToken<List<PreviewRecord>>() {}.type) ?: emptyList()
     } catch (_: Exception) { emptyList() }
     fun records(account: String) = synchronized(lock) { read().filter { it.account == account }.sortedByDescending { it.touched } }
+    fun activeRecords(account:String)=records(account).filterNot{it.superseded}
+    /** Keep former records for archive provenance; only replace the active download pointer. */
+    fun replaceActive(item:PreviewRecord)=synchronized(lock){
+        val list=read().filterNot{it.account==item.account&&it.cid==item.cid}.map{
+            if(it.account==item.account&&it.hash==item.hash)it.copy(superseded=true)else it
+        }+item.copy(superseded=false)
+        check(prefs.edit().putString("records",gson.toJson(list)).commit()){"历史记录替换失败"}
+    }
     fun put(item: PreviewRecord) = synchronized(lock) {
         val list = read().filterNot { it.account == item.account && it.cid == item.cid } + item
         check(prefs.edit().putString("records", gson.toJson(list)).commit()) { "临时目录记录保存失败" }

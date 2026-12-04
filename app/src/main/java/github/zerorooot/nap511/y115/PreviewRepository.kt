@@ -13,6 +13,7 @@ data class PreviewTaskState(val task: OfflineTask, val type: OfflineTaskType, va
 sealed interface AutoCloudResult {
     data class Managed(val record:PreviewRecord,val newlySubmitted:Boolean):AutoCloudResult
     data class Existing(val tasks:List<PreviewTaskState>):AutoCloudResult
+    data class NeedsConfirmation(val reason:String):AutoCloudResult
 }
 
 class PreviewRepository(private val repo: FileRepository, private val store: PreviewStore) {
@@ -136,11 +137,12 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     suspend fun existingTasks(account:String,hash:String,activeFirst:Boolean=false,
         onProgress:(Int,Int)->Unit={_,_->},
-        maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES):List<PreviewTaskState> {
+        maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,requireComplete:Boolean=false):List<PreviewTaskState> {
         val session=SessionGuard.capture(account)
         require(hash.matches(Regex("[0-9a-fA-F]{40}")))
         val limit=MagnetRoutePolicy.historyPageLimit(maxPages)
         if(limit==0){
+            check(!requireComplete){"历史检查已关闭，无法自动确认旧记录失效"}
             UnifiedLog.event("magnet","history_check_disabled")
             return emptyList()
         }
@@ -178,48 +180,72 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             if(!finished){
                 // The configured cap is intentional, not a network/pagination failure.
                 UnifiedLog.event("magnet","check_page_limit",code=limit)
+                check(!requireComplete){"历史任务检查未完成，请手动确认重新下载"}
             }
         }
         session.requireValid()
         return matches.distinctBy { it.task.infoHash+":"+it.task.fileId+":"+it.task.wpPathId+":"+it.type.name }
     }
-    /** One transaction-like path: validate local history, scan cloud once, then submit.
-     * Other preview operations share this lock. A failed/ambiguous submit is never retried automatically.
-     */
+    /** An explicit missing response is stronger than a failed ownership check. */
+    suspend fun confirmedMissing(item:PreviewRecord):Boolean {
+        val session=SessionGuard.capture(item.account)
+        val page=repo.getFiles(cid=item.cid,limit=1,fcMix=1)
+        session.requireValid()
+        return MagnetRoutePolicy.confirmedMissing(page.state,page.errNo,page.error)
+    }
+    /** Check all existing records and tasks before changing the active pointer. */
     suspend fun prepareAutomatic(account:String,magnet:String,dest:String,
         maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,
-        onProgress:(Int,Int)->Unit={_,_->},beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
+        onProgress:(Int,Int)->Unit={_,_->},force:Boolean=false,
+        beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()){"无效磁力"}
-        val previous=store.records(account).firstOrNull{it.hash==hash&&it.parent==dest}
-            ?:store.records(account).firstOrNull{it.hash==hash}
-        if(previous!=null){
-            check(owned(previous)){"已有历史目录无法确认，请先检查网盘"}
-            session.requireValid()
-            return@withLock AutoCloudResult.Managed(previous.copy(touched=System.currentTimeMillis()).also(store::put),false)
+        val previous=store.activeRecords(account).filter{it.hash==hash}
+        var allMissing=previous.isNotEmpty()
+        if(!force)for(item in previous){
+            try{
+                if(owned(item)){
+                    session.requireValid()
+                    return@withLock AutoCloudResult.Managed(item.copy(touched=System.currentTimeMillis()).also(store::put),false)
+                }
+                if(!confirmedMissing(item))allMissing=false
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){allMissing=false;UnifiedLog.event("magnet","history_directory_unconfirmed",error=e)}
         }
-        val matches=existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=maxPages)
+        val pending=store.pendingPlayed(account).any{p->previous.any{it.key==p.recordKey}}
+        val matches=try{
+            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=maxPages,requireComplete=previous.isNotEmpty()&&!force)
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){
+            UnifiedLog.event("magnet","history_check_unconfirmed",error=e)
+            if(!force)return@withLock AutoCloudResult.NeedsConfirmation("云端任务检查未完成，可手动确认重新下载")
+            emptyList()
+        }
         session.requireValid()
-        if(matches.isNotEmpty())return@withLock AutoCloudResult.Existing(matches)
-        UnifiedLog.event("magnet","auto_cloud_history_policy_satisfied",code=MagnetRoutePolicy.historyPageLimit(maxPages))
-        val record=prepareLocked(account,magnet,dest,beforeMutation)
+        if(matches.isNotEmpty()&&!force)return@withLock AutoCloudResult.Existing(matches)
+        if(previous.isNotEmpty()&&!MagnetRoutePolicy.mayReplaceHistory(force,allMissing,true,pending))
+            return@withLock AutoCloudResult.NeedsConfirmation("旧目录无法确认，可检查网盘或明确重新下载")
+        if(force&&matches.any{it.type==OfflineTaskType.DownloadingList})
+            return@withLock AutoCloudResult.Existing(matches)
+        UnifiedLog.event("magnet",if(force)"history_manual_replace" else if(previous.isNotEmpty())"history_auto_replace" else "auto_cloud_history_policy_satisfied")
+        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty())
         AutoCloudResult.Managed(record,true)
     }
-    suspend fun prepare(account: String, magnet: String, dest: String): PreviewRecord = submitLock.withLock {
+    suspend fun prepare(account:String,magnet:String,dest:String):PreviewRecord=submitLock.withLock{
         prepareLocked(account,magnet,dest)
     }
-    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={}):PreviewRecord {
+    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false):PreviewRecord {
         val session=SessionGuard.capture(account)
-        require(DirectoryScope.validId(dest)) { "无效目标目录" }
+        require(DirectoryScope.validId(dest)){"无效目标目录"}
         check(store.playedRoot(account)?.cid!=dest){"请勿把临时下载目标设置为已播放文件夹"}
-        val hash = MagnetIdentity.hash(magnet)
-        require(hash.isNotBlank()) { "暂仅支持含有效 BTIH 的磁力链接" }
-        val previous = store.records(account).firstOrNull { it.hash == hash && it.parent == dest }
-            ?: store.records(account).firstOrNull { it.hash == hash }
-        if (previous != null) {
-            check(owned(previous)) { "已存在同一磁力的记录，但目录无法确认，请先检查历史记录" }
-            return previous.copy(touched = System.currentTimeMillis()).also(store::put)
+        val hash=MagnetIdentity.hash(magnet)
+        require(hash.isNotBlank()){"暂仅支持含有效 BTIH 的磁力链接"}
+        val previous=store.activeRecords(account).filter{it.hash==hash}
+        if(previous.isNotEmpty()&&!replace){
+            val item=previous.firstOrNull{it.parent==dest}?:previous.first()
+            check(owned(item)){"旧目录无法确认，可通过重新下载恢复"}
+            return item.copy(touched=System.currentTimeMillis()).also(store::put)
         }
         beforeMutation()
         session.requireValid()
@@ -230,7 +256,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(folder.state && DirectoryScope.childFolder(parent,folder.cid,parent)) { "无法创建独立临时目录" }
         val time = System.currentTimeMillis()
         val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, parent, name, time, time)
-        store.put(record)
+        if(replace)store.replaceActive(record)else store.put(record)
         beforeMutation()
         session.requireValid()
         check(owned(record)){"无法验证新临时目录"}
@@ -272,14 +298,16 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
      */
     suspend fun scanIndexed(account:String,hash:String):List<PreviewEntry>{
         val session=SessionGuard.capture(account)
-        val known=store.records(account).filter{it.hash==hash}.map{it.cid}.toSet()
+        val known=store.activeRecords(account).filter{it.hash==hash}.map{it.cid}.toSet()
         val tracked=store.index.tracked(account,"played",hash)+store.index.tracked(account,"saved",hash)+
             store.index.tracked(account,"temp",hash).filter{it.source !in known}
         if(tracked.isEmpty())return emptyList()
         val entries=mutableListOf<PreviewEntry>()
         for((folder,expected) in tracked.groupBy{it.folder}){
             val epoch=MagnetIndex.epoch()
-            val actual=directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}
+            val actual=try{directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}}
+                catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){UnifiedLog.event("magnet","indexed_folder_unconfirmed",error=e);continue}
             session.requireValid()
             for((location,rows) in expected.groupBy{it.location}){
                 updateIndex{store.index.verifyMoved(account,folder,location,rows,actual,epoch)}

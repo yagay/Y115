@@ -63,6 +63,8 @@ class MagnetActivity : ComponentActivity() {
     private var lookupSucceeded by mutableStateOf(false)
     private var localConflict by mutableStateOf(false)
     private var confirmCloud by mutableStateOf<String?>(null)
+    private var confirmRetry by mutableStateOf<String?>(null)
+    private var retryLink by mutableStateOf<String?>(null)
     private var activeScanIncomplete by mutableStateOf(false)
     private var entries by mutableStateOf(emptyList<PreviewEntry>())
     private var selected by mutableStateOf(setOf<String>())
@@ -303,6 +305,7 @@ class MagnetActivity : ComponentActivity() {
         runTask {
         UnifiedLog.event("magnet","lookup_start")
         unresolvedLink=null;lookupSucceeded=false;localConflict=false;matchingTasks=emptyList()
+        retryLink=link;confirmRetry=null
         automaticCheckBlocked=false
         showMatches=false;cachedTorrent=null;localMetadata=null;confirmCloud=null
         // Read the current persisted settings before choosing a route.
@@ -359,7 +362,7 @@ class MagnetActivity : ComponentActivity() {
             }
         }
         showMatches=true
-        message="找到已有离线任务，无需重复提交"
+        message=if(candidate!=null)"已有任务记录，但文件目录无法读取；可查看网盘或重新下载" else "找到已有离线任务，无需重复提交"
         DiagnosticReport.event(this@MagnetActivity,"magnet","existing_task")
     }
     private suspend fun runDirectCloud(link:String){
@@ -388,6 +391,7 @@ class MagnetActivity : ComponentActivity() {
         }
         when(result){
             is AutoCloudResult.Existing->showExistingCloud(result.tasks)
+            is AutoCloudResult.NeedsConfirmation->{unresolvedLink=link;localConflict=true;message=result.reason}
             is AutoCloudResult.Managed->{
                 if(result.newlySubmitted)UnifiedLog.event("magnet","direct_cloud_submitted")
                 else DiagnosticReport.event(this@MagnetActivity,"magnet","managed_hit")
@@ -449,36 +453,31 @@ class MagnetActivity : ComponentActivity() {
     private fun submit(link:String)=runTask{submitInternal(link,automatic=false)}
     private suspend fun submitInternal(link:String,automatic:Boolean) {
         check(unresolvedLink==link && MagnetRoutePolicy.maySubmit(lookupSucceeded,localConflict)){"请先完成已有资源查询"}
-        // Repeat the read-only check at the mutation boundary, including possible cross-directory records.
-        val hash=MagnetIdentity.hash(link)
-        val previous=store.records(account).any{it.hash==hash}
-        if(previous)error("已存在该磁力历史记录，请返回查询或恢复")
-        val budget=settings.settingUiStateFlow.first{it.isLoaded}.magnetHistoryPages
-        historyPages=budget
-        val tasks=try{service.existingTasks(account,hash,activeFirst=automatic,maxPages=budget)}
-        catch(e:CancellationException){throw e}
-        catch(e:Exception){
-            if(automatic){
-                automaticCheckBlocked=true
-                UnifiedLog.event("magnet","auto_cloud_check_blocked",error=e)
-                message="未能完成自动确认检查，未提交任务。请核实已有任务后手动确认。"
-                return
-            }
-            throw e
+        submitRecovered(link,automatic,false)
+    }
+    private suspend fun submitRecovered(link:String,automatic:Boolean,force:Boolean){
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        val budget=cfg.magnetHistoryPages
+        historyPages=budget;cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
+        if(!force&&openIndexed(MagnetIdentity.hash(link)))return
+        val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,onProgress={page,total->
+            message="检查云任务 第 $page 页 / "+(if(total>0)minOf(total,budget)else budget)
+        },beforeMutation={
+            val latest=settings.settingUiStateFlow.first{it.isLoaded}
+            check(latest.cloudLayout()==cloudLayout&&latest.magnetHistoryPages==budget){"目录或历史检查设置已变更，请重新查询"}
+            check(!automatic||latest.magnetAutoConfirm){"自动确认已关闭"}
+            check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未提交"}
+            message="提交云下载；不会删除原有网盘文件"
+        })
+        when(result){
+            is AutoCloudResult.Existing->showExistingCloud(result.tasks)
+            is AutoCloudResult.NeedsConfirmation->{unresolvedLink=link;localConflict=true;message=result.reason}
+            is AutoCloudResult.Managed->{unresolvedLink=null;waitForFiles(result.record)}
         }
-        check(tasks.isEmpty()){"发现已有云任务，请重新查询，不重复提交"}
-        if(automatic){
-            val cfg=settings.settingUiStateFlow.first{it.isLoaded}
-            if(!cfg.magnetAutoConfirm){confirmCloud=link;return}
-            check(cfg.magnetHistoryPages==budget){"历史检查设置已变更，请重新解析"}
-            check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未自动提交"}
-            UnifiedLog.event("magnet","auto_cloud_confirm")
-        }
-        unresolvedLink=null
-        message = "提交云下载；不会自动删除原有网盘文件"
-        cloudLayout=settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout();service.layout=cloudLayout
-        val item = service.prepare(account, link, dest)
-        waitForFiles(item)
+    }
+    private fun retryDownload(link:String)=runTask{
+        retryLink=link
+        submitRecovered(link,false,true)
     }
     private suspend fun waitForFiles(item:PreviewRecord){
         openRecord(item); updateRecords()
@@ -498,7 +497,13 @@ class MagnetActivity : ComponentActivity() {
         message = "仍在等待云下载，可关闭并从记录恢复，或手动刷新。"
     }
     private fun resume(item: PreviewRecord) = runTask {
-        check(service.owned(item)) { "目录已移动、重命名或不存在，请通过网盘管理查看" }
+        val link="magnet:?xt=urn:btih:"+item.hash
+        retryLink=link
+        if(openIndexed(item.hash))return@runTask
+        if(!service.owned(item)){
+            unresolvedLink=link;localConflict=true;message="历史目录已移动或无法确认；可重新检查或重新下载"
+            return@runTask
+        }
         openRecord(item.copy(touched = System.currentTimeMillis()).also(store::put))
         load(record!!)
     }
@@ -570,6 +575,9 @@ class MagnetActivity : ComponentActivity() {
         message = "已将临时目录移入回收站"
     } }
     @Composable private fun ResolveActions() {
+                    retryLink?.let{link->
+                        OutlinedButton(enabled=!busy,onClick={confirmRetry=link},modifier=Modifier.fillMaxWidth()){Text("忽略旧记录，重新下载")}
+                    }
                     unresolvedLink?.let{link->
                         Card(Modifier.fillMaxWidth()){
                             Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -581,7 +589,7 @@ class MagnetActivity : ComponentActivity() {
                                 },modifier=Modifier.fillMaxWidth()){Text("选择匹配的本地种子")}
                                 OutlinedButton(enabled=!busy&&MagnetRoutePolicy.maySubmit(lookupSucceeded,localConflict),
                                     onClick={runTask{requestCloud(link)}},modifier=Modifier.fillMaxWidth()){Text("云下载后过滤")}
-                                if(!lookupSucceeded||localConflict)Text("暂不能新建云任务，请先重新查询或核实历史目录。",style=MaterialTheme.typography.bodySmall)
+                                if(!lookupSucceeded||localConflict)Text("自动提交受阻，可重新查询或使用上方手动重新下载。",style=MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -668,7 +676,7 @@ class MagnetActivity : ComponentActivity() {
                 } else if (!viewing) {
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
+                    OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;retryLink=null;confirmRetry=null;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
                     Text("临时下载：/${cloudLayout.root}/${cloudLayout.temp} · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
                      Text("自动解析："+(if(autoParse)"开启" else "关闭")+" · 自动确认云下载："+(if(autoConfirm)"开启（可能消耗离线配额）" else "关闭"),style=MaterialTheme.typography.bodySmall)
@@ -710,7 +718,7 @@ class MagnetActivity : ComponentActivity() {
                         items(records, key = { it.cid }) { item ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedButton(enabled = !busy, onClick = { resume(item) }, modifier = Modifier.weight(1f)) {
-                                    Text(item.name + if(item.submitted) "" else "（提交状态未知）")
+                                    Text(item.name + if(item.superseded) "（旧记录）" else if(item.submitted) "" else "（提交状态未知）")
                                 }
                                 TextButton(enabled = !busy, onClick = { forgetRecord = item }) { Text("移除记录") }
                             }
@@ -808,6 +816,11 @@ class MagnetActivity : ComponentActivity() {
                 forgetRecord=null
             }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
+        confirmRetry?.let{link->AlertDialog(onDismissRequest={confirmRetry=null},
+            title={Text("忽略旧记录并重新下载？")},
+            text={Text("将再次检查云任务；如果无法确认旧资源，仍可按你的确认新建独立临时目录，可能重复下载并消耗配额。不会覆盖、删除原网盘文件或取消旧任务。旧记录将保留用于核查。")},
+            confirmButton={TextButton(onClick={confirmRetry=null;retryDownload(link)}){Text("重新下载")}},
+            dismissButton={TextButton(onClick={confirmRetry=null}){Text("取消")}})}
         confirmCloud?.let{link->AlertDialog(onDismissRequest={confirmCloud=null},
             title={Text("新建115云下载任务？")},
             text={Text((if(historyPages==0)"已关闭云端历史检查，可能重复下载。" else "提交前每类最多检查 $historyPages 页，更早任务可能未被发现。")+"可能消耗离线配额。普通磁力需等云端出现视频文件才能尝试播放；不会自动删除原有资源。")},
@@ -849,7 +862,8 @@ class MagnetActivity : ComponentActivity() {
                     }) {Text("打开已有资源目录")}
                 }
             }},
-            confirmButton={TextButton(onClick={showMatches=false}){Text("关闭")}})
+            confirmButton={TextButton(onClick={showMatches=false}){Text("关闭")}},
+            dismissButton={if(matchingTasks.none{it.type==OfflineTaskType.DownloadingList})retryLink?.let{link->TextButton(onClick={showMatches=false;confirmRetry=link}){Text("重新下载")}}})
         if (showSave) AlertDialog(onDismissRequest = { showSave = false }, title = { Text("保存选中文件？") },
             text = { Text("移动到指定手动保存目录（默认 /${cloudLayout.root}/${cloudLayout.saved}），不保留子目录结构。未选文件仍留在临时目录，不会移动到根目录。") },
             confirmButton = { TextButton(onClick = { showSave = false; save() }) { Text("确认") } },

@@ -14,6 +14,11 @@ object MagnetRoutePolicy {
         enabled&&maySubmit(lookupSucceeded,localConflict)
     fun autoConfirm(enabled:Boolean,lookupSucceeded:Boolean,localConflict:Boolean):Boolean =
         enabled&&maySubmit(lookupSucceeded,localConflict)
+    /** Failure or an incomplete scan is not proof of deletion. */
+    fun mayReplaceHistory(explicit:Boolean,allMissing:Boolean,completeHistory:Boolean,hasPending:Boolean)=
+        explicit||(allMissing&&completeHistory&&!hasPending)
+    fun confirmedMissing(state:Boolean,errNo:Int,error:String):Boolean =
+        !state&&errNo!=0&&error.trim().trimEnd('。','！','!') in setOf("文件不存在","文件夹不存在","目录不存在","该文件不存在","该文件夹不存在","该目录不存在")
     fun directCloud(cloudFirst:Boolean,autoConfirm:Boolean)=cloudFirst&&autoConfirm
     // User-selected budget per cloud task category. Zero explicitly skips historical discovery.
     const val DEFAULT_HISTORY_PAGES=3

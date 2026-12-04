@@ -50,4 +50,15 @@ class MagnetRoutePolicyTest {
         assertTrue(runCatching{MagnetRoutePolicy.pageFinished(2,1,10,20)}.isFailure)
         assertTrue(runCatching{MagnetRoutePolicy.pageFinished(2,2,10,0)}.isFailure)
     }
+
+    @org.junit.Test fun historyReplacementRequiresEvidenceOrExplicitConfirmation(){
+        org.junit.Assert.assertTrue(MagnetRoutePolicy.mayReplaceHistory(false,true,true,false))
+        org.junit.Assert.assertFalse(MagnetRoutePolicy.mayReplaceHistory(false,false,true,false))
+        org.junit.Assert.assertFalse(MagnetRoutePolicy.mayReplaceHistory(false,true,false,false))
+        org.junit.Assert.assertFalse(MagnetRoutePolicy.mayReplaceHistory(false,true,true,true))
+        org.junit.Assert.assertTrue(MagnetRoutePolicy.mayReplaceHistory(true,false,false,true))
+        org.junit.Assert.assertTrue(MagnetRoutePolicy.confirmedMissing(false,1,"目录不存在"))
+        org.junit.Assert.assertFalse(MagnetRoutePolicy.confirmedMissing(false,1,"网络异常"))
+        org.junit.Assert.assertFalse(MagnetRoutePolicy.confirmedMissing(true,0,"目录不存在"))
+    }
 }

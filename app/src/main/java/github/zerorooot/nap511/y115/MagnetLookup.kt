@@ -21,7 +21,7 @@ class MagnetLookup(private val context:Context,private val repo:FileRepository,
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(link)
         require(hash.isNotBlank()){"暂仅支持有效BTIH磁力"}
-        val records=store.records(account).filter{it.hash==hash}
+        val records=store.activeRecords(account).filter{it.hash==hash}
         var conflict=false
         for(cid in MagnetRoutePolicy.candidates(dest,records.map{it.cid to it.parent})) {
             val item=records.first{it.cid==cid}
