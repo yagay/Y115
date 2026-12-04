@@ -27,11 +27,13 @@ object UserSessionManager {
         this.cookie = cookie
         this.uid = uid
         this.requestLimitCount = requestLimitCount
+        github.zerorooot.nap511.y115.MagnetIndex.sessionChanged()
     }
 
     fun updateSession(newCookie: String, newUid: String) {
         this.cookie = newCookie
         this.uid = newUid
+        github.zerorooot.nap511.y115.MagnetIndex.sessionChanged()
     }
 
     fun clearSession() {

@@ -25,6 +25,7 @@ class MagnetIndexWorker @AssistedInject constructor(
         if(state.uid.isBlank()||UserSessionManager.uid!=state.uid||state.cookie.isBlank())return Result.success()
         return try{
             val service=PreviewRepository(repo,PreviewStore(applicationContext)).apply{layout=state.cloudLayout()}
+            index.markAttempted(state.uid)
             val complete=service.rebuildMagnetIndex(state.uid)
             if(complete)index.markRebuilt(state.uid)
             if(complete||runAttemptCount>=2)Result.success() else Result.retry()

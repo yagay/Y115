@@ -242,8 +242,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     suspend fun scan(record: PreviewRecord, stopWhen:((PreviewEntry)->Boolean)?=null): PreviewScan {
         check(DirectoryScope.childFolder(record.parent,record.cid,record.parent)) { "临时目录无效" }
+        val epoch=MagnetIndex.epoch()
         val result=scanDirectory(record.account,record.cid,record.parent,stopWhen)
-        if(record.submitted) updateIndex { store.index.recordScan(record.account,record.hash,record.cid,result) }
+        if(record.submitted) updateIndex { store.index.recordScan(record.account,record.hash,record.cid,result,epoch) }
         return result
     }
     private suspend fun updateIndex(action:()->Unit){
@@ -277,10 +278,11 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(tracked.isEmpty())return emptyList()
         val entries=mutableListOf<PreviewEntry>()
         for((folder,expected) in tracked.groupBy{it.folder}){
+            val epoch=MagnetIndex.epoch()
             val actual=directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}
             session.requireValid()
             for((location,rows) in expected.groupBy{it.location}){
-                updateIndex{store.index.verifyMoved(account,folder,location,rows,actual)}
+                updateIndex{store.index.verifyMoved(account,folder,location,rows,actual,epoch)}
             }
             val byId=actual.associateBy{it.fileId}
             expected.forEach{row->
@@ -314,12 +316,15 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val children=directEntries(session,temp).filter{it.fileId.isBlank()&&it.name.startsWith("Y115-preview-")&&DirectoryScope.childFolder(temp,it.categoryId,it.parentId)}.map{it.categoryId}.toSet()
         val targets=children-known
         val indexed=store.index.tracked(account,"temp").filter{it.source in targets}.groupBy{it.source}
+        val removed=store.index.tracked(account,"temp").map{it.source}.distinct().filter{it !in children&&it !in known}
+        updateIndex{removed.forEach{store.index.invalidateSource(account,it)}}
         val unresolved=targets.toMutableSet()
         var complete=true
         for((source,rows) in indexed){
             val hash=rows.map{it.hash}.distinct().singleOrNull()?:continue
+            val epoch=MagnetIndex.epoch()
             val scan=scanDirectory(account,source,temp,null)
-            updateIndex{store.index.recordScan(account,hash,source,scan)}
+            updateIndex{store.index.recordScan(account,hash,source,scan,epoch)}
             if(scan.truncated)complete=false
             unresolved.remove(source)
         }
@@ -348,14 +353,15 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         for((source,hashes) in matches){
             val hash=hashes.singleOrNull()?:continue
+            val epoch=MagnetIndex.epoch()
             val scan=scanDirectory(account,source,temp,null)
-            updateIndex{store.index.recordScan(account,hash,source,scan)}
+            updateIndex{store.index.recordScan(account,hash,source,scan,epoch)}
             if(scan.truncated)complete=false
         }
         // Unknown sources remain unknown: never guess from a filename or SHA1.
         return complete&&exhausted&&unresolved.all{matches[it]?.size==1}
     }
-    suspend fun rebuildMagnetIndex(account:String):Boolean=submitLock.withLock {
+    suspend fun rebuildMagnetIndex(account:String):Boolean=indexRebuildLock.withLock {
         val session=SessionGuard.capture(account)
         var complete=true
         val records=store.records(account)
@@ -385,9 +391,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 session.requireValid()
                 if(!store.index.enabled())return@withLock false
                 try{
+                    val epoch=MagnetIndex.epoch()
                     val files=directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}
                     session.requireValid()
-                    updateIndex{store.index.verifyMoved(account,folder,location,expected,files)}
+                    updateIndex{store.index.verifyMoved(account,folder,location,expected,files,epoch)}
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){complete=false;updateIndex{store.index.verifyMoved(account,folder,location,expected,emptyList())}}
             }
@@ -511,5 +518,5 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if (result.state) store.remove(record)
         result.state
     }
-    companion object { private val submitLock = Mutex() }
+    companion object { private val submitLock = Mutex();private val indexRebuildLock=Mutex() }
 }

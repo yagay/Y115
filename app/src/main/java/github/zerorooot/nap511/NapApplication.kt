@@ -111,7 +111,7 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
                     if(!runtime.startupError.value && UserSessionManager.uid.isNotBlank()) runCatching {
                         val index=github.zerorooot.nap511.y115.MagnetIndex.get(this@NapApplication)
                         if(index.enabled()) github.zerorooot.nap511.y115.MagnetIndexWorker.schedule(this@NapApplication,
-                            immediate=System.currentTimeMillis()-index.lastRebuild(UserSessionManager.uid)>6L*60*60*1000)
+                            immediate=System.currentTimeMillis()-index.lastAttempt(UserSessionManager.uid)>6L*60*60*1000)
                     }.onFailure { github.zerorooot.nap511.y115.UnifiedLog.event("magnet_index","schedule_failed",error=it) }
                 }
             }

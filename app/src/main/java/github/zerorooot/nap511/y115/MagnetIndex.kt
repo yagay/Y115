@@ -29,11 +29,12 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         }
         check(db.insertWithOnConflict("provenance",null,v,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
     }
-    fun recordScan(account:String,hash:String,source:String,scan:PreviewScan) {
+    fun recordScan(account:String,hash:String,source:String,scan:PreviewScan,expectedEpoch:Long=epoch()) {
         if(account.isBlank()||!validHash(hash)||!DirectoryScope.validId(source)||source=="0")return
         val db=writableDatabase
         db.beginTransaction()
         try{
+            if(expectedEpoch!=epoch())return
             if(!scan.truncated) db.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND hash=? AND source=? AND location='temp'",arrayOf(account,hash,source))
             val now=System.currentTimeMillis()
             scan.files.filter{validFile(it.file)}.forEach{entry->
@@ -72,11 +73,12 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         }
         return rows
     }
-    fun verifyMoved(account:String,folder:String,location:String,expected:List<IndexedFile>,files:List<FileBean>){
+    fun verifyMoved(account:String,folder:String,location:String,expected:List<IndexedFile>,files:List<FileBean>,expectedEpoch:Long=epoch()){
         val actual=files.filter(::validFile).associateBy{it.fileId}
         val db=writableDatabase
         db.beginTransaction()
         try{
+            if(expectedEpoch!=epoch())return
             val now=System.currentTimeMillis()
             expected.forEach{row->
                 val verified=if(actual[row.fileId]?.pickCode==row.pickCode)now else 0L
@@ -98,19 +100,25 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         app.getSharedPreferences(PREFS,0).edit().putBoolean("enabled",value).apply()
         signal()
     }
+    fun lastAttempt(account:String):Long=app.getSharedPreferences(PREFS,0).getLong("attempt_"+account,0L)
+    fun markAttempted(account:String){app.getSharedPreferences(PREFS,0).edit().putLong("attempt_"+account,System.currentTimeMillis()).apply()}
     fun lastRebuild(account:String):Long=app.getSharedPreferences(PREFS,0).getLong("rebuild_"+account,0L)
     fun markRebuilt(account:String){app.getSharedPreferences(PREFS,0).edit().putLong("rebuild_"+account,System.currentTimeMillis()).apply();signal()}
     companion object {
         val URI:Uri=Uri.parse("content://com.yagay.y115.magnetindex/snapshot")
         const val MAX_AGE=24L*60*60*1000
         private const val PREFS="y115_magnet_link"
+        private val mutationEpoch=java.util.concurrent.atomic.AtomicLong(0)
+        fun epoch():Long=mutationEpoch.get()
         @Volatile private var instance:MagnetIndex?=null
         @Volatile private var appContext:Context?=null
         fun initialize(context:Context){appContext=context.applicationContext}
+        fun sessionChanged(){appContext?.let{runCatching{it.contentResolver.notifyChange(URI,null)}}}
         fun get(context:Context):MagnetIndex=instance?:synchronized(this){instance?:MagnetIndex(context.applicationContext).also{instance=it}}
         fun invalidateRemote(account:String,ids:Collection<String>){
             val app=appContext?:return
             if(!app.getDatabasePath("y115_magnet_index.db").exists())return
+            mutationEpoch.incrementAndGet()
             runCatching{get(app).invalidateIds(account,ids)}.onFailure{UnifiedLog.event("magnet_index","invalidate_failed",error=it)}
         }
         fun token(namespace:String,rows:List<Status>):String {
