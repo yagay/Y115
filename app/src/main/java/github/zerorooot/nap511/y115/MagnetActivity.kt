@@ -207,6 +207,13 @@ class MagnetActivity : ComponentActivity() {
         record?.let{load(it)}
         message="已归档 $count 个实际播放视频；待归档 $playedPending 个（等待任务完成或核实文件）"
     }
+    private fun openManagedFolder(folder:CloudFolder)=runTask{
+        cloudLayout=settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout();service.layout=cloudLayout
+        val cid=service.existingManagedFolder(account,folder)
+        if(cid==null){message="网盘尚未找到 /"+cloudLayout.root+"/"+cloudLayout.name(folder);return@runTask}
+        startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.MainActivity::class.java)
+            .setAction(Intent.ACTION_VIEW).setData(android.net.Uri.parse("nap511://detail/jump?param="+cid)))
+    }
     private fun openPlayedFolder()=runTask{
         cloudLayout=settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout();service.layout=cloudLayout
         val root=service.openPlayedRoot(account)
@@ -230,6 +237,7 @@ class MagnetActivity : ComponentActivity() {
         }
     }
     private fun openRecord(item: PreviewRecord) {
+        if(retryLink?.let{MagnetIdentity.hash(it)}!=item.hash)retryLink="magnet:?xt=urn:btih:"+item.hash
         existingResource=null;indexedHash=null
         activeScanIncomplete=false
         unresolvedLink=null
@@ -477,6 +485,7 @@ class MagnetActivity : ComponentActivity() {
     }
     private fun retryDownload(link:String)=runTask{
         retryLink=link
+        closeResource()
         submitRecovered(link,false,true)
     }
     private suspend fun waitForFiles(item:PreviewRecord){
@@ -500,7 +509,8 @@ class MagnetActivity : ComponentActivity() {
         val link="magnet:?xt=urn:btih:"+item.hash
         retryLink=link
         if(openIndexed(item.hash))return@runTask
-        if(!service.owned(item)){
+        val owned=try{service.owned(item)}catch(e:CancellationException){throw e}catch(_:Exception){false}
+        if(!owned){
             unresolvedLink=link;localConflict=true;message="历史目录已移动或无法确认；可重新检查或重新下载"
             return@runTask
         }
@@ -684,6 +694,10 @@ class MagnetActivity : ComponentActivity() {
                     Text("只归档实际播放的视频；未播放资源保持原位。",style=MaterialTheme.typography.bodySmall)
                     Text("已播放归档：/${cloudLayout.root}/${cloudLayout.played}",style=MaterialTheme.typography.bodySmall)
                     Row{
+                        TextButton(enabled=!busy&&account.isNotBlank(),onClick={openManagedFolder(CloudFolder.TEMP)}){Text("打开临时下载")}
+                        TextButton(enabled=!busy&&account.isNotBlank(),onClick={openManagedFolder(CloudFolder.SAVED)}){Text("打开手动保存")}
+                    }
+                    Row{
                         TextButton(enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account,onClick={openPlayedFolder()}){Text(if(playedFolder==null)"创建并打开已播放" else "打开已播放")}
                         TextButton(enabled=!busy&&playedPending>0,onClick={archivePlayed()}){Text("归档待处理 ($playedPending)")}
                     }
@@ -749,6 +763,9 @@ class MagnetActivity : ComponentActivity() {
                         Text("自动刷新")
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { refresh() }, enabled = !busy) { Text("立即刷新") }
+                    }
+                    if(entries.isEmpty()&&cloudState?.type!=OfflineTaskType.DownloadingList)retryLink?.let{link->
+                        OutlinedButton(enabled=!busy,onClick={confirmRetry=link},modifier=Modifier.fillMaxWidth()){Text("找不到文件？重新下载")}
                     }
                     cloudState?.takeIf { it.type == OfflineTaskType.DownloadingList }?.let {
                         LinearProgressIndicator(progress = { (it.task.percentDone / 100.0).toFloat().coerceIn(0f,1f) }, modifier = Modifier.fillMaxWidth())

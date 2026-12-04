@@ -61,6 +61,20 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         store.putPlayedRoot(account,root)
         return root
     }
+    /** Locate existing configured directories without creating them. */
+    suspend fun existingManagedFolder(account:String,folder:CloudFolder):String?{
+        val session=SessionGuard.capture(account)
+        layout.validate()
+        suspend fun child(parent:String,name:String):String?{
+            val matches=directEntries(session,parent).filter{
+                it.fileId.isBlank()&&it.name==name&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)
+            }
+            check(matches.size<=1){"网盘存在多个同名目录"}
+            return matches.singleOrNull()?.categoryId
+        }
+        val root=child("0",layout.root)?:return null
+        return child(root,layout.name(folder))
+    }
     private suspend fun directEntries(session:SessionGuard,cid:String):List<FileBean>{
         val files=mutableListOf<FileBean>()
         var offset=0
@@ -224,6 +238,12 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         session.requireValid()
         if(matches.isNotEmpty()&&!force)return@withLock AutoCloudResult.Existing(matches)
+        if(previous.isNotEmpty()&&!force&&allMissing){
+            try{
+                if(scanIndexed(account,hash,strict=true).isNotEmpty())return@withLock AutoCloudResult.NeedsConfirmation("已恢复归档关联，请重新查询已有文件")
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){return@withLock AutoCloudResult.NeedsConfirmation("归档目录检查未完成，可手动确认重新下载")}
+        }
         if(previous.isNotEmpty()&&!MagnetRoutePolicy.mayReplaceHistory(force,allMissing,true,pending))
             return@withLock AutoCloudResult.NeedsConfirmation("旧目录无法确认，可检查网盘或明确重新下载")
         if(force&&matches.any{it.type==OfflineTaskType.DownloadingList})
@@ -296,18 +316,25 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
      * Reopen only indexed files whose exact server IDs and pick codes still match.
      * This read-only route does not touch other files in saved/played folders.
      */
-    suspend fun scanIndexed(account:String,hash:String):List<PreviewEntry>{
+    suspend fun scanIndexed(account:String,hash:String,strict:Boolean=false):List<PreviewEntry>{
         val session=SessionGuard.capture(account)
         val known=store.activeRecords(account).filter{it.hash==hash}.map{it.cid}.toSet()
         val tracked=store.index.tracked(account,"played",hash)+store.index.tracked(account,"saved",hash)+
             store.index.tracked(account,"temp",hash).filter{it.source !in known}
-        if(tracked.isEmpty())return emptyList()
         val entries=mutableListOf<PreviewEntry>()
         for((folder,expected) in tracked.groupBy{it.folder}){
             val epoch=MagnetIndex.epoch()
             val actual=try{directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}}
                 catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){UnifiedLog.event("magnet","indexed_folder_unconfirmed",error=e);continue}
+                catch(e:Exception){
+                    UnifiedLog.event("magnet","indexed_folder_unconfirmed",error=e)
+                    if(strict){
+                        val checkPage=repo.getFiles(cid=folder,limit=1,fcMix=1)
+                        session.requireValid()
+                        if(!MagnetRoutePolicy.confirmedMissing(checkPage.state,checkPage.errNo,checkPage.error))throw e
+                    }
+                    continue
+                }
             session.requireValid()
             for((location,rows) in expected.groupBy{it.location}){
                 updateIndex{store.index.verifyMoved(account,folder,location,rows,actual,epoch)}
@@ -319,8 +346,52 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     entries.add(PreviewEntry(file,folder,file.name))
             }
         }
+        entries.addAll(recoverMovedFiles(account,hash,strict))
         session.requireValid()
         return entries.distinctBy{it.file.fileId}.sortedBy{it.path}
+    }
+
+    /** Recover previously observed file identities after moves, including legacy archive folders.
+     * A name or file SHA1 is never treated as a torrent hash.
+     */
+    private suspend fun recoverMovedFiles(account:String,hash:String,strict:Boolean):List<PreviewEntry>{
+        val session=SessionGuard.capture(account)
+        val records=store.records(account).filter{it.hash==hash}.associateBy{it.key}
+        val evidence=mutableMapOf<Pair<String,String>,String>()
+        for(location in listOf("temp","played","saved")){
+            store.index.tracked(account,location,hash).forEach{row->evidence[row.fileId to row.pickCode]=row.source}
+        }
+        store.pendingPlayed(account).forEach{pending->
+            records[pending.recordKey]?.let{record->evidence[pending.fileId to pending.pickCode]=record.cid}
+        }
+        if(evidence.isEmpty())return emptyList()
+        val found=mutableListOf<PreviewEntry>()
+        val folders=linkedMapOf<String,String>()
+        suspend fun resolve(location:String,action:suspend ()->String?){
+            try{action()?.let{if(it!="0"&&DirectoryScope.validId(it))folders[it]=location}}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){UnifiedLog.event("magnet","archive_discovery_unconfirmed",error=e);if(strict)throw e}
+        }
+        resolve("played"){existingManagedFolder(account,CloudFolder.PLAYED)}
+        resolve("saved"){existingManagedFolder(account,CloudFolder.SAVED)}
+        listOfNotNull(store.playedRoot(account),store.legacyPlayedRoot(account)).distinctBy{it.cid}.forEach{root->
+            resolve("played"){root.cid.takeIf{containsFolder(session,root.parent?:"0",root.cid,root.name)}}
+        }
+        resolve("saved"){layout.manualCid.ifBlank{null}}
+        for((folder,location) in folders){
+            try{
+                val files=directEntries(session,folder)
+                session.requireValid()
+                files.filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)&&MagnetFilter.isVideo(it.name,it.isVideo==1)}.forEach{file->
+                    val source=evidence[file.fileId to file.pickCode]?:return@forEach
+                    updateIndex{store.index.recordMove(account,hash,source,folder,file.fileId,file.pickCode,location,true)}
+                    found.add(PreviewEntry(file,folder,file.name))
+                }
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){UnifiedLog.event("magnet","archive_recovery_unconfirmed",error=e);if(strict)throw e}
+        }
+        if(found.isNotEmpty())UnifiedLog.event("magnet","archive_identity_recovered",code=found.size)
+        return found
     }
 
     /** Recover only unambiguous task-to-folder mappings inside the configured temp root. */
