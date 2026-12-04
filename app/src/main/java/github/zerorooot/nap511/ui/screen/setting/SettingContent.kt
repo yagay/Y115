@@ -106,6 +106,7 @@ fun SettingContent(
                     uiState = uiState,
                     actions = actions
                 )
+                    item { github.zerorooot.nap511.y115.MagnetIndexSettings() }
 
                 // --- 3. 播放与媒体 ---
                 mediaPlaybackPreferenceItems(
@@ -133,8 +134,6 @@ fun SettingContent(
                     themeArray = themeArray,
                     actions = actions
                 )
-
-                item { github.zerorooot.nap511.y115.MagnetIndexSettings() }
 
                 // --- 7. 维护与备份 ---
                 maintenanceBackupPreferenceItems(

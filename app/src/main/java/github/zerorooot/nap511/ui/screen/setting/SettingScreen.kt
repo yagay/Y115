@@ -101,7 +101,7 @@ data class SettingCategoryData(
 
 val SETTING_CATEGORIES = listOf(
     SettingCategoryData("账号与安全", "多账号、登录验证、安全操作密钥", Icons.Default.AccountCircle),
-    SettingCategoryData("下载与Aria2", "离线目录、磁力过滤、本地传输、Aria2", Icons.Default.CloudDownload),
+    SettingCategoryData("下载与Aria2", "离线目录、磁力过滤、115索引联动、本地传输、Aria2", Icons.Default.CloudDownload),
     SettingCategoryData("播放与媒体", "原画播放、手势、倍速、自动隐藏", Icons.Default.PlayCircle),
     SettingCategoryData("大屏与扩展", "自适应网格总开关、单列最小宽度", Icons.Default.AspectRatio),
     SettingCategoryData("文件与缓存", "搜索模式、缓存清理、自动刷新", Icons.Default.Folder),
@@ -504,6 +504,7 @@ private fun CategoryDetailPane(
                         uiState = uiState,
                         actions = actions
                     )
+                    item { github.zerorooot.nap511.y115.MagnetIndexSettings() }
                 }
 
                 2 -> {
