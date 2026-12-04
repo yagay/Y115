@@ -135,6 +135,13 @@ class FileViewModel @Inject constructor(
 
     // 便捷只读属性访问器（对齐原有 UI/外部组件调用）
     val fileBeanList: List<FileBean> get() = contentState.value.fileBeanList
+    val visibleFileBeanList:List<FileBean> get()=contentState.value.visibleFileBeanList
+    fun setMinimumFileMiB(value:Int){
+        stateHolder.updateContentState{
+            if(source !is FileListSource.Folder||isLongClickState||isCutState)this
+            else copy(minimumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(value),selectedFileIds=emptySet())
+        }
+    }
     val selectedFiles: List<FileBean>
         get() = contentState.value.let { state ->
             state.fileBeanList.filter { it.uniqueId in state.selectedFileIds }

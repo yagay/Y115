@@ -956,10 +956,11 @@ class FileBrowserModule(
 
     fun selectToUp() {
         stateHolder.updateContentState {
-            val firstSelectedIndex = fileBeanList.indexOfFirst { it.uniqueId in selectedFileIds }
+            val visible=visibleFileBeanList
+            val firstSelectedIndex = visible.indexOfFirst { it.uniqueId in selectedFileIds }
             if (firstSelectedIndex == -1) return@updateContentState this
 
-            val newlySelected = fileBeanList.take(firstSelectedIndex + 1).map { it.uniqueId }
+            val newlySelected = visible.take(firstSelectedIndex + 1).filter{!sizeFilterActive||!it.isFolder}.map { it.uniqueId }
             val newSelectedIds = selectedFileIds + newlySelected
             copy(
                 selectedFileIds = newSelectedIds,
@@ -970,10 +971,11 @@ class FileBrowserModule(
 
     fun selectToDown() {
         stateHolder.updateContentState {
-            val firstSelectedIndex = fileBeanList.indexOfFirst { it.uniqueId in selectedFileIds }
+            val visible=visibleFileBeanList
+            val firstSelectedIndex = visible.indexOfFirst { it.uniqueId in selectedFileIds }
             if (firstSelectedIndex == -1) return@updateContentState this
 
-            val newlySelected = fileBeanList.drop(firstSelectedIndex).map { it.uniqueId }
+            val newlySelected = visible.drop(firstSelectedIndex).filter{!sizeFilterActive||!it.isFolder}.map { it.uniqueId }
             val newSelectedIds = selectedFileIds + newlySelected
             copy(
                 selectedFileIds = newSelectedIds,
@@ -984,7 +986,7 @@ class FileBrowserModule(
 
     fun selectReverse() {
         stateHolder.updateContentState {
-            val allIds = fileBeanList.map { it.uniqueId }.toSet()
+            val allIds = bulkSelectableFiles.map { it.uniqueId }.toSet()
             val newSelectedIds = allIds - selectedFileIds
             val count = newSelectedIds.size
             copy(
@@ -1039,9 +1041,9 @@ class FileBrowserModule(
 
     fun toggleSelectAll() {
         stateHolder.updateContentState {
-            val isAll =
-                fileBeanList.isNotEmpty() && fileBeanList.all { it.uniqueId in selectedFileIds }
-            val newSelectedIds = if (isAll) emptySet() else fileBeanList.map { it.uniqueId }.toSet()
+            val candidates=bulkSelectableFiles
+            val isAll = candidates.isNotEmpty() && candidates.all { it.uniqueId in selectedFileIds }
+            val newSelectedIds = if (isAll) emptySet() else candidates.map { it.uniqueId }.toSet()
             val count = newSelectedIds.size
             copy(
                 selectedFileIds = newSelectedIds,

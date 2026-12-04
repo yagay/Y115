@@ -165,7 +165,8 @@ fun FileScreenContent(
     scrollState: FileListScrollState,
     actions: FileContentActions,
     modifier: Modifier = Modifier,
-    isTopBarShow: Boolean = true
+    isTopBarShow: Boolean = true,
+    folderFilter: @Composable () -> Unit = {}
 ) {
     val showNotificationBanner =
         !bannerState.isNotificationEnabled && !bannerState.isNotificationBannerDismissed
@@ -213,6 +214,7 @@ fun FileScreenContent(
             )
         }
 
+        folderFilter()
         FileListContent(
             dataState = dataState,
             displayConfig = displayConfig,

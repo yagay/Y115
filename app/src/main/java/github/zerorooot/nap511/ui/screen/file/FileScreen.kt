@@ -12,6 +12,17 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FabPosition
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -94,7 +105,8 @@ fun FileScreen(
     }
     var pendingStateScrollToIndex by remember { mutableIntStateOf(-1) }
     val contentState by fileViewModel.contentState.collectAsStateWithLifecycle()
-    val fileBeanList = contentState.fileBeanList
+    val fileBeanList = remember(contentState.fileBeanList,contentState.sizeFilterActive,contentState.minimumFileMiB){contentState.visibleFileBeanList}
+    var showSizeFilter by rememberSaveable { mutableStateOf(false) }
     val refreshing = contentState.isRefreshing
     val context = LocalContext.current
     val toastProvider = LocalToastProvider.current
@@ -203,7 +215,7 @@ fun FileScreen(
         }
 
     // 采用标准 Compose snapshotFlow 惯用法监听当前视图滚动触底状态并触发加载更多
-    LaunchedEffect(currentScrollState) {
+    LaunchedEffect(currentScrollState,fileBeanList.size,contentState.minimumFileMiB,contentState.source.paginationKey) {
         snapshotFlow { currentScrollState.isNearBottom }
             .distinctUntilChanged()
             .collect { isNearBottom ->
@@ -427,7 +439,7 @@ fun FileScreen(
                 // contentState.source.paginationKey, fileOpener, settingUiState) 缓存，捕获组合层的 local val `fileBeanList`
                 // 会拿到「新目录骨架屏那一刻」的空列表快照（paginationKey 变化时重建，
                 // 之后数据到达只改 fileBeanList、不改 key，lambda 永不重建）。
-                val pool = fileViewModel.fileBeanList
+                val pool = fileViewModel.visibleFileBeanList
                 // 加载态按 source 异构：isLoadingFolder 只在 Folder 乐观进场时置位，
                 // Search / Filter / Star 走的是 isRefreshing，故必须取或
                 val isLoading = contentState.isLoadingFolder || contentState.isRefreshing
@@ -609,11 +621,11 @@ fun FileScreen(
         onAddFolder = { addChoice=true })
 
     val fileItemList = remember(
-        contentState.fileBeanList,
+        fileBeanList,
         contentState.selectedFileIds,
         contentState.highlightedFileId
     ) {
-        contentState.fileBeanList.map { bean ->
+        fileBeanList.map { bean ->
             val isSelected = bean.uniqueId in contentState.selectedFileIds
             FileItemUiModel(
                 fileBean = bean,
@@ -662,7 +674,33 @@ fun FileScreen(
             displayConfig = displayConfig,
             scrollState = listScrollState,
             actions = contentActions,
-            isTopBarShow = isTopBarShow
+            isTopBarShow = isTopBarShow,
+            folderFilter={
+                if(contentState.source is FileListSource.Folder&&(isTopBarShow||contentState.sizeFilterActive)){
+                    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                        TextButton(enabled=!contentState.isLongClickState&&!contentState.isCutState,onClick={showSizeFilter=true}){
+                            Text(if(contentState.sizeFilterActive)"大小 ≥ "+contentState.minimumFileMiB+" MB" else "大小筛选")
+                        }
+                        if(contentState.sizeFilterActive){
+                            Text("${fileBeanList.count{!it.isFolder}} 个文件",style=MaterialTheme.typography.labelMedium,modifier=Modifier.weight(1f))
+                            if(contentState.totalCount>contentState.fileBeanList.size)TextButton(enabled=!refreshing&&!contentState.isLongClickState,onClick={fileViewModel.loadMoreFiles()}){Text("加载更多")}
+                            TextButton(enabled=!contentState.isLongClickState&&!contentState.isCutState,onClick={fileViewModel.setMinimumFileMiB(0);pendingStateScrollToIndex=0}){Text("清除")}
+                        }
+                    }
+                }
+            }
         )
     }
+    if(showSizeFilter&&contentState.source is FileListSource.Folder){
+        var draft by remember(contentState.minimumFileMiB){mutableIntStateOf(contentState.minimumFileMiB)}
+        AlertDialog(onDismissRequest={showSizeFilter=false},title={Text("文件大小筛选")},text={
+            Column {
+                Text(if(draft==0)"不限大小" else "最小文件大小：$draft MB")
+                Slider(value=draft.toFloat(),onValueChange={draft=it.toInt()},valueRange=0f..500f)
+                Text("只显示符合大小的文件，文件夹仍保留。全选、反选及范围选择仅自动选中显示的文件；不删除任何内容。可加载更多以检查后续页面。",style=MaterialTheme.typography.bodySmall)
+            }
+        },confirmButton={TextButton(onClick={fileViewModel.setMinimumFileMiB(draft);pendingStateScrollToIndex=0;showSizeFilter=false}){Text("应用")}},
+            dismissButton={TextButton(onClick={showSizeFilter=false}){Text("取消")}})
+    }
+
 }

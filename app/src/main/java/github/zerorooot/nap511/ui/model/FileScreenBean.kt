@@ -147,6 +147,7 @@ data class FileContentUiState(
     // 核心数据源与分页总数
     val source: FileListSource,
     val totalCount: Int = 0,
+    val minimumFileMiB:Int=0,
 ) {
     // 兼容现有引用点
     val isQueryState: Boolean
@@ -155,8 +156,17 @@ data class FileContentUiState(
     val selectedCount: Int
         get() = selectedFileIds.size
 
+    val sizeFilterActive:Boolean
+        get()=source is FileListSource.Folder&&minimumFileMiB>0
+    val visibleFileBeanList:List<FileBean>
+        get()=if(!sizeFilterActive)fileBeanList else fileBeanList.filter{
+            github.zerorooot.nap511.y115.FolderSizeFilter.visible(it.isFolder,it.size,minimumFileMiB)
+        }
+    // Do not implicitly select directories when a file-size condition is active.
+    val bulkSelectableFiles:List<FileBean>
+        get()=if(sizeFilterActive)visibleFileBeanList.filterNot{it.isFolder}else fileBeanList
     val isAllSelected: Boolean
-        get() = fileBeanList.isNotEmpty() && fileBeanList.all { it.uniqueId in selectedFileIds }
+        get() = bulkSelectableFiles.let{it.isNotEmpty()&&it.all{file->file.uniqueId in selectedFileIds}}
 }
 
 /**

@@ -67,19 +67,19 @@ class FileClickHandler(
 
     fun handleVideoClick(fileBean: FileBean, isForceOpen: Boolean = false) {
         coroutineScope.launch {
-            fileOpener.openVideo(fileBean, fileViewModel.fileBeanList, isForceOpen)
+            fileOpener.openVideo(fileBean, fileViewModel.visibleFileBeanList, isForceOpen)
             fileViewModel.setRefreshingStatus(false)
         }
     }
 
     fun handleAudioClick(fileBean: FileBean) {
         onBottomBarShowChange(true)
-        fileOpener.openAudio(fileBean, fileViewModel.fileBeanList, navigateToDetail = false)
+        fileOpener.openAudio(fileBean, fileViewModel.visibleFileBeanList, navigateToDetail = false)
         fileViewModel.setRefreshingStatus(false)
     }
 
     fun handlePhotoClick(fileBean: FileBean, isForceOpen: Boolean = false) {
-        fileOpener.openPhoto(fileBean, fileViewModel.fileBeanList, isForceOpen)
+        fileOpener.openPhoto(fileBean, fileViewModel.visibleFileBeanList, isForceOpen)
         if (!isAutoImagePreview) {
             onTopBarShowChange(true)
             onBottomBarShowChange(true)
