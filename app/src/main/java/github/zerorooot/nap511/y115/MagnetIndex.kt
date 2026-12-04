@@ -64,9 +64,10 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         }finally{db.endTransaction()}
         signal()
     }
-    fun tracked(account:String,location:String):List<IndexedFile>{
+    fun tracked(account:String,location:String,hash:String?=null):List<IndexedFile>{
         val rows=mutableListOf<IndexedFile>()
-        readableDatabase.rawQuery("SELECT hash,source,folder,file_id,pick_code,location FROM provenance WHERE account=? AND location=?",arrayOf(account,location)).use{c->
+        val sql="SELECT hash,source,folder,file_id,pick_code,location FROM provenance WHERE account=? AND location=?"
+        readableDatabase.rawQuery(sql+if(hash==null)"" else " AND hash=?",if(hash==null)arrayOf(account,location) else arrayOf(account,location,hash)).use{c->
             while(c.moveToNext())rows.add(IndexedFile(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5)))
         }
         return rows
@@ -79,7 +80,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             val now=System.currentTimeMillis()
             expected.forEach{row->
                 val verified=if(actual[row.fileId]?.pickCode==row.pickCode)now else 0L
-                db.execSQL("UPDATE provenance SET verified=? WHERE account=? AND hash=? AND folder=? AND file_id=? AND pick_code=? AND location=?",arrayOf(verified,account,row.hash,folder,row.fileId,row.pickCode,location))
+                db.execSQL("UPDATE provenance SET verified=? WHERE account=? AND hash=? AND folder=? AND file_id=? AND pick_code=? AND location=?",arrayOf<Any>(verified,account,row.hash,folder,row.fileId,row.pickCode,location))
             }
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}

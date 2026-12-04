@@ -258,12 +258,102 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         } }
         try{
             val session=SessionGuard.capture(item.account)
-            val actual=directEntries(session,target)
+            val actual=directEntries(session,target).filter{DirectoryScope.fileBelongs(target,it.parentId,it.categoryId)}
             session.requireValid()
             val tracked=store.index.tracked(item.account,"saved").filter{it.folder==target}
             updateIndex{store.index.verifyMoved(item.account,target,"saved",tracked,actual)}
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){UnifiedLog.event("magnet_index","saved_verify_pending",error=e)}
+    }
+    /**
+     * Reopen only indexed files whose exact server IDs and pick codes still match.
+     * This read-only route does not touch other files in saved/played folders.
+     */
+    suspend fun scanIndexed(account:String,hash:String):List<PreviewEntry>{
+        val session=SessionGuard.capture(account)
+        val known=store.records(account).filter{it.hash==hash}.map{it.cid}.toSet()
+        val tracked=store.index.tracked(account,"played",hash)+store.index.tracked(account,"saved",hash)+
+            store.index.tracked(account,"temp",hash).filter{it.source !in known}
+        if(tracked.isEmpty())return emptyList()
+        val entries=mutableListOf<PreviewEntry>()
+        for((folder,expected) in tracked.groupBy{it.folder}){
+            val actual=directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}
+            session.requireValid()
+            for((location,rows) in expected.groupBy{it.location}){
+                updateIndex{store.index.verifyMoved(account,folder,location,rows,actual)}
+            }
+            val byId=actual.associateBy{it.fileId}
+            expected.forEach{row->
+                val file=byId[row.fileId]
+                if(file!=null&&file.pickCode==row.pickCode&&MagnetFilter.isVideo(file.name,file.isVideo==1))
+                    entries.add(PreviewEntry(file,folder,file.name))
+            }
+        }
+        session.requireValid()
+        return entries.distinctBy{it.file.fileId}.sortedBy{it.path}
+    }
+
+    /** Recover only unambiguous task-to-folder mappings inside the configured temp root. */
+    private suspend fun recoverOrphanSources(account:String,session:SessionGuard,known:Set<String>):Boolean{
+        fun findChild(files:List<FileBean>,parent:String,name:String):String?{
+            val matches=files.filter{it.name==name&&it.fileId.isBlank()&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)}
+            return matches.singleOrNull()?.categoryId
+        }
+        suspend fun findFolder(parent:String,name:String):String?{
+            val cached=store.cloudDirectory(account,parent,name)
+            if(cached!=null){
+                val page=repo.getFiles(cid=cached,limit=1,fcMix=1)
+                session.requireValid()
+                val last=page.path.lastOrNull()
+                if(page.isSuccess&&DirectoryScope.matches(cached,page.cid,last?.cid)&&last?.name==name&&last?.pid==parent)return cached
+            }
+            return findChild(directEntries(session,parent),parent,name)
+        }
+        val root=findFolder("0",layout.root)?:return true
+        val temp=findFolder(root,layout.temp)?:return true
+        val children=directEntries(session,temp).filter{it.fileId.isBlank()&&it.name.startsWith("Y115-preview-")&&DirectoryScope.childFolder(temp,it.categoryId,it.parentId)}.map{it.categoryId}.toSet()
+        val targets=children-known
+        val indexed=store.index.tracked(account,"temp").filter{it.source in targets}.groupBy{it.source}
+        val unresolved=targets.toMutableSet()
+        var complete=true
+        for((source,rows) in indexed){
+            val hash=rows.map{it.hash}.distinct().singleOrNull()?:continue
+            val scan=scanDirectory(account,source,temp,null)
+            updateIndex{store.index.recordScan(account,hash,source,scan)}
+            if(scan.truncated)complete=false
+            unresolved.remove(source)
+        }
+        // No history scan at all when all temporary folders are already mapped.
+        if(unresolved.isEmpty())return complete
+        val sign=repo.getOfflineSign().sign
+        check(sign.isNotBlank()){"无法读取历史离线任务"}
+        val matches=mutableMapOf<String,MutableSet<String>>()
+        var exhausted=false
+        val fingerprints=mutableSetOf<List<String>>()
+        for(page in 1..MagnetRoutePolicy.MAX_HISTORY_PAGES){
+            session.requireValid()
+            if(!store.index.enabled())return false
+            val result=repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
+            session.requireValid()
+            check(result.state){"读取历史任务失败"}
+            val finished=MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size)
+            if(result.tasks.isNotEmpty())check(fingerprints.add(result.tasks.map{it.infoHash+":"+it.wpPathId+":"+it.fileId}.sorted())){"历史任务分页重复"}
+            result.tasks.filter{it.status==2&&it.infoHash.matches(Regex("[0-9a-fA-F]{40}"))}.forEach{task->
+                val cid=task.wpPathId.takeIf{it in unresolved}?:task.fileId.takeIf{it in unresolved}
+                if(cid!=null)matches.getOrPut(cid){mutableSetOf()}.add(task.infoHash.lowercase(java.util.Locale.ROOT))
+            }
+            if(finished){exhausted=true;break}
+            // Stop when every exclusive preview directory has a matching completed task.
+            if(matches.keys.containsAll(unresolved)){exhausted=true;break}
+        }
+        for((source,hashes) in matches){
+            val hash=hashes.singleOrNull()?:continue
+            val scan=scanDirectory(account,source,temp,null)
+            updateIndex{store.index.recordScan(account,hash,source,scan)}
+            if(scan.truncated)complete=false
+        }
+        // Unknown sources remain unknown: never guess from a filename or SHA1.
+        return complete&&exhausted&&unresolved.all{matches[it]?.size==1}
     }
     suspend fun rebuildMagnetIndex(account:String):Boolean=submitLock.withLock {
         val session=SessionGuard.capture(account)
@@ -286,13 +376,16 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){complete=false;updateIndex{store.index.invalidateSource(account,item.cid)}}
         }
+        try{if(!recoverOrphanSources(account,session,records.map{it.cid}.toSet()))complete=false}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){complete=false;UnifiedLog.event("magnet_index","recover_history_failed",error=e)}
         for(location in listOf("played","saved")){
             val groups=store.index.tracked(account,location).groupBy{it.folder}
             for((folder,expected) in groups){
                 session.requireValid()
                 if(!store.index.enabled())return@withLock false
                 try{
-                    val files=directEntries(session,folder)
+                    val files=directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}
                     session.requireValid()
                     updateIndex{store.index.verifyMoved(account,folder,location,expected,files)}
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}

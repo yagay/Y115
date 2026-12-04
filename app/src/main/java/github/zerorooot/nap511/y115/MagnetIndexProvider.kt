@@ -19,24 +19,24 @@ class MagnetIndexProvider:ContentProvider(){
         val ctx=checkNotNull(context)
         val caller=callingPackage
         val packages=ctx.packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
-        check(caller=="com.yagay.yprojectjav"&&caller in packages){"Unauthorized caller"}
+        if(caller!="com.yagay.yprojectjav"||caller !in packages)throw SecurityException("Unauthorized caller")
         val cursor=MatrixCursor(arrayOf("hash","status","verified_at","version"))
         val identity=Binder.clearCallingIdentity()
         try{
             val index=MagnetIndex.get(ctx)
-            if(!index.enabled()){cursor.addRow(arrayOf("","disabled",0L,""));return cursor}
+            if(!index.enabled()){cursor.addRow(arrayOf<Any>("","disabled",0L,""));return cursor}
             val ready=runBlocking{withTimeoutOrNull(4000){AccountRuntime.awaitReady()}}==true
             val account=UserSessionManager.uid
             if(!ready||account.isBlank()||UserSessionManager.cookie.isBlank()){
-                cursor.addRow(arrayOf("","unavailable",0L,""));return cursor
+                cursor.addRow(arrayOf<Any>("","unavailable",0L,""));return cursor
             }
             val session=SessionGuard.capture(account)
             val rows=index.snapshot(account)
             session.requireValid()
             val token=MagnetIndex.token(AccountRuntime.namespace,rows)
             val unchanged=uri.getQueryParameter("version")==token
-            cursor.addRow(arrayOf("",if(unchanged)"unchanged" else "ready",index.lastRebuild(account),token))
-            if(!unchanged)rows.forEach{cursor.addRow(arrayOf(it.hash,it.location,it.verifiedAt,token))}
+            cursor.addRow(arrayOf<Any>("",if(unchanged)"unchanged" else "ready",index.lastRebuild(account),token))
+            if(!unchanged)rows.forEach{cursor.addRow(arrayOf<Any>(it.hash,it.location,it.verifiedAt,token))}
             cursor.setNotificationUri(ctx.contentResolver,MagnetIndex.URI)
             return cursor
         }finally{Binder.restoreCallingIdentity(identity)}

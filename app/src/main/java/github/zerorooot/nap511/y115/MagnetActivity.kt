@@ -58,6 +58,7 @@ class MagnetActivity : ComponentActivity() {
     private var records by mutableStateOf(emptyList<PreviewRecord>())
     private var record by mutableStateOf<PreviewRecord?>(null)
     private var existingResource by mutableStateOf<PreviewTaskState?>(null)
+    private var indexedHash by mutableStateOf<String?>(null)
     private var unresolvedLink by mutableStateOf<String?>(null)
     private var lookupSucceeded by mutableStateOf(false)
     private var localConflict by mutableStateOf(false)
@@ -227,7 +228,7 @@ class MagnetActivity : ComponentActivity() {
         }
     }
     private fun openRecord(item: PreviewRecord) {
-        existingResource=null
+        existingResource=null;indexedHash=null
         activeScanIncomplete=false
         unresolvedLink=null
         record = item; entries = emptyList(); selected = emptySet(); overrides.clear()
@@ -309,6 +310,7 @@ class MagnetActivity : ComponentActivity() {
         autoParse=cfg.magnetAutoParse;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm;historyPages=cfg.magnetHistoryPages
         cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
         message="正在查询已有资源"
+        if(openIndexed(MagnetIdentity.hash(link)))return@runTask
         UnifiedLog.event("magnet","route_cloud_first",code=if(cloudFirst)1 else 0)
         UnifiedLog.event("magnet","route_auto_confirm",code=if(autoConfirm)1 else 0)
         if(MagnetRoutePolicy.directCloud(cloudFirst,autoConfirm)){
@@ -405,11 +407,23 @@ class MagnetActivity : ComponentActivity() {
         // Respect the configured history budget; actual network/pagination errors still block submission.
         submitInternal(link,automatic=true)
     }
+    private suspend fun openIndexed(hash:String):Boolean {
+        if(hash.isBlank())return false
+        val files=service.scanIndexed(account,hash)
+        if(files.isEmpty())return false
+        val same=indexedHash==hash
+        record=null;existingResource=null;indexedHash=hash;cloudState=null
+        if(!same){overrides.clear();fileSearch="";selectedOnly=false}
+        entries=files;activeScanIncomplete=false;applySelection()
+        showMatches=false;message="已有索引资源 · 只读列表 · ${entries.size} 个文件"
+        UnifiedLog.event("magnet","indexed_resource_hit")
+        return true
+    }
     private suspend fun openExisting(item:PreviewTaskState){
         val scan=service.scanExisting(account,item)
         check(scan.files.isNotEmpty()){"已有任务目录未返回可读取文件"}
         val sameResource=existingResource?.task?.let{it.infoHash==item.task.infoHash&&it.fileId==item.task.fileId}==true
-        record=null;existingResource=item;cloudState=null
+        record=null;existingResource=item;indexedHash=null;cloudState=null
         if(!sameResource){overrides.clear();fileSearch="";selectedOnly=false}
         activeScanIncomplete=scan.truncated;entries=scan.files;applySelection()
         showMatches=false
@@ -417,7 +431,7 @@ class MagnetActivity : ComponentActivity() {
         DiagnosticReport.event(this@MagnetActivity,"magnet","existing_playable")
     }
     private fun closeResource(){
-        record=null;existingResource=null;entries=emptyList();selected=emptySet();overrides.clear()
+        record=null;existingResource=null;indexedHash=null;entries=emptyList();selected=emptySet();overrides.clear()
         cloudState=null;activeScanIncomplete=false;updateRecords()
     }
     private fun submitCachedTorrent(hash:String,path:String,wanted:String) = runTask {
@@ -489,6 +503,7 @@ class MagnetActivity : ComponentActivity() {
         load(record!!)
     }
     private fun refresh() {
+        indexedHash?.let{hash->runTask{if(!openIndexed(hash)){closeResource();message="索引文件已不存在，请重新解析"}};return}
         existingResource?.let{item->runTask{openExisting(item)};return}
         record?.let { item -> runTask {
         val touched = item.copy(touched = System.currentTimeMillis()).also(store::put)
@@ -498,7 +513,7 @@ class MagnetActivity : ComponentActivity() {
     private fun play(startId: String? = null) = runTask {
         UnifiedLog.event("magnet","play_request")
         val item = record
-        check(item!=null || existingResource!=null){"没有活动文件列表"}
+        check(item!=null || existingResource!=null || indexedHash!=null){"没有活动文件列表"}
         val session=SessionGuard.capture(account)
         val chosen = entries.filter { (it.file.fileId in selected || it.file.fileId == startId) && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }
         check(chosen.isNotEmpty()) { "没有可播放的已选视频" }
@@ -578,7 +593,7 @@ class MagnetActivity : ComponentActivity() {
         val links = remember(input) { input.handleText().filter { it.startsWith("magnet:", true) }
             .distinctBy { MagnetIdentity.hash(it).ifBlank { it } } }
         LaunchedEffect(input,account,configReady,autoInputArmed,busy,autoParse,resumed,UserSessionManager.uid){
-            if(!resumed||!configReady||busy||account.isBlank()||UserSessionManager.uid!=account||record!=null||existingResource!=null)return@LaunchedEffect
+            if(!resumed||!configReady||busy||account.isBlank()||UserSessionManager.uid!=account||record!=null||existingResource!=null||indexedHash!=null)return@LaunchedEffect
             val link=MagnetRoutePolicy.autoLink(links,autoParse,autoInputArmed)?:return@LaunchedEffect
             // External intents contain complete input; only debounce workbench typing.
             if (!externalMode) delay(700)
@@ -603,8 +618,8 @@ class MagnetActivity : ComponentActivity() {
                 }
             }
         }
-        val viewing=record!=null || existingResource!=null
-        Y115Page(if(externalMode) "选择文件" else if(!viewing) "磁力工作台" else if(existingResource!=null) "已有资源 · 只读" else "选择文件",onBack={
+        val viewing=record!=null || existingResource!=null || indexedHash!=null
+        Y115Page(if(externalMode) "选择文件" else if(!viewing) "磁力工作台" else if(existingResource!=null||indexedHash!=null) "已有资源 · 只读" else "选择文件",onBack={
             if(externalMode) finish()
             else if(viewing && !busy) closeResource()
             else finish()
