@@ -69,7 +69,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             session.requireValid()
             check(page.isSuccess&&DirectoryScope.matches(cid,page.cid,page.path.lastOrNull()?.cid)){"无法核实已播放文件夹内容"}
             val items=page.fileBeanList
-            if(items.isEmpty())return files
+            if(items.isEmpty()){check(page.count<=offset){"目录分页提前结束"};return files}
             check(seen.add(items.map{it.fileId.ifBlank{it.categoryId}})){"已播放文件夹分页异常"}
             files.addAll(items)
             offset+=items.size
@@ -101,7 +101,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val entry=scan.files.firstOrNull{it.file.fileId==item.fileId&&it.file.pickCode==item.pickCode&&MagnetFilter.isVideo(it.file.name,it.file.isVideo==1)}
                 if(entry==null){
                     val prior=listOfNotNull(store.playedRoot(account),store.legacyPlayedRoot(account)).distinctBy{it.cid}
-                    if(prior.any{root->containsFolder(session,root.parent?:"0",root.cid,root.name)&&directEntries(session,root.cid).any{it.fileId==item.fileId&&it.pickCode==item.pickCode}}){
+                    val found=prior.firstOrNull{root->containsFolder(session,root.parent?:"0",root.cid,root.name)&&directEntries(session,root.cid).any{it.fileId==item.fileId&&it.pickCode==item.pickCode}}
+                    if(found!=null){
+                        updateIndex{store.index.recordMove(account,record.hash,record.cid,found.cid,item.fileId,item.pickCode,"played",true)}
                         store.clearPlayed(account,setOf(item.fileId));moved++
                     }
                     continue
@@ -109,6 +111,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val root=ensurePlayedRoot(account,session)
                 val files=directEntries(session,root.cid)
                 if(files.any{it.fileId==item.fileId&&it.pickCode==item.pickCode}){
+                    updateIndex{store.index.recordMove(account,record.hash,record.cid,root.cid,item.fileId,item.pickCode,"played",true)}
                     store.clearPlayed(account,setOf(item.fileId));moved++;continue
                 }
                 if(files.any{it.name.equals(entry.file.name,true)}){
@@ -119,7 +122,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val result=repo.removeAllFile(root.cid,listOf(entry.file))
                 session.requireValid()
                 if(!result.state){UnifiedLog.event("magnet","played_move_failed");continue}
+                updateIndex{store.index.recordMove(account,record.hash,record.cid,root.cid,item.fileId,item.pickCode,"played",false)}
                 if(directEntries(session,root.cid).any{it.fileId==item.fileId&&it.pickCode==item.pickCode}){
+                    updateIndex{store.index.recordMove(account,record.hash,record.cid,root.cid,item.fileId,item.pickCode,"played",true)}
                     store.clearPlayed(account,setOf(item.fileId));moved++
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(root.cid)
@@ -237,7 +242,65 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     suspend fun scan(record: PreviewRecord, stopWhen:((PreviewEntry)->Boolean)?=null): PreviewScan {
         check(DirectoryScope.childFolder(record.parent,record.cid,record.parent)) { "临时目录无效" }
-        return scanDirectory(record.account,record.cid,record.parent,stopWhen)
+        val result=scanDirectory(record.account,record.cid,record.parent,stopWhen)
+        if(record.submitted) updateIndex { store.index.recordScan(record.account,record.hash,record.cid,result) }
+        return result
+    }
+    private suspend fun updateIndex(action:()->Unit){
+        try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){ action() } }
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){UnifiedLog.event("magnet_index","write_failed",error=e)}
+    }
+    suspend fun recordSaved(item:PreviewRecord,target:String,files:List<FileBean>){
+        // The move response alone is not proof. Keep provenance pending until the target is read.
+        updateIndex { files.filter{MagnetFilter.isVideo(it.name,it.isVideo==1)}.forEach {
+            store.index.recordMove(item.account,item.hash,item.cid,target,it.fileId,it.pickCode,"saved",false)
+        } }
+        try{
+            val session=SessionGuard.capture(item.account)
+            val actual=directEntries(session,target)
+            session.requireValid()
+            val tracked=store.index.tracked(item.account,"saved").filter{it.folder==target}
+            updateIndex{store.index.verifyMoved(item.account,target,"saved",tracked,actual)}
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){UnifiedLog.event("magnet_index","saved_verify_pending",error=e)}
+    }
+    suspend fun rebuildMagnetIndex(account:String):Boolean=submitLock.withLock {
+        val session=SessionGuard.capture(account)
+        var complete=true
+        val records=store.records(account)
+        for(item in records){
+            session.requireValid()
+            if(!store.index.enabled())return@withLock false
+            if(!item.submitted)continue
+            try{
+                val page=repo.getFiles(cid=item.cid,limit=1,fcMix=1)
+                session.requireValid()
+                val last=page.path.lastOrNull()
+                if(!page.isSuccess||!DirectoryScope.matches(item.cid,page.cid,last?.cid)||last?.pid!=item.parent||last?.name!=item.name){
+                    updateIndex{store.index.invalidateSource(account,item.cid)}
+                    complete=false
+                    continue
+                }
+                if(scan(item).truncated)complete=false
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){complete=false;updateIndex{store.index.invalidateSource(account,item.cid)}}
+        }
+        for(location in listOf("played","saved")){
+            val groups=store.index.tracked(account,location).groupBy{it.folder}
+            for((folder,expected) in groups){
+                session.requireValid()
+                if(!store.index.enabled())return@withLock false
+                try{
+                    val files=directEntries(session,folder)
+                    session.requireValid()
+                    updateIndex{store.index.verifyMoved(account,folder,location,expected,files)}
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){complete=false;updateIndex{store.index.verifyMoved(account,folder,location,expected,emptyList())}}
+            }
+        }
+        session.requireValid()
+        complete
     }
     suspend fun scanExisting(account:String,item:PreviewTaskState):PreviewScan {
         val task=item.task

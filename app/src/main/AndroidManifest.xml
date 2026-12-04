@@ -37,6 +37,9 @@
         android:theme="@style/Theme.Nap511"
         android:usesCleartextTraffic="true"
         tools:targetApi="33">
+        <provider android:name=".y115.MagnetIndexProvider"
+            android:authorities="${applicationId}.magnetindex"
+            android:exported="true" android:grantUriPermissions="false" />
         <!-- FileProvider 声明 -->
         <provider
             android:name="androidx.core.content.FileProvider"

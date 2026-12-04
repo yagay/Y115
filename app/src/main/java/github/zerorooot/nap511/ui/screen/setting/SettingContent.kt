@@ -134,6 +134,8 @@ fun SettingContent(
                     actions = actions
                 )
 
+                item { github.zerorooot.nap511.y115.MagnetIndexSettings() }
+
                 // --- 7. 维护与备份 ---
                 maintenanceBackupPreferenceItems(
                     actions = actions

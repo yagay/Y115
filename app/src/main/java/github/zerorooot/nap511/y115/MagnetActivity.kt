@@ -539,6 +539,7 @@ class MagnetActivity : ComponentActivity() {
         val result = repo.removeAllFile(target, chosen.map { it.file })
         session.requireValid()
         check(result.state) { result.errorMsg.ifBlank { result.message } }
+        service.recordSaved(item,target,chosen.map{it.file})
         store.clearPlayed(account,chosen.map{it.file.fileId}.toSet())
         github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
         github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(item.cid)

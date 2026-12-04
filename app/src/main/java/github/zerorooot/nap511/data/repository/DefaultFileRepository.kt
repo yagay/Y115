@@ -231,7 +231,8 @@ class DefaultFileRepository @Inject constructor(
     }
 
     override suspend fun deleteMultiple(data: Map<String, String>): BaseReturnMessage {
-        return executeWithRetry { fileApi.deleteMultiple(data) }
+        val account=UserSessionManager.uid
+        return executeWithRetry { fileApi.deleteMultiple(data) }.also { if(it.state) github.zerorooot.nap511.y115.MagnetIndex.invalidateRemote(account,data.filterKeys{key->key=="fid"||key.startsWith("fid[")}.values) }
     }
 
     override suspend fun search(
@@ -419,7 +420,8 @@ class DefaultFileRepository @Inject constructor(
     }
 
     override suspend fun move(body: Map<String, String>): BaseReturnMessage {
-        return executeWithRetry { fileApi.move(body) }
+        val account=UserSessionManager.uid
+        return executeWithRetry { fileApi.move(body) }.also { if(it.state) github.zerorooot.nap511.y115.MagnetIndex.invalidateRemote(account,body.filterKeys{key->key=="fid"||key.startsWith("fid[")}.values) }
     }
 
     override suspend fun recycleList(
@@ -453,7 +455,8 @@ class DefaultFileRepository @Inject constructor(
     }
 
     override suspend fun delete(pid: String, fid: String): BaseReturnMessage {
-        return executeWithRetry { fileApi.delete(pid, fid) }
+        val account=UserSessionManager.uid
+        return executeWithRetry { fileApi.delete(pid, fid) }.also { if(it.state) github.zerorooot.nap511.y115.MagnetIndex.invalidateRemote(account,listOf(fid)) }
     }
 
     override suspend fun rename(renameBean: RequestBody): BaseReturnMessage {

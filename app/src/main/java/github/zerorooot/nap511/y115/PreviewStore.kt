@@ -27,6 +27,7 @@ object PreviewUse {
 
 
 class PreviewStore(context: Context) {
+    internal val index by lazy { MagnetIndex.get(context.applicationContext) }
     private val prefs = context.applicationContext.getSharedPreferences("y115_previews", 0)
     private val gson = Gson()
     private fun read(): List<PreviewRecord> = try {
@@ -40,6 +41,7 @@ class PreviewStore(context: Context) {
     }
     fun remove(item: PreviewRecord) = synchronized(lock) {
         prefs.edit().putString("records", gson.toJson(read().filterNot { it.account == item.account && it.cid == item.cid })).commit()
+        runCatching { index.invalidateSource(item.account,item.cid) }.onFailure { UnifiedLog.event("magnet_index","invalidate_failed",error=it) }
     }
     fun playedRoot(account:String):PlayedRoot?=synchronized(lock){
         prefs.getString("played_root_$account",null)?.let{gson.fromJson(it,PlayedRoot::class.java)}

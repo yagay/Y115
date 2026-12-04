@@ -1,0 +1,122 @@
+package github.zerorooot.nap511.y115
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import github.zerorooot.nap511.data.model.FileBean
+import java.security.MessageDigest
+import java.util.Locale
+
+/** Persistent provenance, scoped to the active account. Only verified cloud files are exported. */
+class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 1) {
+    data class IndexedFile(val hash:String,val source:String,val folder:String,val fileId:String,val pickCode:String,val location:String)
+    data class Status(val hash:String,val location:String,val verifiedAt:Long)
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE provenance(account TEXT NOT NULL, hash TEXT NOT NULL, source TEXT NOT NULL, folder TEXT NOT NULL, file_id TEXT NOT NULL, pick_code TEXT NOT NULL, location TEXT NOT NULL, verified INTEGER NOT NULL, PRIMARY KEY(account,hash,file_id))")
+        db.execSQL("CREATE INDEX provenance_folder ON provenance(account,folder)")
+        db.execSQL("CREATE INDEX provenance_source ON provenance(account,source)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion:Int, newVersion:Int) = Unit
+    private fun signal() { runCatching { app.contentResolver.notifyChange(URI,null) } }
+    private fun validHash(hash:String)=hash.matches(Regex("[0-9a-f]{40}"))
+    private fun validFile(file:FileBean)=file.fileId.isNotBlank()&&DirectoryScope.validId(file.fileId)&&file.fileId!="0"&&file.pickCode.isNotBlank()&&MagnetFilter.isVideo(file.name,file.isVideo==1)
+    private fun put(db:SQLiteDatabase,account:String,hash:String,source:String,folder:String,id:String,pick:String,location:String,verified:Long){
+        val v=ContentValues().apply{
+            put("account",account);put("hash",hash);put("source",source);put("folder",folder)
+            put("file_id",id);put("pick_code",pick);put("location",location);put("verified",verified)
+        }
+        check(db.insertWithOnConflict("provenance",null,v,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+    }
+    fun recordScan(account:String,hash:String,source:String,scan:PreviewScan) {
+        if(account.isBlank()||!validHash(hash)||!DirectoryScope.validId(source)||source=="0")return
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            if(!scan.truncated) db.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND hash=? AND source=? AND location='temp'",arrayOf(account,hash,source))
+            val now=System.currentTimeMillis()
+            scan.files.filter{validFile(it.file)}.forEach{entry->
+                put(db,account,hash,source,entry.parent,entry.file.fileId,entry.file.pickCode,"temp",now)
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        signal()
+    }
+    fun recordMove(account:String,hash:String,source:String,folder:String,id:String,pick:String,location:String,confirmed:Boolean){
+        if(account.isBlank()||!validHash(hash)||id=="0"||!DirectoryScope.validId(id)||pick.isBlank()||folder=="0"||!DirectoryScope.validId(folder)||location !in setOf("saved","played"))return
+        put(writableDatabase,account,hash,source,folder,id,pick,location,if(confirmed)System.currentTimeMillis() else 0L)
+        signal()
+    }
+    fun invalidateSource(account:String,source:String){
+        writableDatabase.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND source=? AND location='temp'",arrayOf(account,source))
+        signal()
+    }
+    fun invalidateIds(account:String,ids:Collection<String>){
+        if(account.isBlank()||ids.isEmpty())return
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            ids.filter{DirectoryScope.validId(it)&&it!="0"}.distinct().forEach{id->
+                db.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND (file_id=? OR folder=? OR source=?)",arrayOf(account,id,id,id))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        signal()
+    }
+    fun tracked(account:String,location:String):List<IndexedFile>{
+        val rows=mutableListOf<IndexedFile>()
+        readableDatabase.rawQuery("SELECT hash,source,folder,file_id,pick_code,location FROM provenance WHERE account=? AND location=?",arrayOf(account,location)).use{c->
+            while(c.moveToNext())rows.add(IndexedFile(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5)))
+        }
+        return rows
+    }
+    fun verifyMoved(account:String,folder:String,location:String,expected:List<IndexedFile>,files:List<FileBean>){
+        val actual=files.filter(::validFile).associateBy{it.fileId}
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            val now=System.currentTimeMillis()
+            expected.forEach{row->
+                val verified=if(actual[row.fileId]?.pickCode==row.pickCode)now else 0L
+                db.execSQL("UPDATE provenance SET verified=? WHERE account=? AND hash=? AND folder=? AND file_id=? AND pick_code=? AND location=?",arrayOf(verified,account,row.hash,folder,row.fileId,row.pickCode,location))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        signal()
+    }
+    fun snapshot(account:String,now:Long=System.currentTimeMillis()):List<Status>{
+        val rows=mutableListOf<Status>()
+        readableDatabase.rawQuery("SELECT hash,location,MAX(verified) FROM provenance WHERE account=? AND verified>? AND verified<=? GROUP BY hash,location ORDER BY hash,location",arrayOf(account,(now-MAX_AGE).toString(),now.toString())).use{c->
+            while(c.moveToNext())rows.add(Status(c.getString(0),c.getString(1),c.getLong(2)))
+        }
+        return rows
+    }
+    fun enabled():Boolean=app.getSharedPreferences(PREFS,0).getBoolean("enabled",false)
+    fun setEnabled(value:Boolean){
+        app.getSharedPreferences(PREFS,0).edit().putBoolean("enabled",value).apply()
+        signal()
+    }
+    fun lastRebuild(account:String):Long=app.getSharedPreferences(PREFS,0).getLong("rebuild_"+account,0L)
+    fun markRebuilt(account:String){app.getSharedPreferences(PREFS,0).edit().putLong("rebuild_"+account,System.currentTimeMillis()).apply();signal()}
+    companion object {
+        val URI:Uri=Uri.parse("content://com.yagay.y115.magnetindex/snapshot")
+        const val MAX_AGE=24L*60*60*1000
+        private const val PREFS="y115_magnet_link"
+        @Volatile private var instance:MagnetIndex?=null
+        @Volatile private var appContext:Context?=null
+        fun initialize(context:Context){appContext=context.applicationContext}
+        fun get(context:Context):MagnetIndex=instance?:synchronized(this){instance?:MagnetIndex(context.applicationContext).also{instance=it}}
+        fun invalidateRemote(account:String,ids:Collection<String>){
+            val app=appContext?:return
+            if(!app.getDatabasePath("y115_magnet_index.db").exists())return
+            runCatching{get(app).invalidateIds(account,ids)}.onFailure{UnifiedLog.event("magnet_index","invalidate_failed",error=it)}
+        }
+        fun token(namespace:String,rows:List<Status>):String {
+            val digest=MessageDigest.getInstance("SHA-256")
+            digest.update(namespace.toByteArray(Charsets.UTF_8))
+            rows.forEach{digest.update(("\n"+it.hash+":"+it.location+":"+it.verifiedAt).toByteArray(Charsets.UTF_8))}
+            return digest.digest().joinToString(""){"%02x".format(Locale.ROOT,it.toInt() and 255)}
+        }
+    }
+}
