@@ -69,6 +69,13 @@ class OfflineTaskActivity : ComponentActivity() {
             return
         }
 
+        if(dataUri?.scheme=="nap511"&&dataUri.host=="command"&&dataUri.getQueryParameter("resume")=="magnet"){
+            if(github.zerorooot.nap511.y115.MagnetPopupSession.minimized){
+                startActivity(github.zerorooot.nap511.y115.MagnetActivity.resumeIntent(this))
+            }
+            finishAndRemoveTask()
+            return
+        }
         var textToHandle: String? = null
         var tag = "未知"
 

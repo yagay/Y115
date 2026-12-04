@@ -113,6 +113,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".y115.MagnetActivity" android:exported="false"
+            android:taskAffinity="${applicationId}.magnetpopup" android:launchMode="singleTop"
             android:theme="@style/Theme.Nap511" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".y115.AccountActivity" android:exported="false" android:theme="@style/Theme.Nap511" />
         <activity android:name=".y115.OpenAuthorizationActivity" android:exported="false" android:theme="@style/Theme.Nap511" />

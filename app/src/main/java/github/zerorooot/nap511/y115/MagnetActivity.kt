@@ -53,6 +53,7 @@ class MagnetActivity : ComponentActivity() {
     private var configReady by mutableStateOf(false)
     private val externalMode by lazy { intent.getBooleanExtra("external", false) }
     private var resumed by mutableStateOf(false)
+    private var pendingNewLinks by mutableStateOf(emptyList<String>())
     private var archiveObserved = false
     private var autoInputArmed by mutableStateOf(false)
     private var records by mutableStateOf(emptyList<PreviewRecord>())
@@ -164,6 +165,7 @@ class MagnetActivity : ComponentActivity() {
     override fun onResume(){
         super.onResume()
         resumed = true
+        if(externalMode){MagnetPopupSession.set(this,false);cancelPopupNotification()}
         archiveJob?.cancel()
         archiveJob=lifecycleScope.launch{
             // VideoActivity may not have finished releasing its player when this screen resumes.
@@ -181,7 +183,46 @@ class MagnetActivity : ComponentActivity() {
         resumed = false
         super.onPause()
     }
-    override fun onDestroy() { PreviewUse.screenClosed(); super.onDestroy() }
+    override fun onNewIntent(intent:Intent){
+        super.onNewIntent(intent)
+        if(!externalMode)return
+        val incoming=intent.getStringArrayListExtra("magnets").orEmpty().filter{MagnetIdentity.hash(it).isNotBlank()}
+        if(incoming.isEmpty())return
+        val existing=input.handleText().map{MagnetIdentity.hash(it)}.toSet()
+        val additions=incoming.filter{MagnetIdentity.hash(it) !in existing}
+        if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{MagnetIdentity.hash(it)}.take(100)
+    }
+    private fun minimizePopup(){
+        if(!externalMode||!isTaskRoot){message="当前窗口不能独立折叠";return}
+        MagnetPopupSession.set(this,true)
+        if(moveTaskToBack(true))showPopupNotification()
+        else{MagnetPopupSession.set(this,false);message="暂时无法折叠窗口"}
+    }
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun showPopupNotification(){
+        val manager=getSystemService(android.app.NotificationManager::class.java)?:return
+        if(!manager.areNotificationsEnabled())return
+        runCatching{
+            manager.createNotificationChannel(android.app.NotificationChannel(POPUP_CHANNEL,"磁力窗口",android.app.NotificationManager.IMPORTANCE_LOW))
+            val restore=resumeIntent(this).putStringArrayListExtra("magnets",ArrayList(input.handleText().filter{MagnetIdentity.hash(it).isNotBlank()}.take(100)))
+            val pending=android.app.PendingIntent.getActivity(this,POPUP_NOTIFICATION,restore,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+            val notification=androidx.core.app.NotificationCompat.Builder(this,POPUP_CHANNEL)
+                .setSmallIcon(github.zerorooot.nap511.R.mipmap.ic_launcher)
+                .setContentTitle("115 磁力窗口已折叠")
+                .setContentText("点击恢复文件选择窗口")
+                .setContentIntent(pending).setAutoCancel(true).setOnlyAlertOnce(true).build()
+            manager.notify(POPUP_NOTIFICATION,notification)
+        }
+    }
+    private fun cancelPopupNotification(){
+        getSystemService(android.app.NotificationManager::class.java)?.cancel(POPUP_NOTIFICATION)
+    }
+    override fun onDestroy() {
+        if(externalMode&&isFinishing){MagnetPopupSession.set(this,false);cancelPopupNotification()}
+        PreviewUse.screenClosed()
+        super.onDestroy()
+    }
     private fun observeArchive() {
         if (archiveObserved || account.isBlank() || UserSessionManager.uid != account) return
         archiveObserved = true
@@ -641,10 +682,21 @@ class MagnetActivity : ComponentActivity() {
             if(externalMode) finish()
             else if(viewing && !busy) closeResource()
             else finish()
-        },dialog=externalMode) {
+        },dialog=externalMode,actions={
+            if(externalMode)TextButton(onClick={minimizePopup()}){Text("折叠")}
+        }) {
             Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(externalMode&&pendingNewLinks.isNotEmpty()){
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Text("还有 ${pendingNewLinks.size} 条新磁力",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                        TextButton(enabled=!busy,onClick={
+                            input=(input.handleText().filter{MagnetIdentity.hash(it).isNotBlank()}+pendingNewLinks).distinctBy{MagnetIdentity.hash(it)}.take(100).joinToString("\n")
+                            pendingNewLinks=emptyList();closeResource();autoInputArmed=false;retryLink=null;unresolvedLink=null
+                        }){Text("切换链接")}
+                    }
+                }
                 if (metadataBusy) TextButton(onClick={job?.cancel()}){Text("取消DHT解析")}
                 if (externalMode && !viewing) {
                     // Keep one chooser surface throughout initialization, lookup and failure.
@@ -891,8 +943,11 @@ class MagnetActivity : ComponentActivity() {
             dismissButton = { TextButton(onClick = { showCleanup = false }) { Text("取消") } })
     }
     companion object {
+        private const val POPUP_CHANNEL="magnet_popup_restore"
+        private const val POPUP_NOTIFICATION=71045
+        fun resumeIntent(context:Context)=intent(context,emptyList(),external=true)
         fun intent(context: Context, links: List<String>, cid: String? = null, external: Boolean = false) = Intent(context, MagnetActivity::class.java)
             .putStringArrayListExtra("magnets", ArrayList(links.take(100))).putExtra("external", external)
-            .apply { if (cid != null) putExtra("cid", cid) }
+            .apply { if (cid != null) putExtra("cid", cid);if(external)addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP) }
     }
 }

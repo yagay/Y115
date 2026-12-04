@@ -15,11 +15,17 @@ class MagnetIndexProvider:ContentProvider(){
     override fun onCreate()=true
     override fun getType(uri:Uri)="vnd.android.cursor.dir/vnd.y115.magnet"
     override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
-        require(uri.scheme=="content"&&uri.authority==MagnetIndex.URI.authority&&uri.path=="/snapshot")
+        require(uri.scheme=="content"&&uri.authority==MagnetIndex.URI.authority&&uri.path in setOf("/snapshot","/popup"))
         val ctx=checkNotNull(context)
         val caller=callingPackage
         val packages=ctx.packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
         if(caller!="com.yagay.yprojectjav"||caller !in packages)throw SecurityException("Unauthorized caller")
+        if(uri.path=="/popup"){
+            return MatrixCursor(arrayOf("minimized")).apply{
+                addRow(arrayOf<Any>(if(MagnetPopupSession.minimized)1 else 0))
+                setNotificationUri(ctx.contentResolver,MagnetPopupSession.URI)
+            }
+        }
         val cursor=MatrixCursor(arrayOf("hash","status","verified_at","version"))
         val identity=Binder.clearCallingIdentity()
         try{
