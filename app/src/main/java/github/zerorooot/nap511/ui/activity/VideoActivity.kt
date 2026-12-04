@@ -110,9 +110,12 @@ class VideoActivity : AppCompatActivity() {
         val uri=player.currentMediaItem?.localConfiguration?.uri?.toString()?:return
         if(uri!=info.videoUrl.ifBlank{info.downloadUrl})return
         try{
-            github.zerorooot.nap511.y115.PreviewStore(this).markPlayed(account,key,entry.fileId,entry.pickCode)
-            recordedPlayed.add(entry.fileId)
-            github.zerorooot.nap511.y115.UnifiedLog.event("magnet","played_confirmed")
+            if(github.zerorooot.nap511.y115.PreviewStore(this).markPlayed(account,key,entry.fileId,entry.pickCode)){
+                recordedPlayed.add(entry.fileId)
+                github.zerorooot.nap511.y115.UnifiedLog.event("magnet","played_confirmed")
+            }else{
+                github.zerorooot.nap511.y115.UnifiedLog.event("magnet","played_record_rejected")
+            }
         }catch(e:Exception){
             github.zerorooot.nap511.y115.UnifiedLog.event("magnet","played_record_failed",error=e)
         }

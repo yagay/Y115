@@ -175,7 +175,9 @@ class MagnetActivity : ComponentActivity() {
         message="已归档 $count 个实际播放视频；待归档 $playedPending 个（等待任务完成或核实文件）"
     }
     private fun openPlayedFolder()=runTask{
-        val root=service.playedRoot(account)?:error("首次成功归档时自动创建文件夹")
+        cloudLayout=settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout();service.layout=cloudLayout
+        val root=service.openPlayedRoot(account)
+        updateRecords()
         startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.MainActivity::class.java)
             .setAction(Intent.ACTION_VIEW).setData(android.net.Uri.parse("nap511://detail/jump?param="+root.cid)))
     }
@@ -565,7 +567,7 @@ class MagnetActivity : ComponentActivity() {
                     Text("只归档实际播放的视频；未播放资源保持原位。",style=MaterialTheme.typography.bodySmall)
                     Text("已播放归档：/${cloudLayout.root}/${cloudLayout.played}",style=MaterialTheme.typography.bodySmall)
                     Row{
-                        TextButton(enabled=!busy&&playedFolder!=null,onClick={openPlayedFolder()}){Text("打开已播放")}
+                        TextButton(enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account,onClick={openPlayedFolder()}){Text(if(playedFolder==null)"创建并打开已播放" else "打开已播放")}
                         TextButton(enabled=!busy&&playedPending>0,onClick={archivePlayed()}){Text("归档待处理 ($playedPending)")}
                     }
                     if (account.isBlank() || UserSessionManager.uid != account) TextButton(onClick = {

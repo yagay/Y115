@@ -50,6 +50,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check((root.parent!=null||root.name.startsWith("Y115-已播放-"))&&containsFolder(session,parent,root.cid,root.name)){"已播放文件夹已移动、重命名或无法确认"}
         return root
     }
+    // Opening the folder must not depend on having already moved a file.
+    suspend fun openPlayedRoot(account:String):PlayedRoot=submitLock.withLock{
+        ensurePlayedRoot(account,SessionGuard.capture(account))
+    }
     private suspend fun ensurePlayedRoot(account:String,session:SessionGuard):PlayedRoot{
         val root=cloud.resolve(account,layout,CloudFolder.PLAYED)
         session.requireValid()
@@ -79,12 +83,18 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(PreviewUse.videoBusy())return@withLock 0
         var moved=0
         val pending=store.pendingPlayed(account).take(40)
+        if(pending.isEmpty()){
+            UnifiedLog.event("magnet","played_archive_no_pending")
+            return@withLock 0
+        }
         for((key,items) in pending.groupBy{it.recordKey}){
             if(PreviewUse.videoBusy())break
-            val record=store.records(account).firstOrNull{it.key==key}?:continue
-            if(!owned(record)||!finished(record))continue
+            val record=store.records(account).firstOrNull{it.key==key}
+            if(record==null){UnifiedLog.event("magnet","played_archive_record_missing");continue}
+            if(!owned(record)){UnifiedLog.event("magnet","played_archive_ownership_unconfirmed");continue}
+            if(!finished(record)){UnifiedLog.event("magnet","played_archive_task_not_confirmed");continue}
             val scan=scan(record)
-            if(scan.truncated)continue
+            if(scan.truncated){UnifiedLog.event("magnet","played_archive_scan_incomplete");continue}
             for(item in items){
                 if(PreviewUse.videoBusy())break
                 session.requireValid()

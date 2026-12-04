@@ -66,11 +66,12 @@ class PreviewStore(context: Context) {
     fun markPlayed(account:String,recordKey:String,fileId:String,pickCode:String)=synchronized(lock){
         SessionGuard.capture(account)
         if(!DirectoryScope.validId(fileId)||fileId=="0"||pickCode.isBlank()||
-            records(account).none{it.key==recordKey})return@synchronized
+            records(account).none{it.key==recordKey})return@synchronized false
         val pending=pendingPlayed(account)
-        if(pending.any{it.fileId==fileId})return@synchronized
+        if(pending.any{it.fileId==fileId})return@synchronized true
         check(pending.size<5000){"已播放待归档记录已满"}
         check(prefs.edit().putString("played_pending_$account",gson.toJson(pending+PlayedPending(recordKey,fileId,pickCode))).commit()){"无法保存已播放记录"}
+        true
     }
     fun clearPlayed(account:String,ids:Set<String>)=synchronized(lock){
         check(prefs.edit().putString("played_pending_$account",gson.toJson(pendingPlayed(account).filterNot{it.fileId in ids})).commit()){"无法更新归档记录"}
