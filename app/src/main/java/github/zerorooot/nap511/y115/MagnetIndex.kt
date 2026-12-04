@@ -95,6 +95,30 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         }
         return rows
     }
+    fun verifiedCount(account:String,now:Long=System.currentTimeMillis()):Int{
+        if(account.isBlank())return 0
+        return readableDatabase.rawQuery("SELECT COUNT(DISTINCT hash) FROM provenance WHERE account=? AND verified>? AND verified<=?",
+            arrayOf(account,(now-MAX_AGE).toString(),now.toString())).use{if(it.moveToFirst())it.getInt(0) else 0}
+    }
+    data class RebuildOutcome(val time:Long,val progress:MagnetIndexProgress)
+    fun lastOutcome(account:String):RebuildOutcome?{
+        if(account.isBlank())return null
+        val p=app.getSharedPreferences(PREFS,0)
+        val prefix="outcome_"+account+"_"
+        val time=p.getLong(prefix+"time",0L)
+        if(time==0L)return null
+        return RebuildOutcome(time,MagnetIndexProgress(p.getString(prefix+"stage","").orEmpty(),
+            checked=p.getInt(prefix+"checked",0),unresolved=p.getInt(prefix+"unresolved",0),
+            errors=p.getInt(prefix+"errors",0),verified=p.getInt(prefix+"verified",0),reason=p.getString(prefix+"reason","").orEmpty()))
+    }
+    fun saveOutcome(account:String,progress:MagnetIndexProgress){
+        if(account.isBlank())return
+        val prefix="outcome_"+account+"_"
+        app.getSharedPreferences(PREFS,0).edit().putLong(prefix+"time",System.currentTimeMillis())
+            .putString(prefix+"stage",progress.stage).putInt(prefix+"checked",progress.checked)
+            .putInt(prefix+"unresolved",progress.unresolved).putInt(prefix+"errors",progress.errors)
+            .putInt(prefix+"verified",progress.verified).putString(prefix+"reason",progress.reason).apply()
+    }
     fun enabled():Boolean=app.getSharedPreferences(PREFS,0).getBoolean("enabled",false)
     fun setEnabled(value:Boolean){
         app.getSharedPreferences(PREFS,0).edit().putBoolean("enabled",value).apply()

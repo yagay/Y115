@@ -9,7 +9,9 @@ import github.zerorooot.nap511.data.network.client.UserSessionManager
 import github.zerorooot.nap511.data.repository.FileRepository
 import github.zerorooot.nap511.data.repository.SettingsRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 @HiltWorker
@@ -17,31 +19,60 @@ class MagnetIndexWorker @AssistedInject constructor(
     @Assisted context:Context,@Assisted params:WorkerParameters,
     private val repo:FileRepository,private val settings:SettingsRepository
 ):CoroutineWorker(context,params){
-    override suspend fun doWork():Result{
+    override suspend fun doWork():Result=withContext(Dispatchers.IO){
         val index=MagnetIndex.get(applicationContext)
-        if(!index.enabled())return Result.success()
-        if(!AccountRuntime.awaitReady())return Result.retry()
-        val state=settings.settingUiStateFlow.first{it.isLoaded}
-        if(state.uid.isBlank()||UserSessionManager.uid!=state.uid||state.cookie.isBlank())return Result.success()
-        return try{
+        var account=""
+        var latest=MagnetIndexProgress("正在初始化账号")
+        suspend fun publish(progress:MagnetIndexProgress){
+            latest=progress.copy(verified=if(account.isBlank())0 else index.verifiedCount(account))
+            setProgress(latest.data())
+        }
+        fun finish(progress:MagnetIndexProgress,failed:Boolean=false):Result{
+            if(account.isNotBlank()&&UserSessionManager.uid==account)index.saveOutcome(account,progress)
+            return if(failed)Result.failure(progress.data()) else Result.success(progress.data())
+        }
+        try{
+            if(!index.enabled())return@withContext finish(MagnetIndexProgress("联动已关闭"))
+            publish(latest)
+            if(!AccountRuntime.awaitReady()){
+                return@withContext finish(MagnetIndexProgress("重建失败",reason="账号初始化失败或正在切换"),true)
+            }
+            val state=settings.settingUiStateFlow.first{it.isLoaded}
+            account=state.uid
+            if(account.isBlank()||UserSessionManager.uid!=account||state.cookie.isBlank()){
+                return@withContext finish(MagnetIndexProgress("重建失败",reason="请先登录115账号"),true)
+            }
             val service=PreviewRepository(repo,PreviewStore(applicationContext)).apply{layout=state.cloudLayout()}
-            index.markAttempted(state.uid)
-            val complete=service.rebuildMagnetIndex(state.uid)
-            if(complete)index.markRebuilt(state.uid)
-            if(complete||runAttemptCount>=2)Result.success() else Result.retry()
+            index.markAttempted(account)
+            val report=service.rebuildMagnetIndex(account){publish(it)}
+            if(report.complete)index.markRebuilt(account)
+            val final=MagnetIndexProgress(if(report.complete)"重建完成" else "重建结束（部分未核实）",
+                checked=report.checked,unresolved=report.unresolved,errors=report.errors,
+                verified=index.verifiedCount(account),reason=report.reason)
+            UnifiedLog.event("magnet_index",if(report.complete)"rebuild_complete" else "rebuild_partial",code=final.verified)
+            finish(final)
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){UnifiedLog.event("magnet_index","rebuild_failed",error=e);if(runAttemptCount<2)Result.retry() else Result.failure()}
+        catch(e:Exception){
+            UnifiedLog.event("magnet_index","rebuild_failed",error=e)
+            finish(latest.copy(stage="重建失败",reason=when{
+                !index.enabled()->"联动已关闭"
+                account.isNotBlank()&&UserSessionManager.uid!=account->"账号已切换"
+                e is java.io.IOException->"网络请求失败，请检查网络后重试"
+                else->"索引或云端读取失败："+LogSafety.errorType(e)
+            }),true)
+        }
     }
     companion object{
-        private const val PERIODIC="y115-magnet-index-periodic"
-        private const val IMMEDIATE="y115-magnet-index-rebuild"
+        const val PERIODIC="y115-magnet-index-periodic"
+        const val IMMEDIATE="y115-magnet-index-rebuild"
         private fun constraints()=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-        fun schedule(context:Context,immediate:Boolean=false){
-            if(!MagnetIndex.get(context).enabled())return
+        fun schedule(context:Context,immediate:Boolean=false):Operation?{
+            if(!MagnetIndex.get(context).enabled())return null
             val manager=WorkManager.getInstance(context)
             manager.enqueueUniquePeriodicWork(PERIODIC,ExistingPeriodicWorkPolicy.KEEP,PeriodicWorkRequestBuilder<MagnetIndexWorker>(6,TimeUnit.HOURS).setInitialDelay(6,TimeUnit.HOURS).setConstraints(constraints()).build())
-            if(immediate)manager.enqueueUniqueWork(IMMEDIATE,ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<MagnetIndexWorker>().setConstraints(constraints()).build())
+            return if(immediate)manager.enqueueUniqueWork(IMMEDIATE,ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<MagnetIndexWorker>().setConstraints(constraints()).build()) else null
         }
+        fun cancelRebuild(context:Context)=WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE)
         fun cancel(context:Context){
             val manager=WorkManager.getInstance(context)
             manager.cancelUniqueWork(PERIODIC);manager.cancelUniqueWork(IMMEDIATE)

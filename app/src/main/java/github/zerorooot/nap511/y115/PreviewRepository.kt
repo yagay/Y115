@@ -296,7 +296,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
 
     /** Recover only unambiguous task-to-folder mappings inside the configured temp root. */
-    private suspend fun recoverOrphanSources(account:String,session:SessionGuard,known:Set<String>):Boolean{
+    private suspend fun recoverOrphanSources(account:String,session:SessionGuard,known:Set<String>,progress:MagnetIndexScanProgress){
+        progress.emit("定位临时下载文件夹")
         fun findChild(files:List<FileBean>,parent:String,name:String):String?{
             val matches=files.filter{it.name==name&&it.fileId.isBlank()&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)}
             return matches.singleOrNull()?.categoryId
@@ -311,25 +312,31 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }
             return findChild(directEntries(session,parent),parent,name)
         }
-        val root=findFolder("0",layout.root)?:return true
-        val temp=findFolder(root,layout.temp)?:return true
+        val root=findFolder("0",layout.root)?:return
+        val temp=findFolder(root,layout.temp)?:return
+        progress.emit("读取临时目录列表")
         val children=directEntries(session,temp).filter{it.fileId.isBlank()&&it.name.startsWith("Y115-preview-")&&DirectoryScope.childFolder(temp,it.categoryId,it.parentId)}.map{it.categoryId}.toSet()
         val targets=children-known
         val indexed=store.index.tracked(account,"temp").filter{it.source in targets}.groupBy{it.source}
         val removed=store.index.tracked(account,"temp").map{it.source}.distinct().filter{it !in children&&it !in known}
         updateIndex{removed.forEach{store.index.invalidateSource(account,it)}}
         val unresolved=targets.toMutableSet()
-        var complete=true
+        var done=0
         for((source,rows) in indexed){
-            val hash=rows.map{it.hash}.distinct().singleOrNull()?:continue
+            progress.emit("复核历史临时目录",done,indexed.size)
+            val hash=rows.map{it.hash}.distinct().singleOrNull()
+            if(hash==null){done++;continue}
             val epoch=MagnetIndex.epoch()
             val scan=scanDirectory(account,source,temp,null)
             updateIndex{store.index.recordScan(account,hash,source,scan,epoch)}
-            if(scan.truncated)complete=false
+            if(scan.truncated)progress.error("历史临时目录清单不完整")
+            progress.checked();done++
             unresolved.remove(source)
+            progress.emit("复核历史临时目录",done,indexed.size)
         }
         // No history scan at all when all temporary folders are already mapped.
-        if(unresolved.isEmpty())return complete
+        if(unresolved.isEmpty())return
+        progress.emit("查询历史离线任务")
         val sign=repo.getOfflineSign().sign
         check(sign.isNotBlank()){"无法读取历史离线任务"}
         val matches=mutableMapOf<String,MutableSet<String>>()
@@ -337,7 +344,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val fingerprints=mutableSetOf<List<String>>()
         for(page in 1..MagnetRoutePolicy.MAX_HISTORY_PAGES){
             session.requireValid()
-            if(!store.index.enabled())return false
+            check(store.index.enabled()){"索引联动已关闭"}
+            progress.emit("查询历史离线任务",page-1,0)
             val result=repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
             session.requireValid()
             check(result.state){"读取历史任务失败"}
@@ -347,60 +355,89 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val cid=task.wpPathId.takeIf{it in unresolved}?:task.fileId.takeIf{it in unresolved}
                 if(cid!=null)matches.getOrPut(cid){mutableSetOf()}.add(task.infoHash.lowercase(java.util.Locale.ROOT))
             }
+            progress.emit("查询历史离线任务",page,result.pageCount.coerceAtLeast(0).coerceAtMost(MagnetRoutePolicy.MAX_HISTORY_PAGES))
             if(finished){exhausted=true;break}
             // Stop when every exclusive preview directory has a matching completed task.
             if(matches.keys.containsAll(unresolved)){exhausted=true;break}
         }
+        done=0
         for((source,hashes) in matches){
-            val hash=hashes.singleOrNull()?:continue
+            progress.emit("恢复历史磁力关联",done,matches.size)
+            val hash=hashes.singleOrNull()
+            if(hash==null){done++;continue}
             val epoch=MagnetIndex.epoch()
             val scan=scanDirectory(account,source,temp,null)
             updateIndex{store.index.recordScan(account,hash,source,scan,epoch)}
-            if(scan.truncated)complete=false
+            if(scan.truncated)progress.error("恢复目录清单不完整")
+            progress.checked();done++
+            progress.emit("恢复历史磁力关联",done,matches.size)
         }
         // Unknown sources remain unknown: never guess from a filename or SHA1.
-        return complete&&exhausted&&unresolved.all{matches[it]?.size==1}
+        progress.unresolved(unresolved.count{matches[it]?.size!=1})
+        if(!exhausted)progress.error("已达到历史任务扫描页数上限")
     }
-    suspend fun rebuildMagnetIndex(account:String):Boolean=indexRebuildLock.withLock {
-        val session=SessionGuard.capture(account)
-        var complete=true
-        val records=store.records(account)
-        for(item in records){
-            session.requireValid()
-            if(!store.index.enabled())return@withLock false
-            if(!item.submitted)continue
-            try{
-                val page=repo.getFiles(cid=item.cid,limit=1,fcMix=1)
+    suspend fun rebuildMagnetIndex(account:String,onProgress:suspend (MagnetIndexProgress)->Unit={}):MagnetIndexReport {
+        onProgress(MagnetIndexProgress("等待索引扫描锁"))
+        return indexRebuildLock.withLock {
+            val session=SessionGuard.capture(account)
+            val progress=MagnetIndexScanProgress(onProgress)
+            val records=store.records(account).filter{it.submitted}
+            var done=0
+            progress.emit("复核已记录临时目录",done,records.size)
+            for(item in records){
                 session.requireValid()
-                val last=page.path.lastOrNull()
-                if(!page.isSuccess||!DirectoryScope.matches(item.cid,page.cid,last?.cid)||last?.pid!=item.parent||last?.name!=item.name){
-                    updateIndex{store.index.invalidateSource(account,item.cid)}
-                    complete=false
-                    continue
-                }
-                if(scan(item).truncated)complete=false
-            }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){complete=false;updateIndex{store.index.invalidateSource(account,item.cid)}}
-        }
-        try{if(!recoverOrphanSources(account,session,records.map{it.cid}.toSet()))complete=false}
-        catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:Exception){complete=false;UnifiedLog.event("magnet_index","recover_history_failed",error=e)}
-        for(location in listOf("played","saved")){
-            val groups=store.index.tracked(account,location).groupBy{it.folder}
-            for((folder,expected) in groups){
-                session.requireValid()
-                if(!store.index.enabled())return@withLock false
+                check(store.index.enabled()){"索引联动已关闭"}
                 try{
-                    val epoch=MagnetIndex.epoch()
-                    val files=directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}
+                    val page=repo.getFiles(cid=item.cid,limit=1,fcMix=1)
                     session.requireValid()
-                    updateIndex{store.index.verifyMoved(account,folder,location,expected,files,epoch)}
+                    val last=page.path.lastOrNull()
+                    if(!page.isSuccess||!DirectoryScope.matches(item.cid,page.cid,last?.cid)||last?.pid!=item.parent||last?.name!=item.name){
+                        updateIndex{store.index.invalidateSource(account,item.cid)}
+                        progress.error("部分临时目录不存在或无法核实归属")
+                    }else{
+                        if(scan(item).truncated)progress.error("部分临时目录清单不完整")
+                        progress.checked()
+                    }
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){complete=false;updateIndex{store.index.verifyMoved(account,folder,location,expected,emptyList())}}
+                catch(e:Exception){
+                    progress.error("部分临时目录读取失败")
+                    UnifiedLog.event("magnet_index","temp_verify_failed",error=e)
+                    updateIndex{store.index.invalidateSource(account,item.cid)}
+                }
+                done++
+                progress.emit("复核已记录临时目录",done,records.size)
             }
+            try{recoverOrphanSources(account,session,records.map{it.cid}.toSet(),progress)}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){progress.error("历史离线任务或临时目录读取失败");UnifiedLog.event("magnet_index","recover_history_failed",error=e)}
+            for(location in listOf("played","saved")){
+                val groups=store.index.tracked(account,location).groupBy{it.folder}
+                val stage=if(location=="played")"复核已播放目录" else "复核手动保存目录"
+                done=0
+                progress.emit(stage,done,groups.size)
+                for((folder,expected) in groups){
+                    session.requireValid()
+                    check(store.index.enabled()){"索引联动已关闭"}
+                    try{
+                        val epoch=MagnetIndex.epoch()
+                        val files=directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}
+                        session.requireValid()
+                        updateIndex{store.index.verifyMoved(account,folder,location,expected,files,epoch)}
+                        progress.checked()
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(e:Exception){
+                        progress.error("部分归档或保存目录读取失败")
+                        UnifiedLog.event("magnet_index","moved_verify_failed",error=e)
+                        updateIndex{store.index.verifyMoved(account,folder,location,expected,emptyList())}
+                    }
+                    done++
+                    progress.emit(stage,done,groups.size)
+                }
+            }
+            session.requireValid()
+            progress.emit("整理磁力索引")
+            progress.report()
         }
-        session.requireValid()
-        complete
     }
     suspend fun scanExisting(account:String,item:PreviewTaskState):PreviewScan {
         val task=item.task

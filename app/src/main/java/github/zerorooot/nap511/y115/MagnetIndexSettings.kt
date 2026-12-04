@@ -7,6 +7,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.concurrent.futures.await
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -19,24 +24,83 @@ fun MagnetIndexSettings(){
     var enabled by remember{mutableStateOf(index.enabled())}
     var count by remember{mutableIntStateOf(0)}
     var note by remember{mutableStateOf("")}
+    var submitting by remember{mutableStateOf(false)}
+    var last by remember{mutableStateOf<MagnetIndex.RebuildOutcome?>(null)}
     val scope=rememberCoroutineScope()
     val account=UserSessionManager.uid
-    LaunchedEffect(account,enabled){
-        count=withContext(Dispatchers.IO){if(account.isBlank())0 else index.snapshot(account).map{it.hash}.distinct().size}
+    val manager=remember(context){WorkManager.getInstance(context.applicationContext)}
+    val manualFlow=remember(manager){manager.getWorkInfosForUniqueWorkFlow(MagnetIndexWorker.IMMEDIATE)}
+    val periodicFlow=remember(manager){manager.getWorkInfosForUniqueWorkFlow(MagnetIndexWorker.PERIODIC)}
+    val manual by manualFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    val periodic by periodicFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    val manualActive=manual.firstOrNull{!it.state.isFinished}
+    val periodicRunning=periodic.firstOrNull{it.state==WorkInfo.State.RUNNING}
+    val active=manualActive?.takeIf{it.state==WorkInfo.State.RUNNING}?:periodicRunning?:manualActive
+    val taskProgress=active?.let{MagnetIndexProgress.from(it.progress)}
+    val running=active?.state==WorkInfo.State.RUNNING
+    val busy=submitting||active!=null
+    LaunchedEffect(account,enabled,manual,periodic){
+        val values=withContext(Dispatchers.IO){index.verifiedCount(account) to index.lastOutcome(account)}
+        count=values.first;last=values.second
     }
-    Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+    suspend fun enqueue(){
+        submitting=true;note=""
+        try{
+            withContext(Dispatchers.IO){MagnetIndexWorker.schedule(context,true)?.result?.await()}
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){note="无法启动重建任务："+LogSafety.errorType(e)}
+        finally{submitting=false}
+    }
+    Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
         Text("115 磁力索引联动",style=MaterialTheme.typography.titleMedium)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("允许 YProjectJAV 读取已有资源 Hash",Modifier.weight(1f))
             Switch(checked=enabled,onCheckedChange={value->
                 enabled=value;index.setEnabled(value)
-                scope.launch(Dispatchers.IO){if(value)MagnetIndexWorker.schedule(context,true) else MagnetIndexWorker.cancel(context)}
+                scope.launch{
+                    if(value)enqueue() else withContext(Dispatchers.IO){MagnetIndexWorker.cancel(context)}
+                }
             })
         }
-        Text("只共享经核实的磁力 Hash 与状态，不共享账号凭证。已验证 $count 条；后台每6小时复核，记录24小时过期。",style=MaterialTheme.typography.bodySmall)
-        TextButton(enabled=enabled&&account.isNotBlank(),onClick={
-            scope.launch{withContext(Dispatchers.IO){MagnetIndexWorker.schedule(context,true)};note="已安排后台重建索引"}
-        }){Text("重建磁力索引")}
+        Text("只共享经核实的磁力 Hash 与状态，不共享账号凭证。后台每6小时复核，记录24小时过期。",style=MaterialTheme.typography.bodySmall)
+        Text("当前已核实："+(if(running&&taskProgress!=null&&taskProgress.stage.isNotBlank())taskProgress.verified else count)+" 条磁力",
+            style=MaterialTheme.typography.titleSmall)
+        if(enabled&&(busy||manualActive!=null)){
+            val stage=when{
+                submitting->"正在提交重建任务"
+                running->taskProgress?.stage?.ifBlank{"正在启动扫描"}?:"正在启动扫描"
+                manualActive?.state==WorkInfo.State.BLOCKED->"等待其他任务"
+                else->"等待网络或系统调度"
+            }
+            Text(stage,style=MaterialTheme.typography.bodyMedium)
+            if(running&&taskProgress!=null&&taskProgress.total>0){
+                LinearProgressIndicator(progress={ (taskProgress.done.toFloat()/taskProgress.total).coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
+                Text("${taskProgress.done} / ${taskProgress.total}（当前阶段）",style=MaterialTheme.typography.bodySmall)
+            }else{
+                LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
+                if(running&&taskProgress!=null&&taskProgress.done>0)Text("已处理 ${taskProgress.done}",style=MaterialTheme.typography.bodySmall)
+            }
+            if(running&&taskProgress!=null){
+                Text("已核实目录 ${taskProgress.checked} · 未匹配 ${taskProgress.unresolved} · 异常 ${taskProgress.errors}",style=MaterialTheme.typography.bodySmall)
+                if(taskProgress.reason.isNotBlank())Text(taskProgress.reason,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+            }
+        }
+        if(!busy&&enabled){
+            val ended=manual.firstOrNull{it.state==WorkInfo.State.CANCELLED}
+            if(last==null&&ended!=null)Text("手动重建已取消",style=MaterialTheme.typography.bodySmall)
+            last?.let{outcome->
+                val p=outcome.progress
+                Text(p.stage,style=MaterialTheme.typography.titleSmall)
+                Text("已核实磁力 ${p.verified} 条 · 目录 ${p.checked} 个 · 未匹配 ${p.unresolved} · 异常 ${p.errors}",style=MaterialTheme.typography.bodySmall)
+                if(p.reason.isNotBlank())Text(p.reason,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+                Text("上次结束："+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(outcome.time)),style=MaterialTheme.typography.bodySmall)
+            }
+            if(last==null&&manual.any{it.state==WorkInfo.State.FAILED})Text("重建失败，请检查网络及账号后重试",color=MaterialTheme.colorScheme.error)
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue()}}){Text("重建磁力索引")}
+            if(manualActive!=null)TextButton(onClick={scope.launch{withContext(Dispatchers.IO){MagnetIndexWorker.cancelRebuild(context).result.await()};note="手动重建已取消"}}){Text("取消重建")}
+        }
         if(note.isNotBlank())Text(note,style=MaterialTheme.typography.bodySmall)
     }
 }
