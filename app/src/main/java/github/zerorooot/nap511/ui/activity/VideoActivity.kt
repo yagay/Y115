@@ -33,7 +33,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.elvishew.xlog.XLog
 import com.google.android.material.snackbar.Snackbar
@@ -43,6 +44,10 @@ import com.shuyu.gsyvideoplayer.listener.GSYSampleCallBack
 import com.shuyu.gsyvideoplayer.player.PlayerFactory
 import github.zerorooot.nap511.R
 import github.zerorooot.nap511.ui.activity.helper.ExoPlayerInitializer
+import github.zerorooot.nap511.ui.activity.helper.PlayerEngineBridge
+import github.zerorooot.nap511.y115.PlaybackArchivePolicy
+import github.zerorooot.nap511.y115.PlaybackArchiveDecision
+import github.zerorooot.nap511.y115.UnifiedLog
 import github.zerorooot.nap511.ui.activity.helper.SubtitlePanelController
 import github.zerorooot.nap511.ui.activity.helper.VideoDrawerController
 import dagger.hilt.android.AndroidEntryPoint
@@ -98,26 +103,45 @@ class VideoActivity : AppCompatActivity() {
 
     private lateinit var launchVideoParams: LaunchVideoParams
     private val recordedPlayed=mutableSetOf<String>()
-    private fun recordActualPlayback(player:ExoPlayer?){
-        if(player==null||!player.isPlaying||player.currentPosition<=0||player.videoFormat==null)return
+    private var lastArchiveReason=""
+    private fun archiveReason(reason:String){
+        if(lastArchiveReason==reason)return
+        lastArchiveReason=reason
+        UnifiedLog.event("magnet","played_check_"+reason)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun recordActualPlayback(snapshot:PlayerEngineBridge.Snapshot?){
+        if(!::launchVideoParams.isInitialized)return
         val key=launchVideoParams.previewRecordKey?:return
         val account=launchVideoParams.previewAccount?:return
         val state=viewModel.uiState.value
-        if(state.isLoadingEpisode)return
-        val info=state.videoInfo?:return
-        val entry=viewModel.videoList.getOrNull(state.fileBeanIndex)?:return
-        if(entry.fileId!=info.fileId||entry.pickCode!=info.pickCode||entry.fileId in recordedPlayed)return
-        val uri=player.currentMediaItem?.localConfiguration?.uri?.toString()?:return
-        if(uri!=info.videoUrl.ifBlank{info.downloadUrl})return
+        val info=state.videoInfo
+        val entry=viewModel.videoList.getOrNull(state.fileBeanIndex)
+        if(entry!=null&&entry.fileId in recordedPlayed)return
+        if(snapshot==null){archiveReason("engine_unavailable");return}
+        val player=snapshot.player
+        val expected=info?.videoUrl?.ifBlank{info.downloadUrl}.orEmpty()
+        val decision=PlaybackArchivePolicy.evaluate(
+            player.isPlaying,player.currentPosition,player.videoFormat!=null,state.isLoadingEpisode,
+            entry!=null&&info!=null&&entry.fileId.isNotBlank()&&entry.pickCode.isNotBlank()&&
+                entry.fileId==info.fileId&&entry.pickCode==info.pickCode,
+            expected.isNotBlank()&&snapshot.source==expected)
+        if(decision!=PlaybackArchiveDecision.CONFIRMED){
+            archiveReason(decision.name.lowercase(java.util.Locale.ROOT));return
+        }
+        if(entry==null)return
         try{
             if(github.zerorooot.nap511.y115.PreviewStore(this).markPlayed(account,key,entry.fileId,entry.pickCode)){
                 recordedPlayed.add(entry.fileId)
-                github.zerorooot.nap511.y115.UnifiedLog.event("magnet","played_confirmed")
-            }else{
-                github.zerorooot.nap511.y115.UnifiedLog.event("magnet","played_record_rejected")
-            }
+                lastArchiveReason=""
+                UnifiedLog.event("magnet","played_confirmed")
+            }else archiveReason("record_rejected")
         }catch(e:Exception){
-            github.zerorooot.nap511.y115.UnifiedLog.event("magnet","played_record_failed",error=e)
+            if(lastArchiveReason!="record_failed"){
+                lastArchiveReason="record_failed"
+                UnifiedLog.event("magnet","played_record_failed",error=e)
+            }
         }
     }
 
@@ -245,16 +269,20 @@ class VideoActivity : AppCompatActivity() {
         // 初始化 ExoPlayer 内核的 OkHttp 拦截器错误回调
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                var ticks=0
                 while(true) {
-                    delay(2000)
+                    delay(500)
                     if(::videoPlayer.isInitialized) {
-                        val manager=videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
-                        val player=manager?.mediaPlayer as? ExoPlayer
-                        if(player?.isPlaying==true)viewModel.observePlayback(player.currentPosition,player.duration)
-                        recordActualPlayback(player)
-                        if(::videoDrawerController.isInitialized){
-                            videoDrawerController.qualityController.refresh()
-                            videoDrawerController.mediaInfoController.refresh()
+                        val snapshot=PlayerEngineBridge.current(videoPlayer)
+                        recordActualPlayback(snapshot)
+                        if(++ticks>=4){
+                            ticks=0
+                            val player=snapshot?.player
+                            if(player?.isPlaying==true)viewModel.observePlayback(player.currentPosition,player.duration)
+                            if(::videoDrawerController.isInitialized){
+                                videoDrawerController.qualityController.refresh()
+                                videoDrawerController.mediaInfoController.refresh()
+                            }
                         }
                     }
                 }
@@ -620,9 +648,7 @@ class VideoActivity : AppCompatActivity() {
                 videoDrawerController.mediaInfoController.prepared()
             }
             if (pendingResumeMs > 0) {
-                val manager = videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
-                (manager?.mediaPlayer as? ExoPlayer)?.seekTo(pendingResumeMs)
-                pendingResumeMs = 0L
+                if(PlayerEngineBridge.seek(videoPlayer,pendingResumeMs))pendingResumeMs=0L
             }
             val rawW = videoPlayer.currentVideoWidth
             val rawH = videoPlayer.currentVideoHeight
@@ -641,9 +667,7 @@ class VideoActivity : AppCompatActivity() {
             }
 
             // 尝试获取底层 ExoPlayer 实例及其错误对象
-            val playerManager = videoPlayer.gsyVideoManager.player as? Exo2PlayerManager
-            val exoPlayer = playerManager?.mediaPlayer as? ExoPlayer
-            val exoError = exoPlayer?.playerError
+            val exoError = PlayerEngineBridge.player(videoPlayer)?.playerError
             // 如果该异常已被 OkHttp 拦截器或其他逻辑处理，则无需重复提示处理
             if (isHandledException(exoError)) {
                 return
@@ -700,7 +724,7 @@ class VideoActivity : AppCompatActivity() {
     override fun onPause() {
         viewModel.stopMediaPrefetch()
         if (::videoPlayer.isInitialized) {
-            if(::launchVideoParams.isInitialized)recordActualPlayback((videoPlayer.gsyVideoManager.player as? Exo2PlayerManager)?.mediaPlayer as? ExoPlayer)
+            if(::launchVideoParams.isInitialized)recordActualPlayback(PlayerEngineBridge.current(videoPlayer))
             videoPlayer.endTemporarySpeed()
             videoPlayer.onVideoPause()
         }
@@ -784,7 +808,6 @@ class VideoActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        github.zerorooot.nap511.y115.PreviewUse.videoClosed()
         activeSnackbar?.dismiss()
         activeSnackbar = null
         captchaDialog?.dismiss()
@@ -792,6 +815,7 @@ class VideoActivity : AppCompatActivity() {
         if (::videoPlayer.isInitialized) videoPlayer.endTemporarySpeed()
         viewModel.stopMediaPrefetch()
         GSYVideoManager.releaseAllVideos()
+        github.zerorooot.nap511.y115.PreviewUse.videoClosed()
         github.zerorooot.nap511.y115.PlaybackPrefix.clear()
         github.zerorooot.nap511.y115.HlsWarmup.clear()
         super.onDestroy()

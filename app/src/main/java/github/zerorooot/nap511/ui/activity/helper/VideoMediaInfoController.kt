@@ -12,7 +12,6 @@ import github.zerorooot.nap511.ui.player.MyGSYVideoPlayer
 import github.zerorooot.nap511.ui.viewmodel.VideoViewModel
 import github.zerorooot.nap511.y115.MediaInfoPolicy as F
 import github.zerorooot.nap511.y115.UnifiedLog
-import tv.danmaku.ijk.media.exo2.Exo2PlayerManager
 
 /** Input stream format from Media3, not cloud metadata or screen size.
  * Format bitrate and frame rate are declared values, not measured instantaneous rates.
@@ -23,7 +22,7 @@ class VideoMediaInfoController(private val view:MyGSYVideoPlayer,private val vm:
     private val adapter=InfoAdapter()
     private var ready=false
     private var lastFormatKey=""
-    private fun player():ExoPlayer?=(view.gsyVideoManager.player as? Exo2PlayerManager)?.mediaPlayer as? ExoPlayer
+    private fun player():ExoPlayer?=PlayerEngineBridge.player(view)
     fun beforeSourceChange(){
         ready=false;lastFormatKey=""
         if(view.currentDrawerType==MyGSYVideoPlayer.DrawerType.MEDIA_INFO)render(null)

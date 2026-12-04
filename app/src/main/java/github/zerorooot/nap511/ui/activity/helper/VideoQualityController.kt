@@ -13,7 +13,6 @@ import github.zerorooot.nap511.ui.viewmodel.VideoViewModel
 import github.zerorooot.nap511.y115.QualityPolicy
 import github.zerorooot.nap511.y115.UnifiedLog
 import androidx.recyclerview.widget.RecyclerView
-import tv.danmaku.ijk.media.exo2.Exo2PlayerManager
 
 /** Actual supported Media3 video tracks; no guessed resolution or server URL rewriting. */
 @OptIn(UnstableApi::class)
@@ -64,7 +63,7 @@ class VideoQualityController(private val view:MyGSYVideoPlayer,private val vm:Vi
             }
         }
     }
-    private fun player():ExoPlayer?=(view.gsyVideoManager.player as? Exo2PlayerManager)?.mediaPlayer as? ExoPlayer
+    private fun player():ExoPlayer?=PlayerEngineBridge.player(view)
     private fun source()=vm.uiState.value.videoInfo?.sourceMode.orEmpty()
     fun show(rv:RecyclerView){
         refresh()
