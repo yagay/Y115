@@ -78,9 +78,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         error("已播放文件夹过大，请在网盘整理后重试")
     }
     /** Move only confirmed played IDs from app-owned, completed temporary tasks, never an entire folder. */
-    suspend fun archivePlayed(account:String):Int=submitLock.withLock{
+    suspend fun archivePlayed(account:String,allowMove:suspend ()->Boolean={true}):Int=submitLock.withLock{
         val session=SessionGuard.capture(account)
-        if(PreviewUse.videoBusy())return@withLock 0
+        if(PreviewUse.videoBusy()||!allowMove())return@withLock 0
         var moved=0
         val pending=store.pendingPlayed(account).take(40)
         if(pending.isEmpty()){
@@ -88,7 +88,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             return@withLock 0
         }
         for((key,items) in pending.groupBy{it.recordKey}){
-            if(PreviewUse.videoBusy())break
+            if(PreviewUse.videoBusy()||!allowMove())break
             val record=store.records(account).firstOrNull{it.key==key}
             if(record==null){UnifiedLog.event("magnet","played_archive_record_missing");continue}
             if(!owned(record)){UnifiedLog.event("magnet","played_archive_ownership_unconfirmed");continue}
@@ -114,7 +114,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if(files.any{it.name.equals(entry.file.name,true)}){
                     UnifiedLog.event("magnet","played_name_conflict");continue
                 }
-                if(PreviewUse.videoBusy())break
+                if(PreviewUse.videoBusy()||!allowMove())break
                 session.requireValid()
                 val result=repo.removeAllFile(root.cid,listOf(entry.file))
                 session.requireValid()

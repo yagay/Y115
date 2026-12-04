@@ -31,7 +31,7 @@ object AccountRuntime {
         val states=listOf(WorkInfo.State.ENQUEUED,WorkInfo.State.RUNNING,WorkInfo.State.BLOCKED)
         val jobs=WorkManager.getInstance(context).getWorkInfos(WorkQuery.Builder.fromStates(states).build()).await()
         check(jobs.none { work ->
-            work.tags.none{it.endsWith(".PreviewCleanupWorker")} || work.state==WorkInfo.State.RUNNING
+            work.tags.none{it.endsWith(".PreviewCleanupWorker") || it==PlayedArchiveWorker.TAG} || work.state==WorkInfo.State.RUNNING
         }){"仍有后台上传、下载、离线或解压任务；请完成或取消后再切换"}
         check(UserSessionManager.uid.isNotBlank() || jobs.none{it.state==WorkInfo.State.RUNNING}){"后台任务尚未停止"}
     }

@@ -14,6 +14,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import androidx.work.WorkManager
+import androidx.work.WorkInfo
 import com.google.gson.Gson
 import dagger.hilt.android.AndroidEntryPoint
 import github.zerorooot.nap511.data.model.*
@@ -123,6 +125,16 @@ class MagnetActivity : ComponentActivity() {
             cloudLayout=state.cloudLayout();service.layout=cloudLayout
             retention = CloudDirectoryPolicy.retention(state.magnetRetentionDays,store.retention(account))
             updateRecords()
+            if(account.isNotBlank()){
+                WorkManager.getInstance(applicationContext).getWorkInfosForUniqueWorkLiveData(PlayedArchiveWorker.name(account))
+                    .observe(this@MagnetActivity){ infos ->
+                        val before=playedPending
+                        updateRecords()
+                        if(before>playedPending&&infos.any{it.state==WorkInfo.State.SUCCEEDED}){
+                            message="已播放归档已更新，剩余待归档 $playedPending 个"
+                        }
+                    }
+            }
             message = if (account.isBlank() || UserSessionManager.uid != account) "请先在主界面登录115" else "输入磁力，或恢复之前的临时目录"
             val restored = records.firstOrNull { it.cid == savedInstanceState?.getString("recordCid") }
             if (restored != null && UserSessionManager.uid == account) {
@@ -153,7 +165,7 @@ class MagnetActivity : ComponentActivity() {
             repeat(20){
                 if(account.isNotBlank()&&!PreviewUse.videoBusy()&&!busy){
                     updateRecords()
-                    if(playedPending>0&&settings.settingUiStateFlow.value.magnetAutoArchivePlayed)archivePlayed()
+                    if(playedPending>0&&settings.settingUiStateFlow.value.magnetAutoArchivePlayed)PlayedArchiveWorker.schedule(applicationContext,account)
                     return@launch
                 }
                 delay(350)

@@ -816,6 +816,11 @@ class VideoActivity : AppCompatActivity() {
         viewModel.stopMediaPrefetch()
         GSYVideoManager.releaseAllVideos()
         github.zerorooot.nap511.y115.PreviewUse.videoClosed()
+        if(::launchVideoParams.isInitialized){
+            launchVideoParams.previewAccount?.let{
+                github.zerorooot.nap511.y115.PlayedArchiveWorker.schedule(applicationContext,it)
+            }
+        }
         github.zerorooot.nap511.y115.PlaybackPrefix.clear()
         github.zerorooot.nap511.y115.HlsWarmup.clear()
         super.onDestroy()
