@@ -760,7 +760,7 @@ class FileBrowserModule(
         }
     }
 
-    suspend fun search(searchKey: String) {
+    suspend fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB) {
         val currentCid = stateHolder.currentContentState.currentCid
         val targetSource = FileListSource.Search(currentCid, searchKey, stringProvider)
         val limit = UserSessionManager.requestLimitCount
@@ -777,6 +777,8 @@ class FileBrowserModule(
             stateHolder.updateContentState {
                 copy(
                     source = targetSource,
+                    minimumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(minimumMiB),
+                    selectedFileIds=emptySet(),
                     isLongClickState = false,
                     fileBeanList = formattedList,
                     totalCount = files.count,
@@ -821,7 +823,8 @@ class FileBrowserModule(
         type: Int,
         name: String,
         order: OrderBean,
-        fcMix: Int = currentFilesBeanFcMix
+        fcMix: Int = currentFilesBeanFcMix,
+        minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB
     ) {
         val currentCid = stateHolder.currentContentState.currentCid
         val limit = UserSessionManager.requestLimitCount
@@ -854,6 +857,8 @@ class FileBrowserModule(
             stateHolder.updateContentState {
                 copy(
                     source = targetSource,
+                    minimumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(minimumMiB),
+                    selectedFileIds=emptySet(),
                     fcMix = targetSource.fcMix,
                     isLongClickState = false,
                     fileBeanList = formattedList,

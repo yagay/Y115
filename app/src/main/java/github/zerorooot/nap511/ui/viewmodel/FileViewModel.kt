@@ -28,6 +28,7 @@ import github.zerorooot.nap511.platform.ToastProvider
 import github.zerorooot.nap511.platform.parseDeepLink
 import github.zerorooot.nap511.ui.model.FileContentUiState
 import github.zerorooot.nap511.ui.model.FileDialogUiState
+import github.zerorooot.nap511.ui.model.FileListSource
 import github.zerorooot.nap511.ui.model.SettingUiState
 import github.zerorooot.nap511.ui.navigation.NavEvent
 import github.zerorooot.nap511.ui.viewmodel.module.BackResult
@@ -138,7 +139,7 @@ class FileViewModel @Inject constructor(
     val visibleFileBeanList:List<FileBean> get()=contentState.value.visibleFileBeanList
     fun setMinimumFileMiB(value:Int){
         stateHolder.updateContentState{
-            if(source !is FileListSource.Folder||isLongClickState||isCutState)this
+            if(isLongClickState||isCutState)this
             else copy(minimumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(value),selectedFileIds=emptySet())
         }
     }
@@ -371,22 +372,33 @@ class FileViewModel @Inject constructor(
         viewModelScope.launch { browserModule.updateOrder(order, fcMix) }
     }
 
-    fun search(searchKey: String) {
-        getFilesJob?.cancel()
-        queryJob?.cancel()
-        if (stateHolder.currentContentState.isLoadingFolder) {
-            stateHolder.updateContentState { copy(isLoadingFolder = false) }
-        }
-        queryJob = viewModelScope.launch { browserModule.search(searchKey) }
+    fun applyFileFilters(type:Int,name:String,minimumMiB:Int){
+        val current=stateHolder.currentContentState
+        if(current.isLongClickState||current.isCutState)return
+        if(type==0){
+            setMinimumFileMiB(minimumMiB)
+            if(current.isQueryState)back()
+        }else if(current.source is FileListSource.Filter&&current.source.filterType==type){
+            setMinimumFileMiB(minimumMiB)
+        }else filterFile(type,name,minimumMiB=minimumMiB)
     }
 
-    fun filterFile(type: Int, name: String, order: OrderBean = orderBean) {
+    fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB) {
         getFilesJob?.cancel()
         queryJob?.cancel()
         if (stateHolder.currentContentState.isLoadingFolder) {
             stateHolder.updateContentState { copy(isLoadingFolder = false) }
         }
-        queryJob = viewModelScope.launch { browserModule.filterFile(type, name, order) }
+        queryJob = viewModelScope.launch { browserModule.search(searchKey,minimumMiB) }
+    }
+
+    fun filterFile(type: Int, name: String, order: OrderBean = orderBean,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB) {
+        getFilesJob?.cancel()
+        queryJob?.cancel()
+        if (stateHolder.currentContentState.isLoadingFolder) {
+            stateHolder.updateContentState { copy(isLoadingFolder = false) }
+        }
+        queryJob = viewModelScope.launch { browserModule.filterFile(type, name, order,minimumMiB=minimumMiB) }
     }
 
     fun starFileScreen() {

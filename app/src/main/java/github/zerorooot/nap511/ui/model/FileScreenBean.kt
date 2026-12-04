@@ -157,7 +157,7 @@ data class FileContentUiState(
         get() = selectedFileIds.size
 
     val sizeFilterActive:Boolean
-        get()=source is FileListSource.Folder&&minimumFileMiB>0
+        get()=(source is FileListSource.Folder||source is FileListSource.Filter||source is FileListSource.Search)&&minimumFileMiB>0
     val visibleFileBeanList:List<FileBean>
         get()=if(!sizeFilterActive)fileBeanList else fileBeanList.filter{
             github.zerorooot.nap511.y115.FolderSizeFilter.visible(it.isFolder,it.size,minimumFileMiB)

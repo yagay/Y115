@@ -38,6 +38,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -216,108 +219,57 @@ fun RecyclePasswordDialog(isOpen: Boolean, enter: (String?) -> Unit) {
     }
 }
 
+@Composable
+fun SearchDialog(search:(String?)->Unit,onSelectStrategy:(String)->Unit){
+    CombinedFileSearchDialog(onDismiss={search(null)},onSearch={value,_->search(value)},
+        onApply={type,name,_->if(type==0)search(null)else onSelectStrategy(name)})
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SearchDialog(
-    search: (searchKey: String?) -> Unit,
-    onSelectStrategy: (strategy: String) -> Unit
-) {
-    var text by remember { mutableStateOf("") }
-    val focusRequester = remember { FocusRequester() }
-
-    val strategies = remember {
-        listOf(
-            "视频" to Icons.Default.Movie,
-            "音频" to Icons.Default.MusicNote,
-            "图片" to Icons.Default.Image,
-            "文档" to Icons.Default.Description,
-            "软件" to Icons.Default.Apps,
-            "压缩" to Icons.Default.FolderZip
-        )
-    }
-
-    AlertDialog(
-        onDismissRequest = { search.invoke(null) },
-        title = {
-            Text(
-                text = "在当前目录下搜索",
-                style = MaterialTheme.typography.titleMedium
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester),
-                    label = { Text("输入关键字...") },
-                    singleLine = true,
-                    trailingIcon = {
-                        if (text.isNotEmpty()) {
-                            IconButton(onClick = { text = "" }) {
-                                Icon(Icons.Default.Clear, contentDescription = "清空输入")
-                            }
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            if (text.isNotBlank()) search(text)
-                        }
-                    )
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "按文件类型筛选",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        strategies.forEach { (label, icon) ->
-                            FilterChip(
-                                selected = true,
-                                onClick = { onSelectStrategy(label) },
-                                label = { Text(label) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(FilterChipDefaults.IconSize)
-                                    )
-                                }
-                            )
-                        }
-                    }
+fun CombinedFileSearchDialog(
+    initialType:Int=0,
+    initialMinimumMiB:Int=0,
+    initialKeyword:String="",
+    onDismiss:()->Unit,
+    onSearch:(String,Int)->Unit,
+    onApply:(Int,String,Int)->Unit
+){
+    var keyword by remember(initialKeyword){mutableStateOf(initialKeyword)}
+    var type by remember(initialType){mutableStateOf(initialType)}
+    var minimum by remember(initialMinimumMiB){mutableStateOf(initialMinimumMiB.coerceIn(0,500))}
+    val strategies=listOf(
+        Triple(4,"视频",Icons.Default.Movie),Triple(3,"音频",Icons.Default.MusicNote),
+        Triple(2,"图片",Icons.Default.Image),Triple(1,"文档",Icons.Default.Description),
+        Triple(6,"软件",Icons.Default.Apps),Triple(5,"压缩",Icons.Default.FolderZip)
+    )
+    fun submitSearch(){if(keyword.isNotBlank())onSearch(keyword.trim(),minimum)}
+    AlertDialog(onDismissRequest=onDismiss,title={Text("搜索与筛选")},text={
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            OutlinedTextField(value=keyword,onValueChange={keyword=it},modifier=Modifier.fillMaxWidth(),
+                label={Text("输入关键字...")},singleLine=true,
+                trailingIcon={if(keyword.isNotEmpty())IconButton(onClick={keyword=""}){Icon(Icons.Default.Clear,contentDescription="清空输入")}},
+                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
+                keyboardActions=KeyboardActions(onSearch={submitSearch()}))
+            TextButton(enabled=keyword.isNotBlank(),onClick={submitSearch()}){Text("搜索关键词")}
+            Text("按文件类型筛选",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.fillMaxWidth()){
+                FilterChip(selected=type==0,onClick={type=0},label={Text("全部")})
+                strategies.forEach{(id,label,icon)->
+                    FilterChip(selected=type==id,onClick={type=if(type==id)0 else id},label={Text(label)},
+                        leadingIcon={Icon(icon,contentDescription=null,modifier=Modifier.size(FilterChipDefaults.IconSize))})
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { search(text.takeIf { it.isNotBlank() }) }
-            ) {
-                Text("搜索")
+            Text("按文件大小筛选",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text(if(minimum==0)"不限大小" else "最小文件大小：$minimum MB",modifier=Modifier.weight(1f))
+                TextButton(onClick={minimum=0}){Text("重置")}
             }
-        },
-        dismissButton = {
-            TextButton(onClick = { search.invoke(null) }) {
-                Text("取消")
-            }
-        },
-        shape = MaterialTheme.shapes.medium
-    )
-
-    LaunchedEffect(Unit) {
-        delay(10.milliseconds)
-        focusRequester.requestFocus()
-    }
+            Slider(value=minimum.toFloat(),onValueChange={minimum=it.toInt()},valueRange=0f..500f)
+            Text("类型与大小同时生效；关键词搜索也可叠加大小条件。筛选不会删除文件。",style=MaterialTheme.typography.bodySmall)
+        }
+    },confirmButton={Button(onClick={onApply(type,strategies.firstOrNull{it.first==type}?.second.orEmpty(),minimum)}){Text("应用筛选")}},
+        dismissButton={TextButton(onClick=onDismiss){Text("取消")}})
 }
 
 @Composable

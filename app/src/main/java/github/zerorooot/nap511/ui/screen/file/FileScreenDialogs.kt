@@ -20,7 +20,7 @@ import github.zerorooot.nap511.ui.dialog.DiscardVideosDialog
 import github.zerorooot.nap511.ui.dialog.FileInfoDialog
 import github.zerorooot.nap511.ui.dialog.FileOrderDialog
 import github.zerorooot.nap511.ui.dialog.RenameFileDialog
-import github.zerorooot.nap511.ui.dialog.SearchDialog
+import github.zerorooot.nap511.ui.dialog.CombinedFileSearchDialog
 import github.zerorooot.nap511.ui.dialog.UnzipAllFile
 import github.zerorooot.nap511.ui.dialog.UnzipDialog
 import github.zerorooot.nap511.ui.dialog.UnzipPassword
@@ -110,23 +110,21 @@ fun CreateDialogs(
         }
 
         is FileDialogState.Search -> {
-            // 搜索
-            SearchDialog({
-                if (!it.isNullOrEmpty()) {
-                    fileViewModel.search(it)
+            val state by fileViewModel.contentState.collectAsStateWithLifecycle()
+            CombinedFileSearchDialog(
+                initialType=(state.source as? FileListSource.Filter)?.filterType?:0,
+                initialMinimumMiB=state.minimumFileMiB,
+                initialKeyword=(state.source as? FileListSource.Search)?.keyword.orEmpty(),
+                onDismiss=fileViewModel::closeSearchDialog,
+                onSearch={keyword,minimum->
+                    fileViewModel.search(keyword,minimum)
+                    fileViewModel.closeSearchDialog()
+                },
+                onApply={type,name,minimum->
+                    fileViewModel.applyFileFilters(type,name,minimum)
+                    fileViewModel.closeSearchDialog()
                 }
-                fileViewModel.closeSearchDialog()
-            }) {
-                when (it) {
-                    "文档" -> fileViewModel.filterFile(1, it)
-                    "图片" -> fileViewModel.filterFile(2, it)
-                    "音频" -> fileViewModel.filterFile(3, it)
-                    "视频" -> fileViewModel.filterFile(4, it)
-                    "压缩" -> fileViewModel.filterFile(5, it)
-                    "软件" -> fileViewModel.filterFile(6, it)
-                }
-                fileViewModel.closeSearchDialog()
-            }
+            )
         }
 
         is FileDialogState.CreateSelectTorrentFile -> {
