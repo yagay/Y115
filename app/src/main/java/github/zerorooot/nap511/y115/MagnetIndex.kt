@@ -10,15 +10,38 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /** Persistent provenance, scoped to the active account. Only verified cloud files are exported. */
-class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 1) {
+class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 2) {
     data class IndexedFile(val hash:String,val source:String,val folder:String,val fileId:String,val pickCode:String,val location:String)
     data class Status(val hash:String,val location:String,val verifiedAt:Long)
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE provenance(account TEXT NOT NULL, hash TEXT NOT NULL, source TEXT NOT NULL, folder TEXT NOT NULL, file_id TEXT NOT NULL, pick_code TEXT NOT NULL, location TEXT NOT NULL, verified INTEGER NOT NULL, PRIMARY KEY(account,hash,file_id))")
         db.execSQL("CREATE INDEX provenance_folder ON provenance(account,folder)")
         db.execSQL("CREATE INDEX provenance_source ON provenance(account,source)")
+        createLtxTable(db)
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion:Int, newVersion:Int) = Unit
+    private fun createLtxTable(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS ltx_evidence(account TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(account,hash))")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion:Int, newVersion:Int) {
+        if(oldVersion<2)createLtxTable(db)
+    }
+    private fun containsLtx(name:String)=java.text.Normalizer.normalize(name,java.text.Normalizer.Form.NFKC).contains("LTX",ignoreCase=true)
+    private fun putLtx(db:SQLiteDatabase,account:String,hash:String):Boolean {
+        val v=ContentValues().apply{put("account",account);put("hash",hash)}
+        return db.insertWithOnConflict("ltx_evidence",null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1L
+    }
+    /** Positive metadata evidence is independent of file ownership and survives file deletion. */
+    fun recordLtx(account:String,hash:String,names:Iterable<String>){
+        val key=hash.lowercase(Locale.ROOT)
+        if(account.isBlank()||!validHash(key)||!names.any(::containsLtx))return
+        if(putLtx(writableDatabase,account,key))signal()
+    }
+    fun ltxHashes(account:String):Set<String> {
+        if(account.isBlank())return emptySet()
+        return readableDatabase.rawQuery("SELECT hash FROM ltx_evidence WHERE account=? ORDER BY hash LIMIT 200000",arrayOf(account)).use{c->
+            buildSet{while(c.moveToNext())add(c.getString(0))}
+        }
+    }
     private fun signal() { runCatching { app.contentResolver.notifyChange(URI,null) } }
     private fun validHash(hash:String)=hash.matches(Regex("[0-9a-f]{40}"))
     private fun validFile(file:FileBean)=file.fileId.isNotBlank()&&DirectoryScope.validId(file.fileId)&&file.fileId!="0"&&file.pickCode.isNotBlank()&&MagnetFilter.isVideo(file.name,file.isVideo==1)
@@ -37,6 +60,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             if(expectedEpoch!=epoch())return
             if(!scan.truncated) db.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND hash=? AND source=? AND location='temp'",arrayOf(account,hash,source))
             val now=System.currentTimeMillis()
+            if(scan.files.any{validFile(it.file)&&containsLtx(it.file.name)})putLtx(db,account,hash)
             scan.files.filter{validFile(it.file)}.forEach{entry->
                 put(db,account,hash,source,entry.parent,entry.file.fileId,entry.file.pickCode,"temp",now)
             }
@@ -82,6 +106,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             val now=System.currentTimeMillis()
             expected.forEach{row->
                 val verified=if(actual[row.fileId]?.pickCode==row.pickCode)now else 0L
+                if(verified>0L&&validHash(row.hash)&&actual[row.fileId]?.name?.let(::containsLtx)==true)putLtx(db,account,row.hash)
                 db.execSQL("UPDATE provenance SET verified=? WHERE account=? AND hash=? AND folder=? AND file_id=? AND pick_code=? AND location=?",arrayOf<Any>(verified,account,row.hash,folder,row.fileId,row.pickCode,location))
             }
             db.setTransactionSuccessful()
