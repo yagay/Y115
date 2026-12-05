@@ -575,7 +575,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val current=page.tasks.firstOrNull{it.infoHash.equals(task.infoHash,true)&&it.status==2&&it.fileId==task.fileId}
             ?:error("已有任务位置或目录已变更，请重新查询")
         UnifiedLog.event("magnet","existing_task_revalidated",code=item.sourcePage)
-        return scanDirectory(account,current.fileId,null,null)
+        val scan=scanDirectory(account,current.fileId,null,null)
+        session.requireValid()
+        updateIndex{store.index.recordLtx(account,current.infoHash, listOf(current.name)+scan.files.map{it.file.name})}
+        return scan
     }
     private suspend fun scanDirectory(account:String,root:String,excludedParent:String?,stopWhen:((PreviewEntry)->Boolean)?):PreviewScan {
         val session=SessionGuard.capture(account)
