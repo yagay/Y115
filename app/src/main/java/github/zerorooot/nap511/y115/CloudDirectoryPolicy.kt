@@ -13,7 +13,7 @@ data class CloudDirectoryLayout(
         CloudFolder.TEMP->temp; CloudFolder.PLAYED->played; CloudFolder.SAVED->saved; CloudFolder.SEEDS->seeds
     }
     fun tempCategory(magnet:String,resolvedName:String?=null):String? =
-        if(classifyTemp) CloudDirectoryPolicy.tempCategory(magnet,resolvedName) else null
+        if(classifyTemp) TempCategoryPolicy.category(magnet,resolvedName) else null
     fun validate(){
         require(CloudDirectoryPolicy.validName(root)){"Y115专属目录名称无效"}
         val names=CloudFolder.entries.map(::name)
@@ -22,13 +22,6 @@ data class CloudDirectoryLayout(
     }
 }
 object CloudDirectoryPolicy {
-    const val TEMP_LTX="LTX"
-    const val TEMP_OTHER="其他"
-    val tempCategories=listOf(TEMP_LTX,TEMP_OTHER)
-    fun tempCategory(magnet:String,resolvedName:String?=null):String {
-        val name=resolvedName?.takeIf{it.isNotBlank()} ?: MagnetIdentity.displayName(magnet)
-        return if(name?.contains("LTX",ignoreCase=true)==true) TEMP_LTX else TEMP_OTHER
-    }
     fun validName(name:String)=name.isNotBlank()&&name==name.trim()&&name.length<=100&&name!="."&&name!=".."&&name.none{it in "/\\:*?\"<>|"||it.code<32}
     fun retention(configured:Int,legacy:Int)=if(configured<0)legacy.coerceIn(0,30) else configured.coerceIn(0,30)
 }

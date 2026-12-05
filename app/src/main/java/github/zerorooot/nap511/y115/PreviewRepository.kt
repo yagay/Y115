@@ -275,8 +275,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val magnetName=resolvedName?.takeIf{it.isNotBlank()} ?: MagnetIdentity.displayName(magnet)
         val parent=cloud.temporary(account,layout,magnet,magnetName).cid
         UnifiedLog.event("magnet",when(layout.tempCategory(magnet,magnetName)){
-            CloudDirectoryPolicy.TEMP_LTX->"temp_category_ltx"
-            CloudDirectoryPolicy.TEMP_OTHER->"temp_category_other"
+            TempCategoryPolicy.LTX->"temp_category_ltx"
+            TempCategoryPolicy.OTHER->"temp_category_other"
             else->"temp_category_disabled"
         })
         val name = "Y115-preview-${UUID.randomUUID().toString().take(12)}"
@@ -425,7 +425,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         progress.emit("读取临时目录列表")
         // Always discover both category folders, even after classification is disabled.
         // Keep legacy direct children and use each task\u0027s actual parent for verification.
-        val parents=listOf(temp)+CloudDirectoryPolicy.tempCategories.mapNotNull{findFolder(temp,it)}
+        val parents=listOf(temp)+TempCategoryPolicy.categories.mapNotNull{findFolder(temp,it)}
         val sourceParents=mutableMapOf<String,String>()
         for(parent in parents.distinct()){
             directEntries(session,parent).filter{it.fileId.isBlank()&&it.name.startsWith("Y115-preview-")&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)}.forEach{entry->
