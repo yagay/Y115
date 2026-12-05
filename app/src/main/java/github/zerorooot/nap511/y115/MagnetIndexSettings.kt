@@ -43,10 +43,10 @@ fun MagnetIndexSettings(){
         val values=withContext(Dispatchers.IO){index.verifiedCount(account) to index.lastOutcome(account)}
         count=values.first;last=values.second
     }
-    suspend fun enqueue(){
+    suspend fun enqueue(manualRebuild:Boolean=false){
         submitting=true;note=""
         try{
-            withContext(Dispatchers.IO){MagnetIndexWorker.schedule(context,true)?.result?.await()}
+            withContext(Dispatchers.IO){MagnetIndexWorker.schedule(context,true,manualRebuild)?.result?.await()}
         }catch(e:CancellationException){throw e}
         catch(e:Exception){note="无法启动重建任务："+LogSafety.errorType(e)}
         finally{submitting=false}
@@ -62,12 +62,12 @@ fun MagnetIndexSettings(){
                 }
             })
         }
-        Text("只共享经核实的磁力 Hash 与状态，不共享账号凭证。后台每6小时复核，记录24小时过期。",style=MaterialTheme.typography.bodySmall)
+        Text("只共享经核实的磁力 Hash 与状态，不共享账号凭证。后台每6小时仅复核已有目录，记录24小时过期。手动重建按历史任务扫描页数设置查询；设为0则不查询历史。",style=MaterialTheme.typography.bodySmall)
         Text("当前已核实："+(if(running&&taskProgress!=null&&taskProgress.stage.isNotBlank())taskProgress.verified else count)+" 条磁力",
             style=MaterialTheme.typography.titleSmall)
         if(enabled&&(busy||manualActive!=null)){
             val stage=when{
-                submitting->"正在提交重建任务"
+                submitting->"正在提交索引任务"
                 running->taskProgress?.stage?.ifBlank{"正在启动扫描"}?:"正在启动扫描"
                 manualActive?.state==WorkInfo.State.BLOCKED->"等待其他任务"
                 else->"等待网络或系统调度"
@@ -75,13 +75,14 @@ fun MagnetIndexSettings(){
             Text(stage,style=MaterialTheme.typography.bodyMedium)
             if(running&&taskProgress!=null&&taskProgress.total>0){
                 LinearProgressIndicator(progress={ (taskProgress.done.toFloat()/taskProgress.total).coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
-                Text("${taskProgress.done} / ${taskProgress.total}（当前阶段）",style=MaterialTheme.typography.bodySmall)
+                Text(if(taskProgress.stage=="查询历史离线任务")"已扫描 ${taskProgress.done} / ${taskProgress.total} 页" else "${taskProgress.done} / ${taskProgress.total}（当前阶段）",style=MaterialTheme.typography.bodySmall)
             }else{
                 LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
-                if(running&&taskProgress!=null&&taskProgress.done>0)Text("已处理 ${taskProgress.done}",style=MaterialTheme.typography.bodySmall)
+                if(running&&taskProgress!=null&&taskProgress.done>0)Text(if(taskProgress.stage=="查询历史离线任务")"已扫描 ${taskProgress.done} 页" else "已处理 ${taskProgress.done} 个目录",style=MaterialTheme.typography.bodySmall)
             }
             if(running&&taskProgress!=null){
-                Text("已核实目录 ${taskProgress.checked} · 未匹配 ${taskProgress.unresolved} · 异常 ${taskProgress.errors}",style=MaterialTheme.typography.bodySmall)
+                val pending=if(taskProgress.pending>=0)"待匹配目录 ${taskProgress.pending}" else "未匹配 ${taskProgress.unresolved}"
+                Text("已核实目录 ${taskProgress.checked} · $pending · 异常 ${taskProgress.errors}",style=MaterialTheme.typography.bodySmall)
                 if(taskProgress.reason.isNotBlank())Text(taskProgress.reason,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
             }
         }
@@ -98,7 +99,8 @@ fun MagnetIndexSettings(){
             if(last==null&&manual.any{it.state==WorkInfo.State.FAILED})Text("重建失败，请检查网络及账号后重试",color=MaterialTheme.colorScheme.error)
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue()}}){Text("重建磁力索引")}
+            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(false)}}){Text("复核索引")}
+            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(true)}}){Text("重建磁力索引")}
             if(manualActive!=null)TextButton(onClick={scope.launch{withContext(Dispatchers.IO){MagnetIndexWorker.cancelRebuild(context).result.await()};note="手动重建已取消"}}){Text("取消重建")}
         }
         if(note.isNotBlank())Text(note,style=MaterialTheme.typography.bodySmall)

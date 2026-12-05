@@ -395,7 +395,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
 
     /** Recover only unambiguous task-to-folder mappings inside the configured temp root. */
-    private suspend fun recoverOrphanSources(account:String,session:SessionGuard,known:Set<String>,progress:MagnetIndexScanProgress){
+    private suspend fun recoverOrphanSources(account:String,session:SessionGuard,known:Set<String>,progress:MagnetIndexScanProgress,historyBudget:Int){
         progress.emit("定位临时下载文件夹")
         fun findChild(files:List<FileBean>,parent:String,name:String):String?{
             val matches=files.filter{it.name==name&&it.fileId.isBlank()&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)}
@@ -433,18 +433,22 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             unresolved.remove(source)
             progress.emit("复核历史临时目录",done,indexed.size)
         }
-        // No history scan at all when all temporary folders are already mapped.
+        // Routine verification keeps unmatched folders unknown; only explicit rebuild may discover history.
         if(unresolved.isEmpty())return
-        progress.emit("查询历史离线任务")
+        if(historyBudget<=0){
+            progress.unresolved(unresolved.size)
+            progress.note("尚有待匹配目录；本次未查询历史离线任务")
+            return
+        }
+        progress.emit("查询历史离线任务",0,historyBudget,pending=unresolved.size)
         val sign=repo.getOfflineSign().sign
         check(sign.isNotBlank()){"无法读取历史离线任务"}
         val matches=mutableMapOf<String,MutableSet<String>>()
         var exhausted=false
         val fingerprints=mutableSetOf<List<String>>()
-        for(page in 1..MagnetRoutePolicy.MAX_HISTORY_PAGES){
+        for(page in 1..historyBudget){
             session.requireValid()
             check(store.index.enabled()){"索引联动已关闭"}
-            progress.emit("查询历史离线任务",page-1,0)
             val result=repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
             session.requireValid()
             check(result.state){"读取历史任务失败"}
@@ -454,7 +458,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val cid=task.wpPathId.takeIf{it in unresolved}?:task.fileId.takeIf{it in unresolved}
                 if(cid!=null)matches.getOrPut(cid){mutableSetOf()}.add(task.infoHash.lowercase(java.util.Locale.ROOT))
             }
-            progress.emit("查询历史离线任务",page,result.pageCount.coerceAtLeast(0).coerceAtMost(MagnetRoutePolicy.MAX_HISTORY_PAGES))
+            progress.emit("查询历史离线任务",page,IndexScanPolicy.progressTotal(result.pageCount,historyBudget),pending=IndexScanPolicy.pendingCount(unresolved,matches))
             if(finished){exhausted=true;break}
             // Stop when every exclusive preview directory has a matching completed task.
             if(matches.keys.containsAll(unresolved)){exhausted=true;break}
@@ -472,10 +476,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             progress.emit("恢复历史磁力关联",done,matches.size)
         }
         // Unknown sources remain unknown: never guess from a filename or SHA1.
-        progress.unresolved(unresolved.count{matches[it]?.size!=1})
-        if(!exhausted)progress.error("已达到历史任务扫描页数上限")
+        progress.unresolved(IndexScanPolicy.pendingCount(unresolved,matches))
+        if(!exhausted)progress.note("已达到本次历史查询页数上限；未匹配目录仍待核实")
     }
-    suspend fun rebuildMagnetIndex(account:String,onProgress:suspend (MagnetIndexProgress)->Unit={}):MagnetIndexReport {
+    suspend fun rebuildMagnetIndex(account:String,historyPages:Int=0,onProgress:suspend (MagnetIndexProgress)->Unit={}):MagnetIndexReport {
         onProgress(MagnetIndexProgress("等待索引扫描锁"))
         return indexRebuildLock.withLock {
             val session=SessionGuard.capture(account)
@@ -506,7 +510,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 done++
                 progress.emit("复核已记录临时目录",done,records.size)
             }
-            try{recoverOrphanSources(account,session,records.map{it.cid}.toSet(),progress)}
+            try{recoverOrphanSources(account,session,records.map{it.cid}.toSet(),progress,MagnetRoutePolicy.historyPageLimit(historyPages))}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){progress.error("历史离线任务或临时目录读取失败");UnifiedLog.event("magnet_index","recover_history_failed",error=e)}
             for(location in listOf("played","saved")){

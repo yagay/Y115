@@ -12,16 +12,17 @@ data class MagnetIndexProgress(
     val unresolved:Int=0,
     val errors:Int=0,
     val verified:Int=0,
-    val reason:String=""
+    val reason:String="",
+    val pending:Int=-1
 ){
     fun data():Data=workDataOf("stage" to stage,"done" to done,"total" to total,
         "checked" to checked,"unresolved" to unresolved,"errors" to errors,
-        "verified" to verified,"reason" to reason)
+        "verified" to verified,"reason" to reason,"pending" to pending)
     companion object{
         fun from(data:Data)=MagnetIndexProgress(data.getString("stage").orEmpty(),
             data.getInt("done",0),data.getInt("total",0),data.getInt("checked",0),
             data.getInt("unresolved",0),data.getInt("errors",0),data.getInt("verified",0),
-            data.getString("reason").orEmpty())
+            data.getString("reason").orEmpty(),data.getInt("pending",-1))
     }
 }
 data class MagnetIndexReport(val checked:Int=0,val unresolved:Int=0,val errors:Int=0,val reason:String=""){
@@ -38,8 +39,9 @@ internal class MagnetIndexScanProgress(private val callback:suspend (MagnetIndex
     fun checked(){checked++}
     fun unresolved(count:Int){unresolved+=count}
     fun error(detail:String){errors++;reason=detail}
-    suspend fun emit(stage:String,done:Int=0,total:Int=0){
-        callback(MagnetIndexProgress(stage,done,total,checked,unresolved,errors,reason=reason))
+    fun note(detail:String){reason=if(reason.isBlank())detail else "$reason；$detail"}
+    suspend fun emit(stage:String,done:Int=0,total:Int=0,pending:Int=-1){
+        callback(MagnetIndexProgress(stage,done,total,checked,unresolved,errors,reason=reason,pending=pending))
     }
     fun report()=MagnetIndexReport(checked,unresolved,errors,reason)
 }
