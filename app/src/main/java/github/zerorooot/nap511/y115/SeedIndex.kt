@@ -8,7 +8,7 @@ import github.zerorooot.nap511.util.formatFileSize
 import java.util.Locale
 
 /** Account-local index of previously uploaded and hash-verified seeds. No tracker or third party receives magnets. */
-class SeedIndex(context: Context) {
+class SeedIndex(private val context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("y115_seed_index",0)
     private fun valid(s:String) = s.matches(Regex("[0-9a-fA-F]{40}"))
     private fun key(account:String,hash:String) = "$account:${hash.lowercase(Locale.ROOT)}"
@@ -32,6 +32,9 @@ class SeedIndex(context: Context) {
         val bean = repo.getOfflineTorrentTaskList(sha,sign,account)
         session.requireValid()
         if(!bean.state || !bean.infoHash.equals(hash,true) || bean.torrentFileListWeb.isEmpty()) return null
+        // The returned info hash has been verified; remember the real torrent name.
+        runCatching{MagnetIndex.get(context).recordLtx(account,hash,listOf(bean.torrentName.orEmpty()))}
+            .onFailure{UnifiedLog.event("magnet_index","ltx_seed_failed",error=it)}
         return bean.copy(fileSizeString=bean.fileSize.formatFileSize(),
             torrentFileListWeb=bean.torrentFileListWeb.map { it.copy(sizeString=it.size.formatFileSize()) })
     }
