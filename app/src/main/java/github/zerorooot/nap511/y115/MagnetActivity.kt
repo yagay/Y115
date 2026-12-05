@@ -277,8 +277,10 @@ class MagnetActivity : ComponentActivity() {
             finally { busy = false; updateRecords() }
         }
     }
+    private fun retryMagnet(item:PreviewRecord):String="magnet:?xt=urn:btih:"+item.hash+
+        (item.magnetName?.takeIf{it.isNotBlank()}?.let{"&dn="+java.net.URLEncoder.encode(it,"UTF-8")}.orEmpty())
     private fun openRecord(item: PreviewRecord) {
-        if(retryLink?.let{MagnetIdentity.hash(it)}!=item.hash)retryLink="magnet:?xt=urn:btih:"+item.hash
+        if(retryLink?.let{MagnetIdentity.hash(it)}!=item.hash)retryLink=retryMagnet(item)
         existingResource=null;indexedHash=null
         activeScanIncomplete=false
         unresolvedLink=null
@@ -509,7 +511,8 @@ class MagnetActivity : ComponentActivity() {
         val budget=cfg.magnetHistoryPages
         historyPages=budget;cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
         if(!force&&openIndexed(MagnetIdentity.hash(link)))return
-        val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,onProgress={page,total->
+        val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,
+            resolvedName=cachedTorrent?.takeIf{it.infoHash.equals(MagnetIdentity.hash(link),true)}?.torrentName,onProgress={page,total->
             message="检查云任务 第 $page 页 / "+(if(total>0)minOf(total,budget)else budget)
         },beforeMutation={
             val latest=settings.settingUiStateFlow.first{it.isLoaded}
@@ -547,7 +550,7 @@ class MagnetActivity : ComponentActivity() {
         message = "仍在等待云下载，可关闭并从记录恢复，或手动刷新。"
     }
     private fun resume(item: PreviewRecord) = runTask {
-        val link="magnet:?xt=urn:btih:"+item.hash
+        val link=retryMagnet(item)
         retryLink=link
         if(openIndexed(item.hash))return@runTask
         val owned=try{service.owned(item)}catch(e:CancellationException){throw e}catch(_:Exception){false}
@@ -740,7 +743,7 @@ class MagnetActivity : ComponentActivity() {
                     item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;retryLink=null;confirmRetry=null;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
-                    Text("临时下载：/${cloudLayout.root}/${cloudLayout.temp} · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
+                    Text("临时下载：/${cloudLayout.root}/${cloudLayout.temp}"+(if(cloudLayout.classifyTemp)"（LTX / 其他）" else "")+" · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
                      Text("自动解析："+(if(autoParse)"开启" else "关闭")+" · 自动确认云下载："+(if(autoConfirm)"开启（可能消耗离线配额）" else "关闭"),style=MaterialTheme.typography.bodySmall)
                     Text(if(historyPages==0)"云端历史任务检查：关闭（可能重复下载）" else "云端历史任务检查：每类最多 $historyPages 页",style=MaterialTheme.typography.bodySmall)
                     Text("只归档实际播放的视频；未播放资源保持原位。",style=MaterialTheme.typography.bodySmall)

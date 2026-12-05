@@ -211,7 +211,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun prepareAutomatic(account:String,magnet:String,dest:String,
         maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,
         onProgress:(Int,Int)->Unit={_,_->},force:Boolean=false,
-        beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
+        resolvedName:String?=null,beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()){"无效磁力"}
@@ -249,13 +249,16 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(force&&matches.any{it.type==OfflineTaskType.DownloadingList})
             return@withLock AutoCloudResult.Existing(matches)
         UnifiedLog.event("magnet",if(force)"history_manual_replace" else if(previous.isNotEmpty())"history_auto_replace" else "auto_cloud_history_policy_satisfied")
-        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty())
+        val knownName=resolvedName?.takeIf{it.isNotBlank()}
+            ?: matches.mapNotNull{it.task.name.takeIf{n->n.isNotBlank()}}.distinct().singleOrNull()
+            ?: previous.firstNotNullOfOrNull{it.magnetName?.takeIf{n->n.isNotBlank()}}
+        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty(),resolvedName=knownName)
         AutoCloudResult.Managed(record,true)
     }
     suspend fun prepare(account:String,magnet:String,dest:String):PreviewRecord=submitLock.withLock{
         prepareLocked(account,magnet,dest)
     }
-    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false):PreviewRecord {
+    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null):PreviewRecord {
         val session=SessionGuard.capture(account)
         require(DirectoryScope.validId(dest)){"无效目标目录"}
         check(store.playedRoot(account)?.cid!=dest){"请勿把临时下载目标设置为已播放文件夹"}
@@ -269,13 +272,19 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         beforeMutation()
         session.requireValid()
-        val parent=cloud.resolve(account,layout,CloudFolder.TEMP).cid
+        val magnetName=resolvedName?.takeIf{it.isNotBlank()} ?: MagnetIdentity.displayName(magnet)
+        val parent=cloud.temporary(account,layout,magnet,magnetName).cid
+        UnifiedLog.event("magnet",when(layout.tempCategory(magnet,magnetName)){
+            CloudDirectoryPolicy.TEMP_LTX->"temp_category_ltx"
+            CloudDirectoryPolicy.TEMP_OTHER->"temp_category_other"
+            else->"temp_category_disabled"
+        })
         val name = "Y115-preview-${UUID.randomUUID().toString().take(12)}"
         val folder = repo.createFolder(parent, name)
         session.requireValid()
         check(folder.state && DirectoryScope.childFolder(parent,folder.cid,parent)) { "无法创建独立临时目录" }
         val time = System.currentTimeMillis()
-        val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, parent, name, time, time)
+        val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, parent, name, time, time,magnetName=magnetName)
         if(replace)store.replaceActive(record)else store.put(record)
         beforeMutation()
         session.requireValid()
@@ -414,7 +423,16 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val root=findFolder("0",layout.root)?:return
         val temp=findFolder(root,layout.temp)?:return
         progress.emit("读取临时目录列表")
-        val children=directEntries(session,temp).filter{it.fileId.isBlank()&&it.name.startsWith("Y115-preview-")&&DirectoryScope.childFolder(temp,it.categoryId,it.parentId)}.map{it.categoryId}.toSet()
+        // Always discover both category folders, even after classification is disabled.
+        // Keep legacy direct children and use each task\u0027s actual parent for verification.
+        val parents=listOf(temp)+CloudDirectoryPolicy.tempCategories.mapNotNull{findFolder(temp,it)}
+        val sourceParents=mutableMapOf<String,String>()
+        for(parent in parents.distinct()){
+            directEntries(session,parent).filter{it.fileId.isBlank()&&it.name.startsWith("Y115-preview-")&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)}.forEach{entry->
+                check(sourceParents.put(entry.categoryId,parent)==null){"临时任务目录归属重复"}
+            }
+        }
+        val children=sourceParents.keys
         val targets=children-known
         val indexed=store.index.tracked(account,"temp").filter{it.source in targets}.groupBy{it.source}
         val removed=store.index.tracked(account,"temp").map{it.source}.distinct().filter{it !in children&&it !in known}
@@ -426,7 +444,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val hash=rows.map{it.hash}.distinct().singleOrNull()
             if(hash==null){done++;continue}
             val epoch=MagnetIndex.epoch()
-            val scan=scanDirectory(account,source,temp,null)
+            val scan=scanDirectory(account,source,sourceParents.getValue(source),null)
             updateIndex{store.index.recordScan(account,hash,source,scan,epoch)}
             if(scan.truncated)progress.error("历史临时目录清单不完整")
             progress.checked();done++
@@ -469,7 +487,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val hash=hashes.singleOrNull()
             if(hash==null){done++;continue}
             val epoch=MagnetIndex.epoch()
-            val scan=scanDirectory(account,source,temp,null)
+            val scan=scanDirectory(account,source,sourceParents.getValue(source),null)
             updateIndex{store.index.recordScan(account,hash,source,scan,epoch)}
             if(scan.truncated)progress.error("恢复目录清单不完整")
             progress.checked();done++

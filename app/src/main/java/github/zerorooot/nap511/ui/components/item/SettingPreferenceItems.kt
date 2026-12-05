@@ -102,6 +102,7 @@ fun LazyListScope.downloadAria2PreferenceItems(
         label="文件夹名称（不是路径）",onValueSave={value -> value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)}?.let{onSaveConfig(ConfigKeyUtil.Y115_DIR_ROOT,it)}}) }
     item { EditTextPreferenceItem(title="临时下载目录",summary="/${uiState.magnetRootName}/${uiState.magnetTempName}",value=uiState.magnetTempName,
         label="文件夹名称（不是路径）",onValueSave={value -> value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)}?.let{onSaveConfig(ConfigKeyUtil.Y115_DIR_TEMP,it)}}) }
+    item { SwitchPreferenceItem(title="临时下载自动分类",summary="按磁力名称保存到 LTX 或 其他（不区分大小写）；名称未知暂归其他，旧目录保持不动",checked=uiState.magnetClassifyTemp,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_CLASSIFY_TEMP,it)}) }
     item { EditTextPreferenceItem(title="已播放视频目录",summary="/${uiState.magnetRootName}/${uiState.magnetPlayedName}",value=uiState.magnetPlayedName,
         label="文件夹名称（不是路径）",onValueSave={value -> value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)}?.let{onSaveConfig(ConfigKeyUtil.Y115_DIR_PLAYED,it)}}) }
     item { EditTextPreferenceItem(title="手动保存目录",summary="/${uiState.magnetRootName}/${uiState.magnetSavedName}",value=uiState.magnetSavedName,

@@ -60,6 +60,7 @@ data class SettingUiState(
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES) val magnetHistoryPages:Int=3,
     @SerializedName(ConfigKeyUtil.Y115_DIR_ROOT) val magnetRootName:String="Y115",
     @SerializedName(ConfigKeyUtil.Y115_DIR_TEMP) val magnetTempName:String="临时下载",
+    @SerializedName(ConfigKeyUtil.Y115_CLASSIFY_TEMP) val magnetClassifyTemp:Boolean=true,
     @SerializedName(ConfigKeyUtil.Y115_DIR_PLAYED) val magnetPlayedName:String="已播放",
     @SerializedName(ConfigKeyUtil.Y115_DIR_SAVED) val magnetSavedName:String="手动保存",
     @SerializedName(ConfigKeyUtil.Y115_DIR_SEEDS) val magnetSeedsName:String="种子文件",

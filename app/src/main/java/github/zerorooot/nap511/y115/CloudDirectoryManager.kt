@@ -13,6 +13,15 @@ class CloudDirectoryManager(private val repo:FileRepository,private val store:Pr
         val root=ensure(account,session,"0",layout.root)
         ensure(account,session,root.cid,layout.name(folder))
     }
+    /** Resolve the category below the configured temporary root, not beside it. */
+    suspend fun temporary(account:String,layout:CloudDirectoryLayout,magnet:String,resolvedName:String?=null):PlayedRoot=mutex.withLock{
+        layout.validate()
+        val session=SessionGuard.capture(account)
+        val root=ensure(account,session,"0",layout.root)
+        val temp=ensure(account,session,root.cid,layout.temp)
+        val category=layout.tempCategory(magnet,resolvedName)
+        if(category==null)temp else ensure(account,session,temp.cid,category)
+    }
     suspend fun manual(account:String,layout:CloudDirectoryLayout,explicitCid:String?=null,sourceCid:String?=null):String{
         layout.validate()
         val cid=explicitCid?.takeIf{it.isNotBlank()&&it!="0"} ?: layout.manualCid.ifBlank{null}

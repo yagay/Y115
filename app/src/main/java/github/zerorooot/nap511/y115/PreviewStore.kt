@@ -6,7 +6,7 @@ import com.google.gson.reflect.TypeToken
 import java.util.concurrent.atomic.AtomicInteger
 
 data class PreviewRecord(val account: String, val key: String, val hash: String, val cid: String,
-    val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false,val superseded:Boolean=false)
+    val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false,val superseded:Boolean=false,val magnetName:String?=null)
 
 data class PlayedPending(val recordKey:String,val fileId:String,val pickCode:String)
 data class PlayedRoot(val cid:String,val name:String,val parent:String?=null)

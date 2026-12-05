@@ -73,6 +73,7 @@ class ConfigKeyUtil {
         const val Y115_MAGNET_HISTORY_PAGES = "y115MagnetHistoryPages"
         const val Y115_DIR_ROOT = "magnetRootName"
         const val Y115_DIR_TEMP = "magnetTempName"
+        const val Y115_CLASSIFY_TEMP = "y115ClassifyTemp"
         const val Y115_DIR_PLAYED = "magnetPlayedName"
         const val Y115_DIR_SAVED = "magnetSavedName"
         const val Y115_DIR_SEEDS = "magnetSeedsName"

@@ -148,6 +148,7 @@ class DataStoreSettingsRepository @Inject constructor(
                 magnetHistoryPages = github.zerorooot.nap511.y115.MagnetRoutePolicy.historyPageLimit(pref[intPreferencesKey(ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES)] ?: default.magnetHistoryPages),
                 magnetRootName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_ROOT)] ?: default.magnetRootName,
                 magnetTempName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_TEMP)] ?: default.magnetTempName,
+                magnetClassifyTemp = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_CLASSIFY_TEMP)] ?: default.magnetClassifyTemp,
                 magnetPlayedName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_PLAYED)] ?: default.magnetPlayedName,
                 magnetSavedName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_SAVED)] ?: default.magnetSavedName,
                 magnetSeedsName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_SEEDS)] ?: default.magnetSeedsName,
