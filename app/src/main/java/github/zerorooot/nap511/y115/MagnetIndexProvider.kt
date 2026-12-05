@@ -19,7 +19,9 @@ class MagnetIndexProvider:ContentProvider(){
         val ctx=checkNotNull(context)
         val caller=callingPackage
         val packages=ctx.packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
-        if(caller!="com.yagay.yprojectjav"||caller !in packages)throw SecurityException("Unauthorized caller")
+        val allowed = caller == "com.yagay.yprojectjav" ||
+            (caller == "com.yagay.yjavdb" && uri.path == "/snapshot")
+        if(!allowed || caller !in packages)throw SecurityException("Unauthorized caller")
         if(uri.path=="/popup"){
             return MatrixCursor(arrayOf("minimized")).apply{
                 addRow(arrayOf<Any>(if(MagnetPopupSession.minimized)1 else 0))
