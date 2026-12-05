@@ -15,7 +15,7 @@ class MagnetIndexProvider:ContentProvider(){
     override fun onCreate()=true
     override fun getType(uri:Uri)="vnd.android.cursor.dir/vnd.y115.magnet"
     override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
-        require(uri.scheme=="content"&&uri.authority==MagnetIndex.URI.authority&&uri.path in setOf("/snapshot","/popup","/javdb-match"))
+        require(uri.scheme=="content"&&uri.authority==MagnetIndex.URI.authority&&uri.path in setOf("/snapshot","/popup","/javdb-match","/ltx-snapshot"))
         val ctx=checkNotNull(context)
         val caller=callingPackage
         val packages=ctx.packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
@@ -36,6 +36,7 @@ class MagnetIndexProvider:ContentProvider(){
                 setNotificationUri(ctx.contentResolver,MagnetPopupSession.URI)
             }
         }
+        if(uri.path=="/ltx-snapshot")return ltxSnapshot()
         val cursor=MatrixCursor(arrayOf("hash","status","verified_at","version"))
         val identity=Binder.clearCallingIdentity()
         try{
@@ -56,6 +57,30 @@ class MagnetIndexProvider:ContentProvider(){
             cursor.setNotificationUri(ctx.contentResolver,MagnetIndex.URI)
             return cursor
         }finally{Binder.restoreCallingIdentity(identity)}
+    }
+    /** Only the authorized project companion receives positive hashes, never actual filenames. */
+    private fun ltxSnapshot():Cursor {
+        val ctx=checkNotNull(context)
+        val cursor=MatrixCursor(arrayOf("hash","status"))
+        val identity=Binder.clearCallingIdentity()
+        try{
+            val index=MagnetIndex.get(ctx)
+            if(!index.enabled()){cursor.addRow(arrayOf("","disabled"));return cursor}
+            val ready=runBlocking{withTimeoutOrNull(4000){AccountRuntime.awaitReady()}}==true
+            val account=UserSessionManager.uid
+            if(!ready||account.isBlank()||UserSessionManager.cookie.isBlank()){
+                cursor.addRow(arrayOf("","unavailable"));return cursor
+            }
+            val session=SessionGuard.capture(account)
+            val hashes=index.ltxHashes(account)
+            session.requireValid()
+            if(!index.enabled()){cursor.addRow(arrayOf("","disabled"));return cursor}
+            cursor.addRow(arrayOf("","ready"))
+            hashes.forEach{cursor.addRow(arrayOf(it,"ltx"))}
+            cursor.setNotificationUri(ctx.contentResolver,MagnetIndex.URI)
+            return cursor
+        }catch(e:Exception){cursor.close();throw e}
+        finally{Binder.restoreCallingIdentity(identity)}
     }
     private fun bridgeMatches(hashes: List<String>): Cursor {
         val ctx = checkNotNull(context)
