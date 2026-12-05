@@ -736,10 +736,11 @@ class VideoViewModel @Inject constructor(
         }
     }
 
-    fun rePlayNewVideo(positionMs: Long = 0L): Boolean {
+    fun rePlayNewVideo(positionMs: Long = 0L,manualRetry:Boolean=false): Boolean {
         if(manualSwitching)return true
-        if (!autoJumpRetry) return false
+        if (!autoJumpRetry&&!manualRetry) return false
         if (!reloadingVideo.compareAndSet(false, true)) return true
+        if(manualRetry)retriesForEpisode=0
         if (retriesForEpisode >= 2) {
             reloadingVideo.set(false)
             return false

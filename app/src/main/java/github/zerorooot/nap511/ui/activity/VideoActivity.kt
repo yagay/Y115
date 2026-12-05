@@ -47,6 +47,10 @@ import github.zerorooot.nap511.ui.activity.helper.ExoPlayerInitializer
 import github.zerorooot.nap511.ui.activity.helper.PlayerEngineBridge
 import github.zerorooot.nap511.y115.PlaybackArchivePolicy
 import github.zerorooot.nap511.y115.PlaybackArchiveDecision
+import github.zerorooot.nap511.y115.PlaybackStallMonitor
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import android.os.SystemClock
 import github.zerorooot.nap511.y115.UnifiedLog
 import github.zerorooot.nap511.ui.activity.helper.SubtitlePanelController
 import github.zerorooot.nap511.ui.activity.helper.VideoDrawerController
@@ -147,6 +151,61 @@ class VideoActivity : AppCompatActivity() {
 
     /** 移除 Snackbar 引用（用于复用原生生命周期与及时清理） */
     private var activeSnackbar: Snackbar? = null
+    private var recoverySnackbar:Snackbar?=null
+    private val stallMonitor=PlaybackStallMonitor()
+    private var monitoredEngine:ExoPlayer?=null
+    private var monitoredSource:String?=null
+    private var monitoredMode=PlaybackStallMonitor.Mode.IDLE
+    private var lastHealthLog=0L
+    private fun resetPlaybackMonitor(){
+        stallMonitor.reset();monitoredEngine=null;monitoredSource=null
+        monitoredMode=PlaybackStallMonitor.Mode.IDLE;lastHealthLog=0L
+    }
+    @OptIn(UnstableApi::class)
+    private fun checkPlaybackHealth(snapshot:PlayerEngineBridge.Snapshot?){
+        val state=viewModel.uiState.value
+        val info=state.videoInfo
+        val expected=info?.videoUrl?.ifBlank{info.downloadUrl}.orEmpty()
+        val player=snapshot?.player
+        if(player==null||snapshot.source!=expected||expected.isBlank()||state.isLoadingEpisode||
+            captchaDialog?.isShowing==true||!hasWindowFocus()||isFinishing){
+            resetPlaybackMonitor();return
+        }
+        if(monitoredEngine!==player||monitoredSource!=snapshot.source){
+            resetPlaybackMonitor();monitoredEngine=player;monitoredSource=snapshot.source
+        }
+        val mode=when{
+            !player.playWhenReady||player.playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE->PlaybackStallMonitor.Mode.IDLE
+            player.playbackState==Player.STATE_BUFFERING->PlaybackStallMonitor.Mode.BUFFERING
+            player.playbackState==Player.STATE_READY&&player.isPlaying->PlaybackStallMonitor.Mode.PLAYING
+            else->PlaybackStallMonitor.Mode.IDLE
+        }
+        val now=SystemClock.elapsedRealtime()
+        val position=player.currentPosition.coerceAtLeast(0L)
+        val counters=player.videoDecoderCounters
+        counters?.ensureUpdated()
+        val frames=counters?.renderedOutputBufferCount
+        if(mode!=monitoredMode||now-lastHealthLog>=15000){
+            monitoredMode=mode;lastHealthLog=now
+            UnifiedLog.event("player","health_"+mode.name.lowercase(java.util.Locale.ROOT),code=player.playbackState)
+            UnifiedLog.event("player","health_position_seconds",code=(position/1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            UnifiedLog.event("player","health_buffer_seconds",code=(player.totalBufferedDuration/1000).coerceIn(0,Int.MAX_VALUE.toLong()).toInt())
+            frames?.let{UnifiedLog.event("player","health_rendered_frames",code=it)}
+        }
+        val fault=stallMonitor.sample(now,mode,position,frames)?:return
+        UnifiedLog.event("player","watchdog_"+fault.name.lowercase(java.util.Locale.ROOT))
+        if(viewModel.rePlayNewVideo(position)){
+            UnifiedLog.event("player","watchdog_recover")
+        }else showPlaybackRecovery(position)
+    }
+    private fun showPlaybackRecovery(position:Long){
+        recoverySnackbar?.dismiss()
+        recoverySnackbar=Snackbar.make(videoPlayer,"播放画面或进度停滞",Snackbar.LENGTH_INDEFINITE)
+            .setAction("重新播放"){
+                resetPlaybackMonitor()
+                viewModel.rePlayNewVideo(position,manualRetry=true)
+            }.also{it.show()}
+    }
 
     private enum class OrientationState {
         PENDING,        // 等待自适应决策（首播或切集初始态）
@@ -274,6 +333,7 @@ class VideoActivity : AppCompatActivity() {
                     delay(500)
                     if(::videoPlayer.isInitialized) {
                         val snapshot=PlayerEngineBridge.current(videoPlayer)
+                        checkPlaybackHealth(snapshot)
                         recordActualPlayback(snapshot)
                         if(++ticks>=4){
                             ticks=0
@@ -411,6 +471,8 @@ class VideoActivity : AppCompatActivity() {
 
                             // 切换播放下一集/上一集视频
                             is VideoUiEvent.PlayNext -> {
+                                resetPlaybackMonitor()
+                                recoverySnackbar?.dismiss();recoverySnackbar=null
                                 if (event.isEpisodeSwitch) {
                                     // 核心切集收拢点：新剧集统一复位为 PENDING，覆盖所有切集途径
                                     currentOrientationState = OrientationState.PENDING
@@ -642,6 +704,8 @@ class VideoActivity : AppCompatActivity() {
         override fun onPrepared(url: String?, vararg objects: Any?) {
             super.onPrepared(url, *objects)
             github.zerorooot.nap511.y115.DiagnosticReport.event(this@VideoActivity,"player","prepared")
+            resetPlaybackMonitor()
+            recoverySnackbar?.dismiss();recoverySnackbar=null
             viewModel.onEpisodeLoaded()
             if(::videoDrawerController.isInitialized){
                 videoDrawerController.qualityController.prepared()
@@ -722,6 +786,8 @@ class VideoActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        resetPlaybackMonitor()
+        UnifiedLog.event("player","activity_pause")
         viewModel.stopMediaPrefetch()
         if (::videoPlayer.isInitialized) {
             if(::launchVideoParams.isInitialized)recordActualPlayback(PlayerEngineBridge.current(videoPlayer))
@@ -732,8 +798,10 @@ class VideoActivity : AppCompatActivity() {
     }
 
     override fun onResume() {
-        if (::videoPlayer.isInitialized) videoPlayer.onVideoResume()
         super.onResume()
+        resetPlaybackMonitor()
+        UnifiedLog.event("player","activity_resume")
+        if (::videoPlayer.isInitialized) videoPlayer.onVideoResume()
         findViewById<View>(R.id.video_safe_root)?.let{ViewCompat.requestApplyInsets(it)}
     }
 
@@ -808,6 +876,8 @@ class VideoActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        recoverySnackbar?.dismiss();recoverySnackbar=null
+        resetPlaybackMonitor()
         activeSnackbar?.dismiss()
         activeSnackbar = null
         captchaDialog?.dismiss()
