@@ -64,6 +64,16 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
                 val torrent=TorrentInfo(data)
                 check(torrent.isValid && torrent.numFiles() in 1..5000 && torrent.totalSize()>=0) { "种子清单无效或超过5000项" }
                 check(UserSessionManager.uid==account && !AccountRuntime.switching.get()){"账号已切换"}
+                // The info hash was checked against the exact metadata before reading file paths.
+                runCatching{
+                    val names=buildList{
+                        add(torrent.name())
+                        val files=torrent.files()
+                        for(i in 0 until torrent.numFiles())add(files.filePath(i))
+                    }
+                    SessionGuard.capture(account).requireValid()
+                    MagnetIndex.get(context).recordLtx(account,hash,names)
+                }.onFailure{UnifiedLog.event("magnet_index","ltx_metadata_failed",error=it)}
                 LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize()).also {
                     metadataCache.put(key,it.copy(bytes=it.bytes.copyOf()))
                 }
