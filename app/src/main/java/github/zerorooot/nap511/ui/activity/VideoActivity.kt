@@ -166,11 +166,11 @@ class VideoActivity : AppCompatActivity() {
         val state=viewModel.uiState.value
         val info=state.videoInfo
         val expected=info?.videoUrl?.ifBlank{info.downloadUrl}.orEmpty()
-        val player=snapshot?.player
-        if(player==null||snapshot.source!=expected||expected.isBlank()||state.isLoadingEpisode||
+        if(snapshot==null||snapshot.source!=expected||expected.isBlank()||state.isLoadingEpisode||
             captchaDialog?.isShowing==true||!hasWindowFocus()||isFinishing){
             resetPlaybackMonitor();return
         }
+        val player=snapshot.player
         if(monitoredEngine!==player||monitoredSource!=snapshot.source){
             resetPlaybackMonitor();monitoredEngine=player;monitoredSource=snapshot.source
         }
