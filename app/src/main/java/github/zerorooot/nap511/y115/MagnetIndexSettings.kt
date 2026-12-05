@@ -22,6 +22,7 @@ fun MagnetIndexSettings(){
     val context=LocalContext.current
     val index=remember(context){MagnetIndex.get(context)}
     var enabled by remember{mutableStateOf(index.enabled())}
+    var javDbBridge by remember { mutableStateOf(index.javDbBridgeEnabled()) }
     var count by remember{mutableIntStateOf(0)}
     var note by remember{mutableStateOf("")}
     var submitting by remember{mutableStateOf(false)}
@@ -60,6 +61,13 @@ fun MagnetIndexSettings(){
                 scope.launch{
                     if(value)enqueue() else withContext(Dispatchers.IO){MagnetIndexWorker.cancel(context)}
                 }
+            })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("允许 JavDB115 插件匹配已确认的磁力", Modifier.weight(1f))
+            Switch(checked = javDbBridge, enabled = enabled, onCheckedChange = {
+                javDbBridge = it
+                index.setJavDbBridgeEnabled(it)
             })
         }
         Text("只共享经核实的磁力 Hash 与状态，不共享账号凭证。后台每6小时仅复核已有目录，记录24小时过期。手动重建按历史任务扫描页数设置查询；设为0则不查询历史。",style=MaterialTheme.typography.bodySmall)

@@ -22,7 +22,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
-    <queries><package android:name="com.yagay.yprojectjav" /><package android:name="com.yagay.yjavdb" /></queries>
+    <queries><package android:name="com.yagay.javdb115" /><package android:name="com.yagay.yprojectjav" /><package android:name="com.yagay.yjavdb" /></queries>
     <application
         android:name=".NapApplication"
         android:allowBackup="true"

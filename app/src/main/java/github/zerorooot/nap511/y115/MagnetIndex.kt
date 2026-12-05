@@ -95,6 +95,25 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         }
         return rows
     }
+    /** Bounded, account-scoped read; never exports filenames or credentials. */
+    fun verifiedMatches(account: String, hashes: List<String>): Set<String> {
+        if (account.isBlank() || hashes.isEmpty()) return emptySet()
+        require(hashes.size <= 256 && hashes.all(::validHash))
+        val now = System.currentTimeMillis()
+        val placeholders = hashes.joinToString(",") { "?" }
+        val args = listOf(account, (now - MAX_AGE).toString(), now.toString()) + hashes
+        return readableDatabase.rawQuery(
+            "SELECT DISTINCT hash FROM provenance WHERE account=? AND verified>? AND verified<=? AND hash IN ($placeholders)",
+            args.toTypedArray()
+        ).use { cursor ->
+            buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+    }
+    fun javDbBridgeEnabled(): Boolean = app.getSharedPreferences(PREFS, 0).getBoolean("official_javdb", false)
+    fun setJavDbBridgeEnabled(enabled: Boolean) {
+        app.getSharedPreferences(PREFS, 0).edit().putBoolean("official_javdb", enabled).apply()
+        signal()
+    }
     fun verifiedCount(account:String,now:Long=System.currentTimeMillis()):Int{
         if(account.isBlank())return 0
         return readableDatabase.rawQuery("SELECT COUNT(DISTINCT hash) FROM provenance WHERE account=? AND verified>? AND verified<=?",

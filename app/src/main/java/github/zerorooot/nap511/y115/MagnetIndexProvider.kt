@@ -15,10 +15,18 @@ class MagnetIndexProvider:ContentProvider(){
     override fun onCreate()=true
     override fun getType(uri:Uri)="vnd.android.cursor.dir/vnd.y115.magnet"
     override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
-        require(uri.scheme=="content"&&uri.authority==MagnetIndex.URI.authority&&uri.path in setOf("/snapshot","/popup"))
+        require(uri.scheme=="content"&&uri.authority==MagnetIndex.URI.authority&&uri.path in setOf("/snapshot","/popup","/javdb-match"))
         val ctx=checkNotNull(context)
         val caller=callingPackage
         val packages=ctx.packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
+        if (uri.path == "/javdb-match") {
+            // The installed companion relays authenticated requests; never grant the host app the snapshot.
+            if (caller != "com.yagay.javdb115" || caller !in packages)
+                throw SecurityException("Unauthorized bridge")
+            val hashes = selectionArgs.orEmpty()
+            require(hashes.size <= 256 && hashes.all { it.matches(Regex("[0-9a-f]{40}")) })
+            return bridgeMatches(hashes.distinct())
+        }
         val allowed = caller == "com.yagay.yprojectjav" ||
             (caller == "com.yagay.yjavdb" && uri.path == "/snapshot")
         if(!allowed || caller !in packages)throw SecurityException("Unauthorized caller")
@@ -49,6 +57,38 @@ class MagnetIndexProvider:ContentProvider(){
             return cursor
         }finally{Binder.restoreCallingIdentity(identity)}
     }
+    private fun bridgeMatches(hashes: List<String>): Cursor {
+        val ctx = checkNotNull(context)
+        val cursor = MatrixCursor(arrayOf("hash", "status"))
+        val identity = Binder.clearCallingIdentity()
+        try {
+            val index = MagnetIndex.get(ctx)
+            if (!index.enabled() || !index.javDbBridgeEnabled()) {
+                cursor.addRow(arrayOf("", "disabled"))
+                return cursor
+            }
+            val ready = runBlocking { withTimeoutOrNull(4000) { AccountRuntime.awaitReady() } } == true
+            val account = UserSessionManager.uid
+            if (!ready || account.isBlank() || UserSessionManager.cookie.isBlank()) {
+                cursor.addRow(arrayOf("", "unavailable"))
+                return cursor
+            }
+            val session = SessionGuard.capture(account)
+            val matches = index.verifiedMatches(account, hashes)
+            session.requireValid()
+            if (!index.enabled() || !index.javDbBridgeEnabled()) {
+                cursor.addRow(arrayOf("", "disabled"))
+                return cursor
+            }
+            cursor.addRow(arrayOf("", "ready"))
+            matches.forEach { cursor.addRow(arrayOf(it, "matched")) }
+            return cursor
+        } catch (error: Exception) {
+            cursor.close()
+            throw error
+        } finally { Binder.restoreCallingIdentity(identity) }
+    }
+
     override fun insert(uri:Uri,values:ContentValues?):Uri?=throw UnsupportedOperationException()
     override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?):Int=throw UnsupportedOperationException()
     override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int=throw UnsupportedOperationException()
