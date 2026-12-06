@@ -23,6 +23,7 @@ fun MagnetIndexSettings(){
     val index=remember(context){MagnetIndex.get(context)}
     var enabled by remember{mutableStateOf(index.enabled())}
     var javDbBridge by remember { mutableStateOf(index.javDbBridgeEnabled()) }
+    var parallelism by remember{mutableIntStateOf(index.scanParallelism())}
     var count by remember{mutableIntStateOf(0)}
     var note by remember{mutableStateOf("")}
     var submitting by remember{mutableStateOf(false)}
@@ -71,6 +72,12 @@ fun MagnetIndexSettings(){
             })
         }
         Text("只共享经核实的磁力 Hash 与状态，不共享账号凭证。后台每6小时仅复核已有目录，记录24小时过期。手动重建按历史任务扫描页数设置查询；设为0则不查询历史。",style=MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("索引并发任务：$parallelism",Modifier.weight(1f))
+            TextButton(enabled=!busy&&parallelism>1,onClick={parallelism--;index.setScanParallelism(parallelism)}){Text("−")}
+            TextButton(enabled=!busy&&parallelism<IndexScanPolicy.MAX_PARALLELISM,onClick={parallelism++;index.setScanParallelism(parallelism)}){Text("+")}
+        }
+        Text("不同目录并发读取；同目录顺序分页，遇到限流自动降为单任务。",style=MaterialTheme.typography.bodySmall)
         Text("当前已核实："+(if(running&&taskProgress!=null&&taskProgress.stage.isNotBlank())taskProgress.verified else count)+" 条磁力",
             style=MaterialTheme.typography.titleSmall)
         if(enabled&&(busy||manualActive!=null)){
