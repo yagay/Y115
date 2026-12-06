@@ -22,6 +22,14 @@ fun MagnetIndexSettings(){
     val context=LocalContext.current
     val index=remember(context){MagnetIndex.get(context)}
     var enabled by remember{mutableStateOf(index.enabled())}
+    val historyPrefs=remember(context){context.getSharedPreferences("y115_cloud_history_settings",0)}
+    var cloudCount by remember{mutableIntStateOf(0)}
+    var cloudLtxCount by remember{mutableIntStateOf(0)}
+    var cloudTime by remember{mutableLongStateOf(0L)}
+    var cloudBusy by remember{mutableStateOf(false)}
+    var cloudJob by remember{mutableStateOf<kotlinx.coroutines.Job?>(null)}
+    var cloudNote by remember{mutableStateOf("")}
+
     var javDbBridge by remember { mutableStateOf(index.javDbBridgeEnabled()) }
     var incremental by remember{mutableStateOf(index.incrementalEnabled())}
     var count by remember{mutableIntStateOf(0)}
@@ -31,6 +39,31 @@ fun MagnetIndexSettings(){
     var last by remember{mutableStateOf<MagnetIndex.RebuildOutcome?>(null)}
     val scope=rememberCoroutineScope()
     val account=UserSessionManager.uid
+    var preferLocal by remember(account){mutableStateOf(index.preferLocalHistory(account))}
+    var autoCloud by remember(account){mutableStateOf(historyPrefs.getBoolean("auto_"+account,false))}
+    suspend fun refreshCloudCounts(){
+        val values=withContext(Dispatchers.IO){Triple(index.cloudHistoryCount(account),index.ltxHashes(account).size,index.historySyncTime(account))}
+        cloudCount=values.first;cloudLtxCount=values.second;cloudTime=values.third
+    }
+    LaunchedEffect(account){refreshCloudCounts()}
+    fun startCloudSync(full:Boolean){
+        if(cloudBusy||account.isBlank())return
+        cloudBusy=true;cloudNote="正在读取云下载历史"
+        cloudJob=scope.launch{
+            try{
+                check(AccountRuntime.awaitReady()){"账号尚未准备好"}
+                val access=dagger.hilt.android.EntryPointAccessors.fromApplication(context.applicationContext,CategorySettingsAccess::class.java)
+                val service=PreviewRepository(access.categoryFileRepository(),PreviewStore(context))
+                val pages=service.syncCloudHistory(account,full,allowSync={
+                    UserSessionManager.uid==account&&!DirectoryRequestGuard.blocked()&&!TransferGuard.active(context,account)
+                },onProgress={cloudNote=it})
+                cloudNote="同步完成：本次读取 $pages 页"
+            }catch(e:CancellationException){cloudNote="已暂停，已保存的记录及完整同步进度保留";throw e}
+            catch(e:Exception){cloudNote="同步中止，已保存进度："+LogSafety.errorType(e)}
+            finally{cloudBusy=false;cloudJob=null}
+            refreshCloudCounts()
+        }
+    }
     val manager=remember(context){WorkManager.getInstance(context.applicationContext)}
     val manualFlow=remember(manager){manager.getWorkInfosForUniqueWorkFlow(MagnetIndexWorker.IMMEDIATE)}
     val periodicFlow=remember(manager){manager.getWorkInfosForUniqueWorkFlow(MagnetIndexWorker.PERIODIC)}
@@ -55,6 +88,29 @@ fun MagnetIndexSettings(){
         finally{submitting=false}
     }
     Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Text("云下载历史数据库",style=MaterialTheme.typography.titleMedium)
+        Text("本地永久保存 · $cloudCount 条磁力 · LTX 索引 $cloudLtxCount 条")
+        Text(if(cloudTime==0L)"尚未手动同步" else "上次同步："+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(cloudTime)),style=MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("优先使用本地历史",Modifier.weight(1f))
+            Switch(preferLocal,{preferLocal=it;index.setPreferLocalHistory(account,it)},enabled=!cloudBusy)
+        }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("自动增量同步云历史",Modifier.weight(1f))
+            Switch(autoCloud,{value->
+                autoCloud=value;historyPrefs.edit().putBoolean("auto_"+account,value).apply()
+                CloudHistoryWorker.schedule(context,account,value)
+            },enabled=account.isNotBlank())
+        }
+        Text("普通云历史查询自动保存；删除云端任务不会删除本地记录。完整同步不扫描文件夹，增量每类最多3页。",style=MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            TextButton(enabled=!cloudBusy&&account.isNotBlank(),onClick={startCloudSync(true)}){Text("完整同步 / 继续")}
+            TextButton(enabled=!cloudBusy&&account.isNotBlank(),onClick={startCloudSync(false)}){Text("增量同步")}
+            if(cloudBusy)TextButton(onClick={cloudJob?.cancel()}){Text("暂停")}
+        }
+        if(cloudBusy)LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
+        if(cloudNote.isNotBlank())Text(cloudNote,style=MaterialTheme.typography.bodySmall)
+        HorizontalDivider()
         Text("115 磁力索引联动",style=MaterialTheme.typography.titleMedium)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("允许 YProjectJAV / YJavDB 读取资源 Hash",Modifier.weight(1f))
