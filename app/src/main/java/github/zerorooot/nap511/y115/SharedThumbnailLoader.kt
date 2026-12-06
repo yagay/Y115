@@ -108,7 +108,7 @@ object SharedThumbnailLoader {
             if(isVideo){
                 EpisodeFrameCache.find(app,item)?.let{image(it,true)?.let{return@withLock it}}
             }
-            val oldCache=getCoilCacheUrl(loader,identity)
+            val oldCache=withContext(Dispatchers.IO){getCoilCacheUrl(loader,identity)}
             oldCache?.let{image(File(it),true)?.let{return@withLock it}}
             val candidates=listOfNotNull(remote(refreshedUrls.get(key)),remote(item.thumbUrl)).distinct()
             for(url in candidates)image(url)?.let{return@withLock it}
@@ -136,7 +136,9 @@ object SharedThumbnailLoader {
             if(renderedFrame!=null){
                 val frame=withContext(Dispatchers.Main.immediate){renderedFrame()}
                 if(frame!=null){
-                    val saved=try{withContext(Dispatchers.IO){EpisodeFrameCache.save(app,item,frame,session)}}finally{frame.recycle()}
+                    val saved=try{withContext(Dispatchers.IO){EpisodeFrameCache.save(app,item,frame,session)}}
+                    catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("thumbnail","rendered_save_failed",error=e);null}
+                    finally{frame.recycle()}
                     if(saved!=null){
                         UnifiedLog.event("thumbnail","rendered_frame")
                         image(saved,true)?.let{return@withLock it}

@@ -27,10 +27,12 @@ class VideoEpisodeAdapter(
     inner class Holder(view:View):RecyclerView.ViewHolder(view){
         val cover:ComposeView=view.findViewById(R.id.episode_cover)
         val bound=mutableStateOf<VideoBean?>(null)
+        val attached=mutableStateOf(false)
         init{
+            cover.id=View.generateViewId()
             cover.setContent{
                 Nap511Theme(darkTheme=true){
-                    bound.value?.let{item->
+                    if(attached.value)bound.value?.let{item->
                         FileThumbnail(iconRes=R.drawable.ic_episode_video,modifier=Modifier.fillMaxSize(),
                             thumbUrl=item.thumbUrl.orEmpty(),cacheKey=item.fileId,pickCode=item.pickCode,isVideo=true,
                             isStar=item.isStar,videoDuration=item.time.ifBlank{item.totalSeconds.takeIf{it>0}?.let{ThumbnailPresentation.clock(it)}.orEmpty()},
@@ -69,7 +71,16 @@ class VideoEpisodeAdapter(
             if(index!=RecyclerView.NO_POSITION&&index in videos.indices)onSelected(index)
         }
     }
+    override fun onViewAttachedToWindow(holder:Holder){
+        super.onViewAttachedToWindow(holder)
+        holder.attached.value=true
+    }
+    override fun onViewDetachedFromWindow(holder:Holder){
+        holder.attached.value=false
+        super.onViewDetachedFromWindow(holder)
+    }
     override fun onViewRecycled(holder:Holder){
+        holder.attached.value=false
         holder.bound.value=null
         super.onViewRecycled(holder)
     }

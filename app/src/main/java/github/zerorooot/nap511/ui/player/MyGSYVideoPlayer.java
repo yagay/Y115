@@ -48,6 +48,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     private TextView tvDrawerTitle;
     private DrawerType mCurrentDrawerType = null;
     private OnDrawerOpenListener mOnDrawerOpenListener;
+    private Runnable mOnDrawerCloseListener;
 
     /**
      * 抽屉类型枚举：选集、倍速、画面比例、字幕、循环模式
@@ -433,6 +434,10 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
      */
     public void setOnDrawerOpenListener(OnDrawerOpenListener listener) {
         this.mOnDrawerOpenListener = listener;
+    }
+
+    public void setOnDrawerCloseListener(Runnable listener) {
+        this.mOnDrawerCloseListener = listener;
     }
 
     /**
@@ -833,6 +838,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
             layoutDrawer.setVisibility(GONE);
         }
         mCurrentDrawerType = null;
+        if (mOnDrawerCloseListener != null) mOnDrawerCloseListener.run();
     }
 
     /**

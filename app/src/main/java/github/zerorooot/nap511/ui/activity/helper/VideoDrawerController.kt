@@ -120,6 +120,9 @@ class VideoDrawerController(
         // 监听抽屉打开事件
         if (rvDrawer != null) {
             val layoutSubtitlePanel = videoPlayer.findViewById<View>(R.id.layout_subtitle_panel)
+            videoPlayer.setOnDrawerCloseListener {
+                if(rvDrawer.adapter===episodeAdapter)rvDrawer.adapter=null
+            }
             videoPlayer.setOnDrawerOpenListener { type ->
                 val rvParams = rvDrawer.layoutParams as? FrameLayout.LayoutParams
                 if (type == MyGSYVideoPlayer.DrawerType.SUBTITLE) {

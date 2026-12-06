@@ -29,7 +29,8 @@ fun SharedThumbnailImage(item:VideoBean,iconRes:Int,isVideo:Boolean,allowFrame:B
     val error by rememberUpdatedState(onLoadError)
     val capture by rememberUpdatedState(renderedFrame)
     val namespace=AccountRuntime.namespace
-    val image by produceState<Drawable?>(null,namespace,item.fileId,item.pickCode,item.thumbUrl,isVideo,allowFrame){
+    key(namespace,item.fileId,item.pickCode,item.thumbUrl,isVideo,allowFrame){
+    val image by produceState<Drawable?>(null){
         value=null
         if(item.thumbUrl.isNullOrBlank()&&!isVideo)return@produceState
         val result=try{
@@ -49,7 +50,8 @@ fun SharedThumbnailImage(item:VideoBean,iconRes:Int,isVideo:Boolean,allowFrame:B
         AndroidView(factory={ctx->ImageView(ctx).apply{scaleType=ImageView.ScaleType.CENTER_CROP}},
             modifier=Modifier.fillMaxSize(),update={view->
                 view.contentDescription=contentDescription
-                view.setImageDrawable(image)
+                view.setImageDrawable(image?.constantState?.newDrawable()?.mutate()?:image)
             })
+    }
     }
 }
