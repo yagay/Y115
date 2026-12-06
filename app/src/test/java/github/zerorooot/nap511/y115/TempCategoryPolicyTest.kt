@@ -15,13 +15,16 @@ class TempCategoryPolicyTest {
     @Test fun classifiesOnlyDisplayName(){
         assertEquals("LTX",TempCategoryPolicy.category("$link&dn=Example-%4c%54%58"))
         assertEquals("LTX",TempCategoryPolicy.category("$link&dn=Example-ltx"))
-        assertEquals("其他",TempCategoryPolicy.category("$link&dn=Example&tr=https%3A%2F%2Fltx.example"))
-        assertEquals("其他",TempCategoryPolicy.category(link))
-        assertEquals("其他",TempCategoryPolicy.category("$link&dn=%GG"))
-        assertEquals("其他",TempCategoryPolicy.category("$link&dn=LTX&dn=Other"))
+        assertEquals(TempCategoryPolicy.UNKNOWN,TempCategoryPolicy.category("$link&dn=Example&tr=https%3A%2F%2Fltx.example"))
+        assertEquals(TempCategoryPolicy.UNKNOWN,TempCategoryPolicy.category(link))
+        assertEquals(TempCategoryPolicy.UNKNOWN,TempCategoryPolicy.category("$link&dn=%GG"))
+        assertEquals(TempCategoryPolicy.UNKNOWN,TempCategoryPolicy.category("$link&dn=LTX&dn=Other"))
     }
-    @Test fun prefersResolvedName(){
+    @Test fun preservesPositiveEvidenceFromEitherName(){
         assertEquals("LTX",TempCategoryPolicy.category(link,"Example LTX"))
-        assertEquals("其他",TempCategoryPolicy.category("$link&dn=LTX","Example"))
+        assertEquals("LTX",TempCategoryPolicy.category("$link&dn=LTX","Example"))
+        assertEquals(TempCategoryPolicy.UNKNOWN,TempCategoryPolicy.category(link,"Example"))
+        assertEquals(TempCategoryPolicy.UNKNOWN,TempCategoryPolicy.category(link,"磁力 012345678901"))
+        assertEquals(TempCategoryPolicy.UNKNOWN,TempCategoryPolicy.category(link,"Y115-preview-abc"))
     }
 }
