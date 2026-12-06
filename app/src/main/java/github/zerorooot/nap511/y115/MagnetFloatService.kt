@@ -306,7 +306,13 @@ class MagnetFloatService:Service(){
                 addView(label(item.title,14f).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END})
                 addView(label(status(item),11f).apply{
                     maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
-                    setTextColor(if(item.state==MagnetQueueState.FAILED)0xFFE36B64.toInt() else if(item.pending||item.waitingCloud)0xFF518BE2.toInt() else if(dark)0xFF9AA0A6.toInt() else 0xFF666A70.toInt())
+                    setTextColor(when {
+                        item.state==MagnetQueueState.ACTION -> if(dark)0xFFFF8078.toInt() else 0xFFC62828.toInt()
+                        item.state==MagnetQueueState.FAILED -> 0xFFE36B64.toInt()
+                        item.pending||item.waitingCloud -> 0xFF518BE2.toInt()
+                        dark -> 0xFF9AA0A6.toInt()
+                        else -> 0xFF666A70.toInt()
+                    })
                 })
                 if(item.state==MagnetQueueState.RUNNING||item.waitingCloud)addView(ProgressBar(this@MagnetFloatService,null,android.R.attr.progressBarStyleHorizontal).apply{
                     val percent=item.downloadPercent
