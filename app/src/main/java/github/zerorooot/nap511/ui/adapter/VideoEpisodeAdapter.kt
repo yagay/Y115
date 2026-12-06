@@ -21,7 +21,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 class VideoEpisodeAdapter(
     private var videos:List<VideoBean>,
     private var selectedIndex:Int,
-    private val requestCover:(String)->Unit,
+    private val requestCover:(String,Boolean)->Unit,
     private val onSelected:(Int)->Unit
 ):RecyclerView.Adapter<VideoEpisodeAdapter.Holder>(){
     class Holder(view:View):RecyclerView.ViewHolder(view){
@@ -58,7 +58,8 @@ class VideoEpisodeAdapter(
         holder.position.visibility=if(seconds>0)View.VISIBLE else View.GONE
         holder.position.text=if(total>0&&percent>=100)"已播放完毕" else
             "已播放 "+clock(seconds)+(if(total>0)" · "+percent+"%" else "")
-        val coverKey=item.pickCode+"|"+item.fileId+"|"+item.thumbUrl.orEmpty()
+        val generated=github.zerorooot.nap511.y115.EpisodeFrameCache.find(holder.cover.context,item)
+        val coverKey=item.pickCode+"|"+item.fileId+"|"+item.thumbUrl.orEmpty()+"|"+generated?.absolutePath.orEmpty()
         if(holder.boundCover!=coverKey){
             holder.boundCover=coverKey
             holder.cover.dispose()
@@ -68,11 +69,11 @@ class VideoEpisodeAdapter(
             val url=raw.toHttpUrlOrNull()
             // Existing cloud file thumbnails can be HTTP or protocol-relative; try HTTPS instead.
             val remote=url?.let{if(it.isHttps)it.toString() else it.newBuilder().scheme("https").build().toString()}
-            val data=cached?:remote
+            val data=generated?:cached?.let{java.io.File(it)}?:remote
             if(data!=null){
                 holder.cover.load(data){
                     size(180,108)
-                    if(item.fileId.isNotBlank()){
+                    if(generated==null&&item.fileId.isNotBlank()){
                         memoryCacheKey(item.fileId)
                         diskCacheKey(item.fileId)
                     }
@@ -83,13 +84,13 @@ class VideoEpisodeAdapter(
                         onError={_,_->
                             if(holder.boundCover==coverKey){
                                 UnifiedLog.event("episode","cover_failed")
-                                requestCover(item.pickCode)
+                                requestCover(item.pickCode,true)
                             }
                         })
                 }
             }else{
                 UnifiedLog.event("episode","cover_missing")
-                requestCover(item.pickCode)
+                requestCover(item.pickCode,false)
             }
         }
         holder.itemView.setOnClickListener{
