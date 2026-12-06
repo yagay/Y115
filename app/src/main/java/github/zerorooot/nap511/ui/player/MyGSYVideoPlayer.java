@@ -20,8 +20,6 @@ import android.view.View;
 import android.widget.TextView;
 
 import androidx.constraintlayout.widget.ConstraintLayout;
-import androidx.constraintlayout.widget.ConstraintSet;
-import androidx.transition.TransitionManager;
 
 import com.elvishew.xlog.XLog;
 import com.shuyu.gsyvideoplayer.subtitle.GSYSubtitleStyle;
@@ -377,9 +375,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     private TextView batteryTextView;
     private TextView timeTextView;
     private View layoutStatusInfo;
-    private ConstraintLayout mLayoutBottom;
-    private ConstraintSet mBottomConstraintLand;
-    private ConstraintSet mBottomConstraintPort;
+
     public static String TAG = "MyGSYVideoPlayer";
 
     // 独立的 UI 主线程定时器，独立于 GSY 播放状态
@@ -438,7 +434,6 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         batteryTextView = findViewById(R.id.batteryTextView);
         timeTextView = findViewById(R.id.timeTextView);
         layoutStatusInfo = findViewById(R.id.layout_status_info);
-        mLayoutBottom = findViewById(R.id.layout_bottom);
 
         mMoreScale = findViewById(R.id.moreScale);
         switchSpeed = findViewById(R.id.switchSpeed);
@@ -487,13 +482,8 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
             closeDrawer.setOnClickListener(v -> hideAllDrawers());
         }
 
-        if (mLayoutBottom != null) {
-            mBottomConstraintLand = new ConstraintSet();
-            mBottomConstraintPort = new ConstraintSet();
-            mBottomConstraintLand.clone(getContext(), R.layout.video_layout_bottom_land);
-            mBottomConstraintPort.clone(getContext(), R.layout.video_layout_bottom_port);
-        }
-
+        View more = findViewById(R.id.player_more);
+        if (more != null) more.setOnClickListener(this::showPlaybackMenu);
         updateLayoutForOrientation();
     }
 
@@ -504,20 +494,42 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     }
 
     private void updateLayoutForOrientation() {
-        boolean isPortrait = getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT;
-        if (layoutStatusInfo != null) {
-            layoutStatusInfo.setVisibility(isPortrait ? GONE : VISIBLE);
-        }
-        if (mLayoutBottom != null) {
-            TransitionManager.beginDelayedTransition(mLayoutBottom);
-            if (isPortrait && mBottomConstraintPort != null) {
-                mBottomConstraintPort.applyTo(mLayoutBottom);
-                mLayoutBottom.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-            } else if (!isPortrait && mBottomConstraintLand != null) {
-                mBottomConstraintLand.applyTo(mLayoutBottom);
-                mLayoutBottom.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        // One responsive control layout for both orientations. Never reapply legacy dock constraints.
+    }
+
+    private void showPlaybackMenu(View anchor) {
+        cancelDismissControlViewTimer();
+        android.view.ContextThemeWrapper theme = new android.view.ContextThemeWrapper(
+                getContext(), androidx.appcompat.R.style.ThemeOverlay_AppCompat_Dark);
+        androidx.appcompat.widget.PopupMenu popup = new androidx.appcompat.widget.PopupMenu(theme, anchor);
+        android.view.Menu menu = popup.getMenu();
+        TextView star = findViewById(R.id.btn_star);
+        View discard = findViewById(R.id.btn_discard);
+        String starLabel = star != null && "⭐".contentEquals(star.getText()) ? "取消收藏" : "收藏";
+        menu.add(0, 1, 0, "画面比例 · " + (tvScaleVal == null ? "默认" : tvScaleVal.getText()));
+        menu.add(0, 2, 1, "循环模式 · " + (tvRepeatVal == null ? "" : tvRepeatVal.getText()));
+        menu.add(0, 3, 2, "字幕");
+        menu.add(0, 4, 3, "媒体信息");
+        menu.add(0, 5, 4, starLabel).setEnabled(star != null && star.isEnabled());
+        menu.add(0, 6, 5, "移除").setEnabled(discard != null && discard.isEnabled());
+        if (timeTextView != null && batteryTextView != null)
+            menu.add(0, 7, 6, timeTextView.getText() + "  " + batteryTextView.getText()).setEnabled(false);
+        popup.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case 1: openDrawer(DrawerType.SCALE, "画面比例"); break;
+                case 2: openDrawer(DrawerType.REPEAT, "循环模式"); break;
+                case 3: openDrawer(DrawerType.SUBTITLE, mTitleTextView.getText() + " " + CommonUtil.stringForTime(getDuration())); break;
+                case 4: openDrawer(DrawerType.MEDIA_INFO, "媒体信息"); break;
+                case 5: if (star != null && star.isEnabled()) star.performClick(); break;
+                case 6: if (discard != null && discard.isEnabled()) discard.performClick(); break;
+                default: return false;
             }
-        }
+            return true;
+        });
+        popup.setOnDismissListener(menuPopup -> {
+            if (controlsWanted && !isAnyDrawerShowing()) startDismissControlViewTimer();
+        });
+        popup.show();
     }
 
     /**
@@ -842,9 +854,9 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     public void setSpeedText(String text) {
         if (tvSpeedVal != null) {
             if ("倍速".equals(text) || "1.0X".equalsIgnoreCase(text) || "1.0".equalsIgnoreCase(text)) {
-                tvSpeedVal.setText("1.0x");
+                tvSpeedVal.setText("1x");
             } else {
-                tvSpeedVal.setText(text.toLowerCase(Locale.ROOT));
+                tvSpeedVal.setText(text.replaceAll("\\.0[xX]$", "x").toLowerCase(Locale.ROOT));
             }
         } else if (switchSpeed instanceof TextView) {
             ((TextView) switchSpeed).setText(text);
