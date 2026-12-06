@@ -14,6 +14,7 @@ import dagger.assisted.AssistedInject
 import androidx.hilt.work.HiltWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import androidx.concurrent.futures.await
@@ -41,6 +42,7 @@ class MagnetParseQueue(context:Context){
     }catch(_:Exception){emptyList()}
     private fun write(account:String,items:List<MagnetQueueItem>){
         check(prefs.edit().putString("queue_"+account,gson.toJson(items)).commit()){"磁力队列保存失败"}
+        changes.value=changes.value+1
     }
     fun items(account:String):List<MagnetQueueItem> = synchronized(lock){read(account)}
     fun enqueue(account:String,links:List<String>,dest:String,auto:Boolean):Int=synchronized(lock){
@@ -60,13 +62,14 @@ class MagnetParseQueue(context:Context){
         if(count>0)write(account,items)
         count
     }
-    fun update(account:String,item:MagnetQueueItem)=synchronized(lock){
+    fun update(account:String,item:MagnetQueueItem,expected:MagnetQueueItem?=null)=synchronized(lock){
         val items=read(account)
-        if(items.any{it.id==item.id})write(account,items.map{if(it.id==item.id)item else it})
+        val current=items.firstOrNull{it.id==item.id}
+        if(current!=null&&current!=item&&(expected==null||expected==current))write(account,items.map{if(it.id==item.id)item else it})
     }
     fun start(account:String,id:String)=synchronized(lock){
         val items=read(account)
-        write(account,items.map{if(it.id==id&&!it.pending)it.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null)else it})
+        write(account,items.map{if(it.id==id&&!it.pending)it.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null,cloudChecked=false,localConflict=false)else it})
     }
     fun remove(account:String,id:String)=synchronized(lock){
         write(account,read(account).filterNot{it.id==id&&it.state!=MagnetQueueState.RUNNING})
@@ -83,6 +86,7 @@ class MagnetParseQueue(context:Context){
     }
     companion object{
         private val lock=Any()
+        val changes=MutableStateFlow(0L)
         private fun constraints()=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         suspend fun schedule(context:Context,account:String){
             if(account.isBlank())return
@@ -136,10 +140,10 @@ class MagnetParseWorker @AssistedInject constructor(
                 try{
                     val record=store.activeRecords(account).firstOrNull{it.hash==item.hash&&it.cid==item.recordCid}
                     if(record!=null){
-                        queue.update(account,managed(item,record,service))
+                        queue.update(account,managed(item,record,service),expected=item)
                     }else if(item.state==MagnetQueueState.CLOUD){
                         val matches=service.existingTasks(account,item.hash,maxPages=maxOf(1,cfg.magnetHistoryPages))
-                        if(matches.isNotEmpty())queue.update(account,cloud(item,matches))
+                        if(matches.isNotEmpty())queue.update(account,cloud(item,matches),expected=item)
                     }
                 }catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_queue","refresh_failed",error=e)}
             }

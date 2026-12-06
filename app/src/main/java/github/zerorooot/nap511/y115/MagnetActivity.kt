@@ -29,6 +29,7 @@ import github.zerorooot.nap511.util.ConfigKeyUtil
 import github.zerorooot.nap511.util.handleText
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -140,8 +141,10 @@ class MagnetActivity : ComponentActivity() {
             // Defer workbench history and archive observation until after quick entry.
             if (!externalMode || savedInstanceState?.getString("recordCid") != null) updateRecords()
             if(externalMode&&account.isNotBlank()&&UserSessionManager.uid==account){
-                enqueueExternal(input.handleText()+pendingNewLinks)
+                val incoming=input.handleText()+pendingNewLinks
                 pendingNewLinks=emptyList();input=""
+                configReady=true
+                enqueueExternal(incoming,dest)
             }
             message = when {
                 account.isBlank() || UserSessionManager.uid != account -> "请先在主界面登录115"
@@ -198,15 +201,16 @@ class MagnetActivity : ComponentActivity() {
         val existing=input.handleText().map{MagnetIdentity.hash(it)}.toSet()
         val additions=incoming.filter{MagnetIdentity.hash(it) !in existing}
         if(configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
-            lifecycleScope.launch{enqueueExternal(incoming)}
+            lifecycleScope.launch{enqueueExternal(incoming,intent.getStringExtra("cid"))}
         }else if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{MagnetIdentity.hash(it)}.take(100)
     }
-    private suspend fun enqueueExternal(links:List<String>){
+    private suspend fun enqueueExternal(links:List<String>,targetCid:String?=null){
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         if(cfg.uid!=account||account.isBlank())return
-        val count=parseQueue.enqueue(account,links,dest,cfg.magnetAutoParse)
+        val target=targetCid?.takeIf{DirectoryScope.validId(it)}?:cfg.defaultOfflineCid.ifBlank{"0"}
+        val count=parseQueue.enqueue(account,links,target,cfg.magnetAutoParse)
         queueItems=parseQueue.items(account)
-        message=if(count>0)"已加入 $count 条磁力任务" else "磁力任务列表"
+        if(selectedQueueId==null)message=if(count>0)"已加入 $count 条磁力任务" else "磁力任务列表"
         if(queueItems.any{it.pending}||queueItems.any{it.waitingCloud}){
             try{MagnetParseQueue.schedule(applicationContext,account)}
             catch(e:CancellationException){throw e}catch(e:Exception){message="队列已保存，后台调度失败，请重试";UnifiedLog.event("magnet_queue","schedule_failed",error=e)}
@@ -251,13 +255,13 @@ class MagnetActivity : ComponentActivity() {
             }
         }
     }
-    @Composable private fun QueueList(){
+    @Composable private fun ColumnScope.QueueList(){
         val pending=queueItems.count{it.pending}
         Text("共 "+queueItems.size+" 个任务 · "+pending+" 个解析中或等待")
         if(queueItems.isEmpty())Text("打开磁力链接后自动加入列表")
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max=620.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        LazyColumn(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
             items(queueItems,key={it.id}){item->
-                Card(Modifier.fillMaxWidth(),onClick={openQueueItem(item)},enabled=!item.pending&&!busy){
+                Card(onClick={openQueueItem(item)},modifier=Modifier.fillMaxWidth(),enabled=!item.pending&&!busy){
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
                             Text(item.title,style=MaterialTheme.typography.titleSmall,maxLines=2)
@@ -370,8 +374,8 @@ class MagnetActivity : ComponentActivity() {
     private fun retryMagnet(item:PreviewRecord):String="magnet:?xt=urn:btih:"+item.hash+
         (item.magnetName?.takeIf{it.isNotBlank()}?.let{"&dn="+java.net.URLEncoder.encode(it,"UTF-8")}.orEmpty())
     private fun openRecord(item: PreviewRecord) {
-        if(externalMode)queueItems.firstOrNull{it.id==selectedQueueId&&it.hash==item.hash}?.let{entry->
-            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,recordCid=item.cid,detail="已取得任务 · 点击查看"));queueItems=parseQueue.items(account)
+        if(externalMode)parseQueue.items(account).firstOrNull{it.id==selectedQueueId&&it.hash==item.hash&&it.recordCid!=item.cid}?.let{entry->
+            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,recordCid=item.cid,detail="等待云端文件"));queueItems=parseQueue.items(account)
         }
         if(retryLink?.let{MagnetIdentity.hash(it)}!=item.hash)retryLink=retryMagnet(item)
         existingResource=null;indexedHash=null
@@ -380,6 +384,13 @@ class MagnetActivity : ComponentActivity() {
         record = item; entries = emptyList(); selected = emptySet(); overrides.clear()
         cloudState = null; lastTaskCheck = 0L
         fileSearch = ""; selectedOnly = false
+    }
+    private fun updateQueueDetail(item:PreviewRecord,detail:String){
+        if(!externalMode)return
+        parseQueue.items(account).firstOrNull{it.id==selectedQueueId&&it.hash==item.hash&&it.recordCid==item.cid}?.let{entry->
+            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,detail=detail,
+                title=item.magnetName?.takeIf{it.isNotBlank()}?.take(160)?:entry.title),expected=entry)
+        }
     }
     private suspend fun load(original: PreviewRecord, fastFirst:Boolean=false) {
         val item=store.latest(original)?:original
@@ -394,6 +405,7 @@ class MagnetActivity : ComponentActivity() {
         applySelection()
         if(fastFirst && item.oldCleanupKeys.orEmpty().isEmpty() && (!cloudLayout.classifyTemp||item.classificationVerified) && entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() &&
                 MagnetFilter.isVideo(it.file.name,it.file.isVideo==1) }) {
+            updateQueueDetail(item,"已取得文件 · 点击查看")
             message="已发现可播放的选中文件，可立即尝试播放；完整清单与任务状态将在后续刷新"
             return
         }
@@ -434,6 +446,12 @@ class MagnetActivity : ComponentActivity() {
             catch(e:Exception){UnifiedLog.event("magnet","redownload_old_cleanup_failed",error=e)}
         }
         val task = cloudState
+        updateQueueDetail(record?:item,when{
+            entries.isNotEmpty()->"已取得文件 · 点击查看"
+            task?.type==OfflineTaskType.FailedList->"云下载失败 · 点击查看"
+            task?.type==OfflineTaskType.CompletedList->"云任务完成，尚无可读取文件"
+            else->"等待云端文件"
+        })
         val status = when (task?.type) {
             OfflineTaskType.CompletedList -> "云下载完成"
             OfflineTaskType.FailedList -> "云下载失败，请检查离线任务"
@@ -774,7 +792,7 @@ class MagnetActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen() {
         LaunchedEffect(externalMode,configReady,account,resumed){
-            if(externalMode&&configReady&&account.isNotBlank()&&resumed)while(true){queueItems=parseQueue.items(account);delay(1000)}
+            if(externalMode&&configReady&&account.isNotBlank()&&resumed)MagnetParseQueue.changes.collect{queueItems=parseQueue.items(account)}
         }
         val links = remember(input) { input.handleText().filter { it.startsWith("magnet:", true) }
             .distinctBy { MagnetIdentity.hash(it).ifBlank { it } } }
@@ -817,7 +835,8 @@ class MagnetActivity : ComponentActivity() {
             Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if(externalMode&&pendingNewLinks.isNotEmpty()){
+                if(externalMode&&selectedQueueId!=null&&queueItems.isNotEmpty())Text("任务列表 · "+queueItems.size+" 个任务",style=MaterialTheme.typography.bodySmall)
+                if(externalMode&&!configReady&&pendingNewLinks.isNotEmpty()){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Text("还有 ${pendingNewLinks.size} 条新磁力",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
                         TextButton(enabled=!busy,onClick={
