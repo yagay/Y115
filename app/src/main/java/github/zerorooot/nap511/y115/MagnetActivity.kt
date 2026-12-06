@@ -141,14 +141,14 @@ class MagnetActivity : ComponentActivity() {
             // Defer workbench history and archive observation until after quick entry.
             if (!externalMode || savedInstanceState?.getString("recordCid") != null) updateRecords()
             if(externalMode&&account.isNotBlank()&&UserSessionManager.uid==account){
-                val incoming=input.handleText()+pendingNewLinks
+                val incoming=(input.handleText()+pendingNewLinks).toList()
                 pendingNewLinks=emptyList();input=""
                 configReady=true
                 enqueueExternal(incoming,dest)
             }
             message = when {
                 account.isBlank() || UserSessionManager.uid != account -> "请先在主界面登录115"
-                externalMode -> if (autoParse && autoInputArmed) "准备解析磁力…" else "请选择链接并解析"
+                externalMode -> "磁力任务列表"
                 else -> "输入磁力，或恢复之前的临时目录"
             }
             val restored = records.firstOrNull { it.cid == savedInstanceState?.getString("recordCid") }
