@@ -58,6 +58,7 @@ data class SettingUiState(
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST) val magnetCloudFirst:Boolean=true,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM) val magnetAutoConfirm:Boolean=false,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES) val magnetHistoryPages:Int=3,
+    @SerializedName(ConfigKeyUtil.Y115_MAGNET_PARALLEL) val magnetParallel:Int=3,
     @SerializedName(ConfigKeyUtil.Y115_DIR_ROOT) val magnetRootName:String="Y115",
     @SerializedName(ConfigKeyUtil.Y115_DIR_TEMP) val magnetTempName:String="临时下载",
     @SerializedName(ConfigKeyUtil.Y115_CLASSIFY_TEMP) val magnetClassifyTemp:Boolean=true,

@@ -473,7 +473,9 @@ class MagnetFloatService:Service(){
         private fun hiddenPrefs(context:Context)=context.applicationContext.getSharedPreferences("y115_magnet_float",Context.MODE_PRIVATE)
         private fun hiddenKey(account:String)="hidden_active_"+account
         private fun progressLabel(items:List<MagnetQueueItem>):String{
-            val runningTask=items.firstOrNull{it.state==MagnetQueueState.RUNNING}
+            val running=items.filter{it.state==MagnetQueueState.RUNNING}
+            if(running.size>1)return "解析"+running.size
+            val runningTask=running.firstOrNull()
             if(runningTask!=null)return if(runningTask.detail.contains("提交"))"提交" else "解析"
             val download=items.firstOrNull{it.waitingCloud}
             if(download!=null)return download.downloadPercent?.let{"$it%"}?:if(download.detail.contains("同步"))"同步" else "云端"

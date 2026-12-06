@@ -16,7 +16,8 @@ sealed interface AutoCloudResult {
     data class NeedsConfirmation(val reason:String,val category:MagnetActionReason=MagnetActionReason.UNKNOWN):AutoCloudResult
 }
 
-class PreviewRepository(private val repo: FileRepository, private val store: PreviewStore) {
+class PreviewRepository(private val repo: FileRepository, private val store: PreviewStore,
+    private val readBatch:MagnetReadBatch?=null) {
     private val cloud=CloudDirectoryManager(repo,store)
     var layout=CloudDirectoryLayout()
     private fun requireAccount(account: String) {
@@ -151,7 +152,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     suspend fun existingTasks(account:String,hash:String,activeFirst:Boolean=false,
         onProgress:(Int,Int)->Unit={_,_->},
-        maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,requireComplete:Boolean=false,includeFailed:Boolean=false):List<PreviewTaskState> {
+        maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,requireComplete:Boolean=false,includeFailed:Boolean=false,
+        allowShared:Boolean=true):List<PreviewTaskState> {
         val session=SessionGuard.capture(account)
         require(hash.matches(Regex("[0-9a-fA-F]{40}")))
         val limit=MagnetRoutePolicy.historyPageLimit(maxPages)
@@ -161,8 +163,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             return emptyList()
         }
         UnifiedLog.event("magnet","history_check_budget",code=limit)
-        val sign=repo.getOfflineSign().sign
-        check(sign.isNotBlank()) { "无法获取115签名" }
+        val shared=readBatch.takeIf{allowShared&&!requireComplete&&!includeFailed}
+        val sign=if(shared==null)repo.getOfflineSign().sign else ""
+        check(shared!=null||sign.isNotBlank()) { "无法获取115签名" }
         val matches=mutableListOf<PreviewTaskState>()
         // Active tasks first for submissions, completed tasks first for read-only discovery.
         val types=(if(activeFirst)listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList)
@@ -172,7 +175,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             var finished=false
             for(page in 1..limit) {
                 session.requireValid()
-                val result=repo.getOfflineTaskList(account,sign,page,type)
+                val result=shared?.page(type,page)?:repo.getOfflineTaskList(account,sign,page,type)
                 session.requireValid()
                 check(result.state) { "读取离线任务失败" }
                 UnifiedLog.event("magnet",if(type==OfflineTaskType.DownloadingList)"check_active_page" else "check_completed_page",code=page)
@@ -230,7 +233,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         val pending=store.pendingPlayed(account).any{p->previous.any{it.key==p.recordKey}}
         val matches=try{
-            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=if(force)maxOf(1,maxPages)else maxPages,requireComplete=previous.isNotEmpty()&&!force,includeFailed=force)
+            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=if(force)maxOf(1,maxPages)else maxPages,requireComplete=previous.isNotEmpty()&&!force,includeFailed=force,allowShared=false)
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){
             UnifiedLog.event("magnet","history_check_unconfirmed",error=e)
@@ -477,7 +480,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val entries=mutableListOf<PreviewEntry>()
         for((folder,expected) in tracked.groupBy{it.folder}){
             val epoch=MagnetIndex.epoch()
-            val actual=try{directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}}
+            val actual=try{(if(strict)directEntries(session,folder) else readBatch?.folder(folder){directEntries(session,folder)}?:directEntries(session,folder)).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}}
                 catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){
                     UnifiedLog.event("magnet","indexed_folder_unconfirmed",error=e)
@@ -533,7 +536,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         resolve("saved"){layout.manualCid.ifBlank{null}}
         for((folder,location) in folders){
             try{
-                val files=directEntries(session,folder)
+                val files=if(strict)directEntries(session,folder) else readBatch?.folder(folder){directEntries(session,folder)}?:directEntries(session,folder)
                 session.requireValid()
                 files.filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)&&MagnetFilter.isVideo(it.name,it.isVideo==1)}.forEach{file->
                     val source=evidence[file.fileId to file.pickCode]?:return@forEach
@@ -765,15 +768,16 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     suspend fun taskState(record: PreviewRecord, types: List<OfflineTaskType> = listOf(
         OfflineTaskType.DownloadingList, OfflineTaskType.CompletedList, OfflineTaskType.FailedList
-    ), maxPages: Int = 3): PreviewTaskState? {
+    ), maxPages: Int = 3, allowShared:Boolean=false): PreviewTaskState? {
         val session=SessionGuard.capture(record.account)
         if (record.hash.isBlank()) return null
-        val sign = repo.getOfflineSign().sign
-        if (sign.isBlank()) return null
+        val shared=readBatch.takeIf{allowShared}
+        val sign = if(shared==null)repo.getOfflineSign().sign else ""
+        if (shared==null&&sign.isBlank()) return null
         for (type in types) {
             for (page in 1..maxPages.coerceIn(1,20)) {
                 requireAccount(record.account)
-                val result = repo.getOfflineTaskList(record.account, sign, page, type)
+                val result = shared?.page(type,page)?:repo.getOfflineTaskList(record.account, sign, page, type)
                 session.requireValid()
                 if (!result.state) break
                 val matched = result.tasks.firstOrNull { it.infoHash.equals(record.hash,true) &&

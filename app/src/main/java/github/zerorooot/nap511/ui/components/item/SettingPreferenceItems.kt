@@ -77,8 +77,15 @@ fun LazyListScope.downloadAria2PreferenceItems(
 ) {
     item { PreferenceCategoryHeader("磁力与传输") }
     item { PreferenceItem(title="磁力过滤与临时目录",summary="管理磁力任务队列、悬浮窗授权、过滤、历史及清理",onClick={onActionClick("Y115Magnets")}) }
-    item { SwitchPreferenceItem(title="自动解析磁力",summary="外部磁力默认后台加入任务队列，按顺序自动查询；点击悬浮图标查看结果",
+    item { SwitchPreferenceItem(title="自动解析磁力",summary="外部磁力默认后台加入任务队列，按设置并行查询；点击悬浮图标查看结果",
         checked=uiState.magnetAutoParse,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_AUTO_PARSE,it)}) }
+    item { EditTextPreferenceItem(
+        title="同时解析任务数",summary="当前最多 ${uiState.magnetParallel} 个；默认3，云下载提交仍按顺序执行",
+        value=uiState.magnetParallel.toString(),label="1–5 个",isNumber=true,
+        onValueSave={value->value.toIntOrNull()?.let{
+            onSaveConfig(ConfigKeyUtil.Y115_MAGNET_PARALLEL,github.zerorooot.nap511.y115.MagnetParallelPolicy.limit(it))
+        }}
+    ) }
     item { SwitchPreferenceItem(title="优先云下载后过滤",summary="没有已有资源时优先进入115云下载流程；关闭则优先查找可在提交前过滤的种子",
         checked=uiState.magnetCloudFirst,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST,it)}) }
     item { SwitchPreferenceItem(title="自动确认云下载",summary="开启后可跳过确认弹窗并消耗离线配额；按下方页数检查，查询异常时停止",

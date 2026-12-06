@@ -13,6 +13,9 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import androidx.hilt.work.HiltWorker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -122,11 +125,20 @@ class MagnetParseQueue(context:Context){
     fun clearResolved(account:String)=synchronized(lock){
         write(account,read(account).filter{it.pending||it.waitingCloud||it.state in listOf(MagnetQueueState.MANUAL,MagnetQueueState.ACTION,MagnetQueueState.FAILED)})
     }
-    fun claim(account:String):MagnetQueueItem?=synchronized(lock){
+    // Worker-wide mutex ensures no live worker remains when interrupted claims are recovered.
+    fun recoverInterrupted(account:String)=synchronized(lock){
         val items=read(account)
-        val item=items.firstOrNull{it.pending}?:return@synchronized null
-        val active=item.copy(state=MagnetQueueState.RUNNING,detail="查询已有资源")
-        write(account,items.map{if(it.id==active.id)active else it})
+        val recovered=items.map{if(it.state==MagnetQueueState.RUNNING)it.copy(state=MagnetQueueState.QUEUED,detail="等待恢复查询")else it}
+        if(recovered!=items)write(account,recovered)
+    }
+    fun claimBatch(account:String,count:Int):List<MagnetQueueItem> =synchronized(lock){
+        val items=read(account)
+        val active=items.filter{it.state==MagnetQueueState.QUEUED}.take(MagnetParallelPolicy.limit(count))
+            .map{it.copy(state=MagnetQueueState.RUNNING,detail="查询已有资源")}
+        if(active.isNotEmpty()){
+            val byId=active.associateBy{it.id}
+            write(account,items.map{byId[it.id]?:it})
+        }
         active
     }
     companion object{
@@ -176,25 +188,43 @@ class MagnetParseWorker @AssistedInject constructor(
         if(UserSessionManager.uid!=account)return@withLock Result.success()
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         if(cfg.uid!=account||cfg.cookie.isBlank())return@withLock Result.success()
-        val service=PreviewRepository(repo,store).apply{layout=cfg.cloudLayout()}
+        val readBatch=MagnetReadBatch(repo,account)
         val start=android.os.SystemClock.elapsedRealtime()
         try{
             if(!inputData.getBoolean("refresh_only",false)){
+                queue.recoverInterrupted(account)
                 while(android.os.SystemClock.elapsedRealtime()-start<6*60*1000L){
-                    SessionGuard.capture(account).requireValid()
-                    val item=queue.claim(account)?:break
-                    try{
-                        val result=resolve(account,item,service)
-                        SessionGuard.capture(account).requireValid()
-                        queue.update(account,result)
-                    }catch(e:CancellationException){throw e}
-                    catch(e:Exception){
-                        UnifiedLog.event("magnet_queue","parse_failed",error=e)
-                        queue.update(account,item.copy(state=MagnetQueueState.FAILED,detail="解析失败，请重试"))
+                    readBatch.awaitReady()
+                    val latest=settings.settingUiStateFlow.first{it.isLoaded}
+                    check(latest.uid==account){"账号已切换"}
+                    val count=MagnetParallelPolicy.effective(latest.magnetParallel,readBatch.throttled)
+                    val batch=queue.claimBatch(account,count)
+                    if(batch.isEmpty())break
+                    UnifiedLog.event("magnet_parallel","parse_batch",code=batch.size)
+                    coroutineScope{
+                        batch.map{item->async{
+                            val service=PreviewRepository(repo,store,readBatch).apply{layout=latest.cloudLayout()}
+                            try{
+                                readBatch.awaitReady()
+                                val result=resolve(account,item,service)
+                                SessionGuard.capture(account).requireValid()
+                                queue.update(account,result)
+                            }catch(e:CancellationException){throw e}
+                            catch(e:Exception){
+                                readBatch.observe(e)
+                                UnifiedLog.event("magnet_queue","parse_failed",error=e)
+                                if(MagnetParallelPolicy.rateLimited(e))
+                                    queue.update(account,item.copy(state=MagnetQueueState.ACTION,detail="接口限流，请稍后检查",actionReason=MagnetActionReason.HISTORY_QUERY,localConflict=true))
+                                else queue.update(account,item.copy(state=MagnetQueueState.FAILED,detail="解析失败，请重试"))
+                            }
+                        }}.awaitAll()
                     }
                 }
                 if(queue.items(account).any{it.pending})return@withLock Result.retry()
             }
+            // Fresh shared snapshot for progress refresh; no stale pre-submission pages.
+            val refreshBatch=MagnetReadBatch(repo,account)
+            val service=PreviewRepository(repo,store,refreshBatch).apply{layout=cfg.cloudLayout()}
             val now=System.currentTimeMillis()
             val visibleRefresh=inputData.getBoolean("visible_refresh",false)
             for(item in queue.items(account).filter{it.needsRefresh&&(MagnetTitlePolicy.refreshDue(it.waitingCloud,it.titleEvidence.rank,it.refreshChecks,it.lastRefresh,now)||
@@ -227,7 +257,7 @@ class MagnetParseWorker @AssistedInject constructor(
     private suspend fun managed(item:MagnetQueueItem,record:PreviewRecord,service:PreviewRepository):MagnetQueueItem{
         val scan=service.scan(record,stopWhen={it.file.pickCode.isNotBlank()&&MagnetFilter.isVideo(it.file.name,it.file.isVideo==1)})
         val state=if(item.pending||scan.files.none{it.file.pickCode.isNotBlank()}||item.titleEvidence.rank<MagnetTitlePolicy.CLOUD||item.waitingCloud)
-            try{service.taskState(record)}catch(e:CancellationException){throw e}catch(_:Exception){null}else null
+            try{service.taskState(record,allowShared=true)}catch(e:CancellationException){throw e}catch(_:Exception){null}else null
         val readable=scan.files.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}
         // Sometimes the cloud returns a distinct output directory. Only read it through exact task verification.
         if(!readable&&state?.type==OfflineTaskType.CompletedList&&state.task.fileId!=record.cid&&
@@ -286,7 +316,18 @@ class MagnetParseWorker @AssistedInject constructor(
                 is AutoCloudResult.NeedsConfirmation->item.copy(state=MagnetQueueState.ACTION,detail=result.reason,localConflict=true,actionReason=result.category)
             }
         }
-        if(MagnetRoutePolicy.directCloud(cfg.magnetCloudFirst,cfg.magnetAutoConfirm))return submit()
+        if(MagnetRoutePolicy.directCloud(cfg.magnetCloudFirst,cfg.magnetAutoConfirm)){
+            // Share positive discovery across hashes, but never authorize a write using a cached absence.
+            if(store.activeRecords(account).none{it.hash==item.hash}&&cfg.magnetHistoryPages>0){
+                val matches=try{service.existingTasks(account,item.hash,activeFirst=true,maxPages=cfg.magnetHistoryPages)}
+                catch(e:CancellationException){throw e}catch(e:Exception){
+                    UnifiedLog.event("magnet_parallel","preflight_unconfirmed",error=e)
+                    return item.copy(state=MagnetQueueState.ACTION,detail="历史查询未完成",localConflict=true,actionReason=MagnetActionReason.HISTORY_QUERY)
+                }
+                if(matches.isNotEmpty())return cloud(item,matches,service)
+            }
+            return submit()
+        }
         return when(val result=MagnetLookup(applicationContext,repo,store,service).find(account,item.link,item.dest,cfg.magnetCloudFirst,cfg.magnetHistoryPages)){
             is MagnetLookupResult.Managed->managed(item,result.record,service)
             is MagnetLookupResult.Cloud->cloud(item,result.tasks,service)

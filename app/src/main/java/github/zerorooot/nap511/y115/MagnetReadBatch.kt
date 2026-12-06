@@ -1,0 +1,72 @@
+package github.zerorooot.nap511.y115
+
+import android.os.SystemClock
+import github.zerorooot.nap511.data.model.FileBean
+import github.zerorooot.nap511.data.model.OfflineInfo
+import github.zerorooot.nap511.data.model.OfflineTaskType
+import github.zerorooot.nap511.data.repository.FileRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Short-lived shared read-only cache for one worker run/account. Never use for mutation authorization. */
+class MagnetReadBatch(private val repo:FileRepository,private val account:String){
+    private val session=SessionGuard.capture(account)
+    private val historyLock=Mutex()
+    private val folderLocks=Array(4){Mutex()}
+    private val folderCache=android.util.LruCache<String,Timed<List<FileBean>>>(12)
+    private val historyCache=android.util.LruCache<String,Timed<OfflineInfo>>(100)
+    private data class Timed<T>(val value:T,val at:Long)
+    private var sign:Timed<String>?=null
+    @Volatile private var retryAt=0L
+    @Volatile var throttled=false
+        private set
+    private fun now()=SystemClock.elapsedRealtime()
+    fun observe(error:Throwable){
+        if(MagnetParallelPolicy.rateLimited(error)){
+            throttled=true
+            retryAt=now()+15000
+            UnifiedLog.event("magnet_parallel","rate_limit_reduce_to_one",error=error)
+        }
+    }
+    suspend fun awaitReady(){
+        while(retryAt>now())delay((retryAt-now()).coerceAtLeast(1))
+        session.requireValid()
+    }
+    private suspend fun <T> read(call:suspend ()->T):T{
+        awaitReady()
+        return try{call().also{session.requireValid()}}catch(e:CancellationException){throw e}
+        catch(e:Exception){observe(e);throw e}
+    }
+    suspend fun page(type:OfflineTaskType,page:Int):OfflineInfo=historyLock.withLock{
+        session.requireValid()
+        val key=type.name+":"+page
+        val ttl=if(type==OfflineTaskType.DownloadingList)10000L else 30000L
+        historyCache.get(key)?.takeIf{now()-it.at<ttl}?.let{
+            UnifiedLog.event("magnet_parallel","history_page_hit")
+            return@withLock it.value
+        }
+        val token=sign?.takeIf{now()-it.at<30000L}?.value?:read{repo.getOfflineSign().sign}.also{
+            check(it.isNotBlank()){"无法获取115签名"}
+            sign=Timed(it,now())
+        }
+        val response=read{repo.getOfflineTaskList(account,token,page,type)}
+        if(response.state){
+            historyCache.put(key,Timed(response,now()))
+        }else sign=null
+        UnifiedLog.event("magnet_parallel","history_page_fetch",code=page)
+        response
+    }
+    suspend fun folder(cid:String,load:suspend ()->List<FileBean>):List<FileBean>{
+        val lock=folderLocks[(cid.hashCode() and Int.MAX_VALUE)%folderLocks.size]
+        return lock.withLock{
+            session.requireValid()
+            folderCache.get(cid)?.takeIf{now()-it.at<10000L}?.let{
+                UnifiedLog.event("magnet_parallel","folder_hit")
+                return@withLock it.value
+            }
+            read(load).also{folderCache.put(cid,Timed(it,now()))}
+        }
+    }
+}

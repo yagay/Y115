@@ -146,6 +146,7 @@ class DataStoreSettingsRepository @Inject constructor(
                 magnetCloudFirst = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST)] ?: default.magnetCloudFirst,
                 magnetAutoConfirm = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM)] ?: default.magnetAutoConfirm,
                 magnetHistoryPages = github.zerorooot.nap511.y115.MagnetRoutePolicy.historyPageLimit(pref[intPreferencesKey(ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES)] ?: default.magnetHistoryPages),
+                magnetParallel = github.zerorooot.nap511.y115.MagnetParallelPolicy.limit(pref[intPreferencesKey(ConfigKeyUtil.Y115_MAGNET_PARALLEL)] ?: default.magnetParallel),
                 magnetRootName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_ROOT)] ?: default.magnetRootName,
                 magnetTempName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_TEMP)] ?: default.magnetTempName,
                 magnetClassifyTemp = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_CLASSIFY_TEMP)] ?: default.magnetClassifyTemp,
