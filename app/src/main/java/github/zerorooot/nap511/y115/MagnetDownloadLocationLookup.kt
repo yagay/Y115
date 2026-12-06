@@ -7,7 +7,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 data class MagnetDownloadLocation(val cid:String,val path:String,val status:String,val files:List<String>)
 data class MagnetDownloadLocations(val locations:List<MagnetDownloadLocation>,val unverified:Int,
-    val limited:Boolean,val historyDisabled:Boolean)
+    val limited:Boolean,val historyDisabled:Boolean,val tasks:List<PreviewTaskState> = emptyList(),
+    val historyQueryFailed:Boolean=false)
 
 /** Read-only evidence lookup for confirmation. Never submit, move, delete or create cloud files. */
 class MagnetDownloadLocationLookup(private val repo:FileRepository,private val store:PreviewStore,
@@ -20,6 +21,8 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
         var limited=false
         val historyDisabled=historyPages==0
         val checked=mutableSetOf<String>()
+        var matchedTasks=emptyList<PreviewTaskState>()
+        var historyQueryFailed=false
         suspend fun read(cid:String,record:PreviewRecord?=null,expected:List<MagnetIndex.IndexedFile> = emptyList(),completed:Boolean=false){
             if(!DirectoryScope.validId(cid)||cid=="0"){unverified++;return}
             if(cid in checked)return
@@ -87,14 +90,14 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
             for(record in store.records(account).filter{it.hash.equals(hash,true)})read(record.cid,record=record)
             if(!historyDisabled){
                 try{
-                    val tasks=previews.existingTasks(account,hash,maxPages=historyPages)
-                    for(task in tasks.filter{it.type==OfflineTaskType.CompletedList&&it.task.status==2}){
+                    matchedTasks=previews.existingTasks(account,hash,maxPages=historyPages)
+                    for(task in matchedTasks.filter{it.type==OfflineTaskType.CompletedList&&it.task.status==2}){
                         read(task.task.fileId,completed=true)
                     }
                     // History inspection is bounded by the user's existing setting.
                     limited=true
                 }catch(e:CancellationException){throw e}catch(e:Exception){
-                    limited=true
+                    limited=true;historyQueryFailed=true
                     UnifiedLog.event("magnet_location","history_unverified",error=e)
                 }
             }
@@ -103,6 +106,6 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
         session.requireValid()
         if(!finished)limited=true
         UnifiedLog.event("magnet_location","verified_locations",code=locations.size)
-        return MagnetDownloadLocations(locations.values.toList(),unverified,limited,historyDisabled)
+        return MagnetDownloadLocations(locations.values.toList(),unverified,limited,historyDisabled,matchedTasks,historyQueryFailed||!finished&&!historyDisabled)
     }
 }

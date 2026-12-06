@@ -1,0 +1,21 @@
+package github.zerorooot.nap511.y115
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class MagnetQueuePresentationTest {
+    private fun item(state:MagnetQueueState,detail:String="",reason:MagnetActionReason?=null)=
+        MagnetQueueItem("id","link","hash","title","0",state,detail,actionReason=reason)
+    @Test fun typedActionReasons(){
+        assertEquals(MagnetActionReason.HISTORY_LOCATION,MagnetQueuePresentation.unresolvedReason(true,true,3))
+        assertEquals(MagnetActionReason.HISTORY_QUERY,MagnetQueuePresentation.unresolvedReason(false,false,3))
+        assertEquals(MagnetActionReason.HISTORY_DISABLED,MagnetQueuePresentation.unresolvedReason(true,false,0))
+        assertEquals(MagnetActionReason.NO_RESOURCE,MagnetQueuePresentation.unresolvedReason(true,false,3))
+    }
+    @Test fun tonesDistinguishEvidenceAndWaiting(){
+        assertEquals(MagnetStatusTone.SUCCESS,MagnetQueuePresentation.tone(item(MagnetQueueState.CLOUD,"已有云资源 · 点击查看")))
+        assertEquals(MagnetStatusTone.WORKING,MagnetQueuePresentation.tone(item(MagnetQueueState.CLOUD,"云任务完成，等待文件同步")))
+        assertEquals(MagnetStatusTone.ERROR,MagnetQueuePresentation.tone(item(MagnetQueueState.ACTION,reason=MagnetActionReason.HISTORY_LOCATION)))
+        assertEquals(MagnetStatusTone.WARNING,MagnetQueuePresentation.tone(item(MagnetQueueState.ACTION,reason=MagnetActionReason.NO_RESOURCE)))
+    }
+}

@@ -13,7 +13,7 @@ data class PreviewTaskState(val task: OfflineTask, val type: OfflineTaskType, va
 sealed interface AutoCloudResult {
     data class Managed(val record:PreviewRecord,val newlySubmitted:Boolean):AutoCloudResult
     data class Existing(val tasks:List<PreviewTaskState>):AutoCloudResult
-    data class NeedsConfirmation(val reason:String):AutoCloudResult
+    data class NeedsConfirmation(val reason:String,val category:MagnetActionReason=MagnetActionReason.UNKNOWN):AutoCloudResult
 }
 
 class PreviewRepository(private val repo: FileRepository, private val store: PreviewStore) {
@@ -234,19 +234,19 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){
             UnifiedLog.event("magnet","history_check_unconfirmed",error=e)
-            if(!force)return@withLock AutoCloudResult.NeedsConfirmation("云端任务检查未完成，可手动确认重新下载")
+            if(!force)return@withLock AutoCloudResult.NeedsConfirmation("云端任务检查未完成，可手动确认重新下载",MagnetActionReason.HISTORY_QUERY)
             emptyList()
         }
         session.requireValid()
         if(matches.isNotEmpty()&&!force)return@withLock AutoCloudResult.Existing(matches)
         if(previous.isNotEmpty()&&!force&&allMissing){
             try{
-                if(scanIndexed(account,hash,strict=true).isNotEmpty())return@withLock AutoCloudResult.NeedsConfirmation("已恢复归档关联，请重新查询已有文件")
+                if(scanIndexed(account,hash,strict=true).isNotEmpty())return@withLock AutoCloudResult.NeedsConfirmation("已恢复归档关联，请重新查询已有文件",MagnetActionReason.ARCHIVE_RECOVERY)
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){return@withLock AutoCloudResult.NeedsConfirmation("归档目录检查未完成，可手动确认重新下载")}
+            catch(e:Exception){return@withLock AutoCloudResult.NeedsConfirmation("归档目录检查未完成，可手动确认重新下载",MagnetActionReason.HISTORY_QUERY)}
         }
         if(previous.isNotEmpty()&&!MagnetRoutePolicy.mayReplaceHistory(force,allMissing,true,pending))
-            return@withLock AutoCloudResult.NeedsConfirmation("旧目录无法确认，可检查网盘或明确重新下载")
+            return@withLock AutoCloudResult.NeedsConfirmation("旧目录无法确认，可检查网盘或明确重新下载",MagnetActionReason.HISTORY_LOCATION)
         // A previous explicit submission may have succeeded despite a lost response. Recover only its exact new destination.
         if(force){
             val pendingFresh=store.records(account).filter{it.hash==hash&&it.freshDownload&&!it.submitted&&it.superseded}
@@ -261,7 +261,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }
         }
         if(force&&matches.any{it.type==OfflineTaskType.DownloadingList})
-            return@withLock AutoCloudResult.NeedsConfirmation("同一磁力正在云端下载，请等任务结束后再重新下载；不会取消正在下载的任务")
+            return@withLock AutoCloudResult.NeedsConfirmation("同一磁力正在云端下载，请等任务结束后再重新下载；不会取消正在下载的任务",MagnetActionReason.ACTIVE_CLOUD)
         UnifiedLog.event("magnet",if(force)"history_manual_replace" else if(previous.isNotEmpty())"history_auto_replace" else "auto_cloud_history_policy_satisfied")
         val knownName=resolvedName?.takeIf{it.isNotBlank()}
             ?: matches.mapNotNull{it.task.name.takeIf{n->n.isNotBlank()}}.distinct().singleOrNull()

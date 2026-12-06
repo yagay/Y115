@@ -248,13 +248,7 @@ class MagnetFloatService:Service(){
         gravity=Gravity.CENTER;setPadding(dp(8),dp(6),dp(8),dp(6));minHeight=dp(36)
         isClickable=true;setOnClickListener{action()}
     }
-    private fun status(item:MagnetQueueItem)=when(item.state){
-        MagnetQueueState.MANUAL->"待解析 · 点击开始"
-        MagnetQueueState.QUEUED->"等待解析"
-        MagnetQueueState.RUNNING->"解析中 · "+item.detail
-        MagnetQueueState.FAILED->"解析失败 · 点击重试"
-        else->item.detail+(item.downloadPercent?.let{" · $it%"}.orEmpty())
-    }
+    private fun status(item:MagnetQueueItem)=MagnetQueuePresentation.label(item)
     private fun scheduleQueue(){
         val uid=account
         scope.launch{
@@ -306,13 +300,7 @@ class MagnetFloatService:Service(){
                 addView(label(item.title,14f).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END})
                 addView(label(status(item),11f).apply{
                     maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
-                    setTextColor(when {
-                        item.state==MagnetQueueState.ACTION -> if(dark)0xFFFF8078.toInt() else 0xFFC62828.toInt()
-                        item.state==MagnetQueueState.FAILED -> 0xFFE36B64.toInt()
-                        item.pending||item.waitingCloud -> 0xFF518BE2.toInt()
-                        dark -> 0xFF9AA0A6.toInt()
-                        else -> 0xFF666A70.toInt()
-                    })
+                    setTextColor(MagnetQueuePresentation.color(MagnetQueuePresentation.tone(item),dark))
                 })
                 if(item.state==MagnetQueueState.RUNNING||item.waitingCloud)addView(ProgressBar(this@MagnetFloatService,null,android.R.attr.progressBarStyleHorizontal).apply{
                     val percent=item.downloadPercent

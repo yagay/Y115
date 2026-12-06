@@ -268,7 +268,7 @@ class MagnetActivity : ComponentActivity() {
             val cfg=settings.settingUiStateFlow.first{it.isLoaded}
             cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
             dest=item.dest;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm;historyPages=cfg.magnetHistoryPages
-            message=item.detail
+            message=if(item.state==MagnetQueueState.ACTION)MagnetQueuePresentation.label(item) else item.detail
             when(item.state){
                 MagnetQueueState.MANAGED->{
                     val current=store.records(account).firstOrNull{it.cid==item.recordCid&&it.hash==item.hash}
@@ -301,13 +301,9 @@ class MagnetActivity : ComponentActivity() {
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
                             Text(item.title,style=MaterialTheme.typography.titleSmall,maxLines=2)
-                            Text(when(item.state){
-                                MagnetQueueState.MANUAL->"待解析 · 点击开始"
-                                MagnetQueueState.QUEUED->"等待解析"
-                                MagnetQueueState.RUNNING->"解析中 · "+item.detail
-                                MagnetQueueState.FAILED->"解析失败 · 点击重试"
-                                else->item.detail+(item.downloadPercent?.let{" · $it%"}.orEmpty())
-                            },style=MaterialTheme.typography.bodySmall)
+                            Text(MagnetQueuePresentation.label(item),style=MaterialTheme.typography.bodySmall,
+                                color=androidx.compose.ui.graphics.Color(MagnetQueuePresentation.color(
+                                    MagnetQueuePresentation.tone(item),androidx.compose.foundation.isSystemInDarkTheme())))
                             if(item.state==MagnetQueueState.RUNNING||item.waitingCloud){
                                 val percent=item.downloadPercent
                                 if(percent==null)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=4.dp))
@@ -686,7 +682,7 @@ class MagnetActivity : ComponentActivity() {
     }
     private suspend fun openExisting(item:PreviewTaskState){
         val scan=service.scanExisting(account,item)
-        check(scan.files.isNotEmpty()){"已有任务目录未返回可读取文件"}
+        check(scan.files.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}){"已有任务目录未返回可读取文件"}
         val sameResource=existingResource?.task?.let{it.infoHash==item.task.infoHash&&it.fileId==item.task.fileId}==true
         record=null;existingResource=item;indexedHash=null;cloudState=null
         if(!sameResource){overrides.clear();fileSearch="";selectedOnly=false}
@@ -844,9 +840,56 @@ class MagnetActivity : ComponentActivity() {
         val uid=account
         locationHash=hash;downloadLocations=null
         val result=MagnetDownloadLocationLookup(repo,store,service).find(uid,hash,historyPages)
-        if(account==uid&&UserSessionManager.uid==uid&&locationHash==hash){
-            downloadLocations=result
+        if(account!=uid||UserSessionManager.uid!=uid||locationHash!=hash)return
+        downloadLocations=result
+        val selectedId=selectedQueueId
+        val current=parseQueue.items(uid).firstOrNull{it.id==selectedId&&it.hash==hash&&it.state==MagnetQueueState.ACTION}?:return
+        // A location or old task record alone is not proof of a readable resource.
+        // Reuse the existing identity-verified read-only resource paths.
+        val recovered=withTimeoutOrNull(15000L){
+            try{
+                if(openIndexed(hash)){
+                    unresolvedLink=null;localConflict=false
+                    parseQueue.items(uid).firstOrNull{it.id==selectedId&&it.hash==hash&&it.state==MagnetQueueState.ACTION}?.let{latest->
+                        parseQueue.update(uid,latest.copy(state=MagnetQueueState.INDEXED,detail="已有索引资源 · 点击查看",
+                            recordCid=null,cloudTasks=null,actionReason=null,localConflict=false,cloudChecked=true),expected=latest)
+                    }
+                    queueItems=parseQueue.items(uid)
+                    return@withTimeoutOrNull true
+                }
+            }catch(e:CancellationException){throw e}catch(e:Exception){
+                UnifiedLog.event("magnet_location","indexed_recheck_failed",error=e)
+            }
+            for(task in result.tasks.filter{MagnetRoutePolicy.readableTask(it.type==OfflineTaskType.CompletedList,it.task.status,it.task.fileId)}.take(3)){
+                try{
+                    openExisting(task)
+                    unresolvedLink=null;localConflict=false
+                    parseQueue.items(uid).firstOrNull{it.id==selectedId&&it.hash==hash&&it.state==MagnetQueueState.ACTION}?.let{latest->
+                        parseQueue.update(uid,latest.copy(state=MagnetQueueState.CLOUD,detail="已有云资源 · 点击查看",
+                            recordCid=null,cloudTasks=listOf(task),actionReason=null,localConflict=false,cloudChecked=true),expected=latest)
+                    }
+                    queueItems=parseQueue.items(uid)
+                    return@withTimeoutOrNull true
+                }catch(e:CancellationException){throw e}catch(e:Exception){
+                    UnifiedLog.event("magnet_location","cloud_recheck_failed",error=e)
+                }
+            }
+            false
+        }?:false
+        if(recovered)return
+        if(account!=uid||UserSessionManager.uid!=uid||locationHash!=hash)return
+        // Preserve the original blocking reason unless new evidence makes it more precise.
+        val reason=when{
+            result.tasks.any{it.type==OfflineTaskType.DownloadingList}->MagnetActionReason.ACTIVE_CLOUD
+            result.unverified>0||result.tasks.any{it.type==OfflineTaskType.CompletedList}->MagnetActionReason.HISTORY_LOCATION
+            result.historyQueryFailed->MagnetActionReason.HISTORY_QUERY
+            else->MagnetQueuePresentation.reason(current)
         }
+        parseQueue.items(uid).firstOrNull{it.id==selectedId&&it.hash==hash&&it.state==MagnetQueueState.ACTION}?.let{latest->
+            parseQueue.update(uid,latest.copy(actionReason=reason,detail=MagnetQueuePresentation.actionLabel(reason)),expected=latest)
+        }
+        queueItems=parseQueue.items(uid)
+        message=MagnetQueuePresentation.actionLabel(reason)
     }
     private fun openDownloadLocation(cid:String){
         if(account.isBlank()||UserSessionManager.uid!=account||!DirectoryScope.validId(cid))return

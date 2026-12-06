@@ -27,7 +27,8 @@ data class MagnetQueueItem(
     val dest:String,val state:MagnetQueueState,val detail:String="",
     val recordCid:String?=null,val cloudTasks:List<PreviewTaskState>?=null,
     val seed:TorrentFileBean?=null,val cloudChecked:Boolean=false,val localConflict:Boolean=false,
-    val titleRank:Int=0,val lastRefresh:Long=0,val refreshChecks:Int=0,val progressPercent:Int?=null
+    val titleRank:Int=0,val lastRefresh:Long=0,val refreshChecks:Int=0,val progressPercent:Int?=null,
+    val actionReason:MagnetActionReason?=null
 ){
     val pending get()=state==MagnetQueueState.QUEUED||state==MagnetQueueState.RUNNING
     val waitingCloud get()=(state==MagnetQueueState.MANAGED||state==MagnetQueueState.CLOUD)&&
@@ -107,7 +108,7 @@ class MagnetParseQueue(context:Context){
     }
     fun start(account:String,id:String)=synchronized(lock){
         val items=read(account)
-        write(account,items.map{if(it.id==id&&!it.pending)it.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null,cloudChecked=false,localConflict=false,lastRefresh=0,refreshChecks=0,progressPercent=null)else it})
+        write(account,items.map{if(it.id==id&&!it.pending)it.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null,cloudChecked=false,localConflict=false,lastRefresh=0,refreshChecks=0,progressPercent=null,actionReason=null)else it})
     }
     fun remove(account:String,id:String)=synchronized(lock){
         write(account,read(account).filterNot{it.id==id&&it.state!=MagnetQueueState.RUNNING})
@@ -282,7 +283,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 })){
                 is AutoCloudResult.Managed->managed(item,result.record,service)
                 is AutoCloudResult.Existing->cloud(item,result.tasks,service)
-                is AutoCloudResult.NeedsConfirmation->item.copy(state=MagnetQueueState.ACTION,detail="需要确认 · 点击处理",localConflict=true)
+                is AutoCloudResult.NeedsConfirmation->item.copy(state=MagnetQueueState.ACTION,detail=result.reason,localConflict=true,actionReason=result.category)
             }
         }
         if(MagnetRoutePolicy.directCloud(cfg.magnetCloudFirst,cfg.magnetAutoConfirm))return submit()
@@ -292,8 +293,9 @@ class MagnetParseWorker @AssistedInject constructor(
             is MagnetLookupResult.Seed->item.copy(state=MagnetQueueState.SEED,seed=result.bean,detail="种子清单已解析 · 点击查看").named(seedName=result.bean.torrentName)
             is MagnetLookupResult.Local->item.copy(state=MagnetQueueState.LOCAL,detail="已取得种子元数据 · 点击查看").named(seedName=result.metadata.name)
             is MagnetLookupResult.Unresolved->item.copy(state=MagnetQueueState.ACTION,
-                detail=if(result.cloudChecked&&!result.localConflict)"等待选择解析方式 / 云下载" else "需要确认或重试",
-                cloudChecked=result.cloudChecked,localConflict=result.localConflict)
+                detail=MagnetQueuePresentation.actionLabel(MagnetQueuePresentation.unresolvedReason(result.cloudChecked,result.localConflict,cfg.magnetHistoryPages)),
+                cloudChecked=result.cloudChecked,localConflict=result.localConflict,
+                actionReason=MagnetQueuePresentation.unresolvedReason(result.cloudChecked,result.localConflict,cfg.magnetHistoryPages))
         }
     }
     companion object{private val mutex=Mutex()}
