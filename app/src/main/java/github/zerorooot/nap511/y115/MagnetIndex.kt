@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /** Persistent provenance, scoped to the active account. Only verified cloud files are exported. */
-class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 3) {
+class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 4) {
     data class IndexedFile(val hash:String,val source:String,val folder:String,val fileId:String,val pickCode:String,val location:String)
     data class Status(val hash:String,val location:String,val verifiedAt:Long)
     override fun onCreate(db: SQLiteDatabase) {
@@ -19,11 +19,13 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         db.execSQL("CREATE INDEX provenance_source ON provenance(account,source)")
         createLtxTable(db)
         createHistoryTable(db)
+        createReverseTable(db)
     }
     private fun createLtxTable(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS ltx_evidence(account TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(account,hash))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion:Int, newVersion:Int) {
+        if(oldVersion<4)createReverseTable(db)
         if(oldVersion<2)createLtxTable(db)
         if(oldVersion<3){
             createHistoryTable(db)
@@ -136,6 +138,36 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         }finally{db.endTransaction()}
         signal()
     }
+    private fun createReverseTable(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS reverse_task(account TEXT NOT NULL, resource TEXT NOT NULL, hash TEXT NOT NULL, name TEXT, PRIMARY KEY(account,resource,hash))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS provenance_file ON provenance(account,file_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS provenance_pick ON provenance(account,pick_code)")
+    }
+    data class ReverseTask(val hash:String,val name:String?)
+    /** Historical identity, independent of freshness and never a proof of a live file. */
+    fun rememberReverseTask(account:String,id:String,hash:String,name:String?){
+        if(account.isBlank()||!DirectoryScope.validId(id)||id=="0"||!validHash(hash))return
+        val values=ContentValues().apply{
+            put("account",account);put("resource",id);put("hash",hash);put("name",MagnetTitlePolicy.valid(hash,name))
+        }
+        writableDatabase.insertWithOnConflict("reverse_task",null,values,SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    fun reverseTasks(account:String,id:String):List<ReverseTask>{
+        if(account.isBlank()||!DirectoryScope.validId(id)||id=="0")return emptyList()
+        return readableDatabase.rawQuery("SELECT hash,name FROM reverse_task WHERE account=? AND resource=?",arrayOf(account,id)).use{c->
+            buildList{while(c.moveToNext())add(ReverseTask(c.getString(0),c.getString(1)))}
+        }
+    }
+    fun reverseHashes(account:String,id:String,isFolder:Boolean,pickCode:String=""):Set<String>{
+        if(account.isBlank()||!DirectoryScope.validId(id)||id=="0")return emptySet()
+        val sql=if(isFolder)"SELECT DISTINCT hash FROM provenance WHERE account=? AND (source=? OR folder=?)"
+            else if(pickCode.isNotBlank())"SELECT DISTINCT hash FROM provenance WHERE account=? AND file_id=? AND pick_code=?"
+            else "SELECT DISTINCT hash FROM provenance WHERE account=? AND file_id=?"
+        val args=if(isFolder)arrayOf(account,id,id)else if(pickCode.isNotBlank())arrayOf(account,id,pickCode)else arrayOf(account,id)
+        return readableDatabase.rawQuery(sql,args).use{c->buildSet{while(c.moveToNext())c.getString(0).takeIf(::validHash)?.let{add(it)}}}
+    }
+    fun hasLtx(account:String,hash:String):Boolean=validHash(hash)&&readableDatabase.rawQuery(
+        "SELECT 1 FROM ltx_evidence WHERE account=? AND hash=? LIMIT 1",arrayOf(account,hash)).use{it.moveToFirst()}
     fun tracked(account:String,location:String,hash:String?=null):List<IndexedFile>{
         val rows=mutableListOf<IndexedFile>()
         val sql="SELECT hash,source,folder,file_id,pick_code,location FROM provenance WHERE account=? AND location=?"
