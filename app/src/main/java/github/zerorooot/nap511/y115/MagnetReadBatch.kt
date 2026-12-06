@@ -15,7 +15,7 @@ class MagnetReadBatch(private val repo:FileRepository,private val account:String
     private val session=SessionGuard.capture(account)
     private val historyLock=Mutex()
     private val folderLocks=Array(4){Mutex()}
-    private val folderCache=android.util.LruCache<String,Timed<List<FileBean>>>(12)
+    private val folderCache=android.util.LruCache<String,Timed<List<FileBean>>>(32)
     private val historyCache=android.util.LruCache<String,Timed<OfflineInfo>>(100)
     private data class Timed<T>(val value:T,val at:Long)
     private var sign:Timed<String>?=null
@@ -62,11 +62,12 @@ class MagnetReadBatch(private val repo:FileRepository,private val account:String
         val lock=folderLocks[(cid.hashCode() and Int.MAX_VALUE)%folderLocks.size]
         return lock.withLock{
             session.requireValid()
-            folderCache.get(cid)?.takeIf{now()-it.at<10000L}?.let{
+            folderCache.get(cid)?.takeIf{now()-it.at<20000L}?.let{
                 UnifiedLog.event("magnet_parallel","folder_hit")
                 return@withLock it.value
             }
-            read(load).also{folderCache.put(cid,Timed(it,now()))}
+            val start=now()
+            read(load).also{folderCache.put(cid,Timed(it,now()));UnifiedLog.event("magnet_parallel","folder_fetch",code=it.size,elapsed=now()-start)}
         }
     }
 }

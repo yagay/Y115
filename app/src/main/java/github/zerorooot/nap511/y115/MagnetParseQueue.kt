@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -199,9 +200,22 @@ class MagnetParseWorker @AssistedInject constructor(
                     check(latest.uid==account){"账号已切换"}
                     val count=MagnetParallelPolicy.effective(latest.magnetParallel,readBatch.throttled)
                     val bulk=latest.magnetBatch&&MagnetRoutePolicy.directCloud(latest.magnetCloudFirst,latest.magnetAutoConfirm)&&!readBatch.throttled
-                    val batch=queue.claimBatch(account,if(bulk)MagnetBatchPolicy.limit(latest.magnetBatchSize) else count)
+                    val target=if(bulk)MagnetBatchPolicy.limit(latest.magnetBatchSize) else count
+                    if(bulk&&MagnetBatchPolicy.collectNeeded(queue.items(account).count{it.state==MagnetQueueState.QUEUED},target)){
+                        val collectStart=android.os.SystemClock.elapsedRealtime()
+                        // A fixed upper bound, not a sliding debounce: a steady stream cannot starve older tasks.
+                        withTimeoutOrNull(MagnetBatchPolicy.COLLECT_MS){
+                            MagnetParseQueue.changes.first{
+                                queue.items(account).count{it.state==MagnetQueueState.QUEUED}>=target
+                            }
+                        }
+                        UnifiedLog.event("magnet_batch","collect_wait",elapsed=android.os.SystemClock.elapsedRealtime()-collectStart)
+                        readBatch.awaitReady()
+                    }
+                    val batch=queue.claimBatch(account,target)
                     if(batch.isEmpty())break
                     UnifiedLog.event("magnet_parallel","parse_batch",code=batch.size)
+                    val parseStart=android.os.SystemClock.elapsedRealtime()
                     val deferred=mutableListOf<MagnetQueueItem>()
                     for(chunk in batch.chunked(count)){
                     val resolved=coroutineScope{
@@ -226,6 +240,7 @@ class MagnetParseWorker @AssistedInject constructor(
                     }
                     deferred.addAll(resolved.filterNotNull())
                     }
+                    UnifiedLog.event("magnet_batch","preflight_done",code=deferred.size,elapsed=android.os.SystemClock.elapsedRealtime()-parseStart)
                     if(deferred.isNotEmpty()){
                         val service=PreviewRepository(repo,store).apply{layout=latest.cloudLayout()}
                         val results=service.submitAutomaticBatch(account,deferred,latest.magnetHistoryPages){
@@ -236,7 +251,9 @@ class MagnetParseWorker @AssistedInject constructor(
                         }
                         for(item in deferred){
                             val next=results[item.id]?:continue
-                            queue.update(account,if(next.cloudTasks.orEmpty().isNotEmpty())cloud(next,next.cloudTasks.orEmpty(),service)else next)
+                            // Submission path never waits for completed-resource directory scans.
+                            // Persist the evidence; refresh stage (or explicit open) verifies actual files.
+                            queue.update(account,next)
                         }
                     }
                 }
@@ -250,8 +267,9 @@ class MagnetParseWorker @AssistedInject constructor(
             val refreshItems=queue.items(account).filter{it.needsRefresh&&(MagnetTitlePolicy.refreshDue(it.waitingCloud,it.titleEvidence.rank,it.refreshChecks,it.lastRefresh,now)||
                 visibleRefresh&&it.waitingCloud&&(it.lastRefresh<=0L||now<it.lastRefresh||now-it.lastRefresh>=30000L))}
                 .sortedBy{it.lastRefresh}.take(20)
-            val batchHashes=refreshItems.filter{it.state==MagnetQueueState.CLOUD&&store.batchReceipt(account,it.hash)?.outcome?.let{outcome->outcome!=BatchSubmitOutcome.REJECTED}==true}.map{it.hash}.toSet()
-            val batchTasks=if(batchHashes.isEmpty())emptyMap() else try{service.batchHistory(account,batchHashes,maxOf(1,cfg.magnetHistoryPages),includeFailed=true)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","refresh_unconfirmed",error=e);emptyMap()}
+            val batchHashes=refreshItems.filter{it.state==MagnetQueueState.CLOUD}.map{it.hash}.toSet()
+            val refreshStart=android.os.SystemClock.elapsedRealtime()
+            val batchTasks=if(batchHashes.isEmpty())emptyMap() else try{service.batchHistory(account,batchHashes,maxOf(1,cfg.magnetHistoryPages),includeFailed=true,allowShared=true)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","refresh_unconfirmed",error=e);null}
             for(item in refreshItems){
                 if(android.os.SystemClock.elapsedRealtime()-start>7*60*1000L)break
                 try{
@@ -259,6 +277,8 @@ class MagnetParseWorker @AssistedInject constructor(
                     val receipt=store.batchReceipt(account,item.hash)
                     val refreshed=if(record!=null)managed(item,record,service)
                     else if(receipt!=null&&receipt.outcome!=BatchSubmitOutcome.REJECTED&&item.state==MagnetQueueState.CLOUD){
+                        // A failed snapshot is not a missing task and must not advance missing-evidence counters.
+                        if(batchTasks==null)continue
                         val matches=batchTasks[item.hash].orEmpty().filter{it.task.wpPathId==receipt.root}
                         if(matches.any{it.type!=OfflineTaskType.FailedList}){
                             val next=cloud(item,matches.filter{it.type!=OfflineTaskType.FailedList},service)
@@ -272,7 +292,8 @@ class MagnetParseWorker @AssistedInject constructor(
                         else item
                     }
                     else if(item.state==MagnetQueueState.CLOUD){
-                        val matches=service.existingTasks(account,item.hash,maxPages=maxOf(1,cfg.magnetHistoryPages))
+                        if(batchTasks==null)continue
+                        val matches=batchTasks[item.hash].orEmpty().filter{it.type!=OfflineTaskType.FailedList}
                         if(matches.isNotEmpty())cloud(item,matches,service)else item
                     }else if(item.state==MagnetQueueState.INDEXED){
                         item.named(files=service.scanIndexed(account,item.hash))
@@ -283,6 +304,7 @@ class MagnetParseWorker @AssistedInject constructor(
                     queue.update(account,item.checked(),expected=item)
                 }
             }
+            UnifiedLog.event("magnet_batch","refresh_done",code=refreshItems.size,elapsed=android.os.SystemClock.elapsedRealtime()-refreshStart)
             val remains=queue.items(account).any{it.needsRefresh}
             if(remains&&inputData.getBoolean("quick_refresh",false)&&runAttemptCount<4)return@withLock Result.retry()
             if(remains&&!inputData.getBoolean("refresh_only",false)){
@@ -320,7 +342,7 @@ class MagnetParseWorker @AssistedInject constructor(
     }
     private suspend fun cloud(item:MagnetQueueItem,tasks:List<PreviewTaskState>,service:PreviewRepository):MagnetQueueItem{
         val candidate=tasks.firstOrNull{MagnetRoutePolicy.readableTask(it.type==OfflineTaskType.CompletedList,it.task.status,it.task.fileId)}
-        val files=if(candidate==null)emptyList()else try{service.scanExisting(itemAccount(),candidate).files}
+        val files=if(candidate==null)emptyList()else try{service.scanExisting(itemAccount(),candidate,allowShared=true).files}
             catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
         val readable=files.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}
         if(!readable&&candidate!=null&&store.batchReceipt(itemAccount(),item.hash)!=null){

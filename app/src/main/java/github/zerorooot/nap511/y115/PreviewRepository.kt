@@ -63,11 +63,11 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return root
     }
     /** Locate existing configured directories without creating them. */
-    suspend fun existingManagedFolder(account:String,folder:CloudFolder):String?{
+    suspend fun existingManagedFolder(account:String,folder:CloudFolder,allowShared:Boolean=false):String?{
         val session=SessionGuard.capture(account)
         layout.validate()
         suspend fun child(parent:String,name:String):String?{
-            val matches=directEntries(session,parent).filter{
+            val matches=(if(allowShared)readBatch?.folder(parent){directEntries(session,parent)}?:directEntries(session,parent) else directEntries(session,parent)).filter{
                 it.fileId.isBlank()&&it.name==name&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)
             }
             check(matches.size<=1){"网盘存在多个同名目录"}
@@ -249,12 +249,13 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return MagnetRoutePolicy.confirmedMissing(page.state,page.errNo,page.error)
     }
     /** One fresh traversal per group of hashes, with exact task/page evidence. */
-    suspend fun batchHistory(account:String,hashes:Set<String>,maxPages:Int,includeFailed:Boolean=false):Map<String,List<PreviewTaskState>>{
+    suspend fun batchHistory(account:String,hashes:Set<String>,maxPages:Int,includeFailed:Boolean=false,allowShared:Boolean=false):Map<String,List<PreviewTaskState>>{
         val session=SessionGuard.capture(account)
         val limit=MagnetRoutePolicy.historyPageLimit(maxPages)
-        if(limit==0)return emptyMap()
-        val sign=repo.getOfflineSign().sign
-        check(sign.isNotBlank()){"无法获取115签名"}
+        if(limit==0){UnifiedLog.event("magnet_batch","history_disabled");return emptyMap()}
+        val shared=readBatch.takeIf{allowShared}
+        val sign=if(shared==null)repo.getOfflineSign().sign else ""
+        check(shared!=null||sign.isNotBlank()){"无法获取115签名"}
         val matches=linkedMapOf<String,MutableList<PreviewTaskState>>()
         val types=listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList)+
             if(includeFailed)listOf(OfflineTaskType.FailedList)else emptyList()
@@ -262,7 +263,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val seen=mutableSetOf<List<String>>()
             for(page in 1..limit){
                 session.requireValid()
-                val result=repo.getOfflineTaskList(account,sign,page,type)
+                val result=shared?.page(type,page)?:repo.getOfflineTaskList(account,sign,page,type)
                 session.requireValid()
                 check(result.state){"读取离线任务失败"}
                 val last=MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size)
@@ -290,22 +291,26 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             safe
         }
         if(eligible.isEmpty())return@withLock result
+        val historyStart=android.os.SystemClock.elapsedRealtime()
         val matches=try{batchHistory(account,eligible.map{it.hash}.toSet(),historyPages)}
         catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
             UnifiedLog.event("magnet_batch","history_unconfirmed",error=e)
             eligible.forEach{result[it.id]=blocked(it,MagnetActionReason.HISTORY_QUERY,"历史查询未完成")}
             return@withLock result
         }
+        UnifiedLog.event("magnet_batch","history_done",code=matches.size,elapsed=android.os.SystemClock.elapsedRealtime()-historyStart)
         val fresh=eligible.filter{item->
             val tasks=matches[item.hash].orEmpty()
             if(tasks.isNotEmpty())result[item.id]=item.copy(state=MagnetQueueState.CLOUD,cloudTasks=tasks,
                 detail="已有云任务 · 等待完成",actionReason=null,localConflict=false)
             tasks.isEmpty()
         }
+        UnifiedLog.event("magnet_batch","eligible_new",code=fresh.size)
         var rateLimited=false
         for((_,group) in fresh.groupBy{layout.tempCategory(it.link,it.title)}){
             if(group.isEmpty())continue
             if(rateLimited){group.forEach{result[it.id]=blocked(it,MagnetActionReason.HISTORY_QUERY,"接口限流，未提交")};continue}
+            val groupStart=android.os.SystemClock.elapsedRealtime()
             try{
                 beforeMutation()
                 session.requireValid()
@@ -313,7 +318,13 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val name="Y115-batch-"+UUID.randomUUID().toString().take(12)
                 val folder=repo.createFolder(parent,name)
                 session.requireValid()
-                check(folder.state&&DirectoryScope.childFolder(parent,folder.cid,parent)&&containsFolder(session,parent,folder.cid,name)){"批次目录验证失败"}
+                check(folder.state&&DirectoryScope.childFolder(parent,folder.cid,parent)){"批次目录创建失败"}
+                // Direct breadcrumb verification avoids scanning the growing parent directory.
+                val proof=repo.getFiles(cid=folder.cid,limit=1,fcMix=1)
+                session.requireValid()
+                val last=proof.path.lastOrNull()
+                check(proof.isSuccess&&DirectoryScope.matches(folder.cid,proof.cid,last?.cid)&&last?.pid==parent&&last.name==name){"批次目录验证失败"}
+                UnifiedLog.event("magnet_batch","directory_verified",elapsed=android.os.SystemClock.elapsedRealtime()-groupStart)
                 val receipts=group.map{BatchDownloadReceipt(it.hash,folder.cid,System.currentTimeMillis())}
                 val response=repo.addManagedOfflineBatch(account,group.map{it.link},folder.cid){
                     beforeMutation()
@@ -322,6 +333,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 }
                 session.requireValid()
                 val outcomes=MagnetBatchPolicy.outcomes(group.map{it.hash}.toSet(),response)
+                for(outcome in BatchSubmitOutcome.entries){
+                    UnifiedLog.event("magnet_batch","result_"+outcome.name.lowercase(java.util.Locale.ROOT),code=outcomes.values.count{it==outcome})
+                }
+                UnifiedLog.event("magnet_batch","response_rows",code=response.result?.size?:0)
                 store.putBatchReceipts(account,receipts.map{it.copy(outcome=outcomes[it.hash]?:BatchSubmitOutcome.UNKNOWN)})
                 for(item in group){
                     val outcome=outcomes[item.hash]
@@ -331,7 +346,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                             localConflict=false,actionReason=null,lastRefresh=0,refreshChecks=0)
                     }
                 }
-                UnifiedLog.event("magnet_batch","submitted",code=group.size)
+                UnifiedLog.event("magnet_batch","submitted",code=group.size,elapsed=android.os.SystemClock.elapsedRealtime()-groupStart)
             }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
                 rateLimited=MagnetParallelPolicy.rateLimited(e)
                 UnifiedLog.event("magnet_batch","submit_unconfirmed",error=e)
@@ -645,7 +660,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     entries.add(PreviewEntry(file,folder,file.name))
             }
         }
-        entries.addAll(recoverMovedFiles(account,hash,strict))
+        // Only search recovery roots for identities not already verified in their tracked folders.
+        val missing=tracked.any{row->entries.none{it.file.fileId==row.fileId&&it.file.pickCode==row.pickCode}}
+        if(missing||tracked.isEmpty())entries.addAll(recoverMovedFiles(account,hash,strict))
         session.requireValid()
         return entries.distinctBy{it.file.fileId}.sortedBy{it.path}
     }
@@ -671,10 +688,17 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){UnifiedLog.event("magnet","archive_discovery_unconfirmed",error=e);if(strict)throw e}
         }
-        resolve("played"){existingManagedFolder(account,CloudFolder.PLAYED)}
-        resolve("saved"){existingManagedFolder(account,CloudFolder.SAVED)}
+        resolve("played"){existingManagedFolder(account,CloudFolder.PLAYED,allowShared=!strict)}
+        resolve("saved"){existingManagedFolder(account,CloudFolder.SAVED,allowShared=!strict)}
         listOfNotNull(store.playedRoot(account),store.legacyPlayedRoot(account)).distinctBy{it.cid}.forEach{root->
-            resolve("played"){root.cid.takeIf{containsFolder(session,root.parent?:"0",root.cid,root.name)}}
+            resolve("played"){
+                val parent=root.parent?:"0"
+                val rows=if(!strict)readBatch?.folder(parent){directEntries(session,parent)}else null
+                val valid=if(rows==null)containsFolder(session,parent,root.cid,root.name)else rows.any{
+                    it.fileId.isBlank()&&it.categoryId==root.cid&&it.name==root.name&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)
+                }
+                root.cid.takeIf{valid}
+            }
         }
         resolve("saved"){layout.manualCid.ifBlank{null}}
         for((folder,location) in folders){
@@ -850,15 +874,16 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             progress.report()
         }
     }
-    suspend fun scanExisting(account:String,item:PreviewTaskState):PreviewScan {
+    suspend fun scanExisting(account:String,item:PreviewTaskState,allowShared:Boolean=false):PreviewScan {
         val task=item.task
         check(MagnetRoutePolicy.readableTask(item.type==OfflineTaskType.CompletedList,task.status,task.fileId)){"尚未确认完成的资源目录"}
         // Revalidate the known task page only, not the entire history again.
         val session=SessionGuard.capture(account)
-        val sign=repo.getOfflineSign().sign
-        check(sign.isNotBlank()){"无法获取115签名"}
+        val shared=readBatch.takeIf{allowShared}
+        val sign=if(shared==null)repo.getOfflineSign().sign else ""
+        check(shared!=null||sign.isNotBlank()){"无法获取115签名"}
         session.requireValid()
-        val page=repo.getOfflineTaskList(account,sign,item.sourcePage,OfflineTaskType.CompletedList)
+        val page=shared?.page(OfflineTaskType.CompletedList,item.sourcePage)?:repo.getOfflineTaskList(account,sign,item.sourcePage,OfflineTaskType.CompletedList)
         session.requireValid()
         check(page.state){"读取离线任务失败"}
         MagnetRoutePolicy.pageFinished(item.sourcePage,page.page,page.pageCount,page.tasks.size)
@@ -871,7 +896,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(receipts.none{it.root==current.fileId}){"服务器返回共用批次目录，无法确认单任务文件归属"}
         val scan=if(receipt!=null){
             check(MagnetBatchPolicy.distinctResource(receipt.root,current.fileId)){"批量资源ID无效"}
-            val children=directEntries(session,receipt.root)
+            val children=shared?.folder(receipt.root){directEntries(session,receipt.root)}?:directEntries(session,receipt.root)
             val child=children.singleOrNull{entry->
                 if(entry.fileId.isNotBlank())entry.fileId==current.fileId&&DirectoryScope.fileBelongs(receipt.root,entry.parentId,entry.categoryId)
                 else entry.categoryId==current.fileId&&DirectoryScope.childFolder(receipt.root,entry.categoryId,entry.parentId)

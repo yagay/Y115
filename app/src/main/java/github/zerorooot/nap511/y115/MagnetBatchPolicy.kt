@@ -11,6 +11,8 @@ data class BatchDownloadReceipt(val hash:String,val root:String,val created:Long
 object MagnetBatchPolicy {
     const val DEFAULT=10
     const val MAX=20
+    const val COLLECT_MS=2500L
+    fun collectNeeded(queued:Int,target:Int)=queued in 1 until limit(target)
     fun limit(value:Int)=value.coerceIn(1,MAX)
     /** Never assume result order or treat a batch envelope as proof of individual acceptance. */
     fun outcomes(hashes:Set<String>,response:OfflineUrlSubmitResponse):Map<String,BatchSubmitOutcome>{
