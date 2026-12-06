@@ -30,6 +30,7 @@ class MagnetLookup(private val context:Context,private val repo:FileRepository,
             if(owned)return MagnetLookupResult.Managed(item)
             conflict=true
         }
+        if(previews.hasLocalCloudHistory(account,hash))return MagnetLookupResult.Unresolved(false,true)
         val cloud=try{previews.existingTasks(account,hash,maxPages=historyPages)}
             catch(e:CancellationException){throw e}catch(_:Exception){null}
         session.requireValid()
