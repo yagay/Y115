@@ -4,37 +4,37 @@
     android:layout_width="match_parent" android:layout_height="wrap_content"
     android:layout_alignParentBottom="true" android:visibility="invisible"
     android:background="@drawable/bg_player_bottom_fade"
-    android:paddingHorizontal="8dp" android:paddingTop="14dp" android:paddingBottom="2dp">
+    android:paddingHorizontal="8dp" android:paddingTop="3dp" android:paddingBottom="0dp">
     <androidx.constraintlayout.widget.ConstraintLayout android:id="@+id/card_dock"
         android:layout_width="0dp" android:layout_height="wrap_content"
         app:layout_constraintStart_toStartOf="parent" app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintBottom_toBottomOf="parent">
         <TextView android:id="@+id/current" android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:text="00:00" android:textSize="11sp" android:textColor="#FFFFFFFF" android:fontFamily="monospace"
+            android:includeFontPadding="false" android:text="00:00" android:textSize="11sp" android:textColor="#FFFFFFFF" android:fontFamily="monospace"
             app:layout_constraintStart_toStartOf="parent" app:layout_constraintTop_toTopOf="parent" />
         <TextView android:id="@+id/total" android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:text="00:00" android:textSize="11sp" android:textColor="#DDFFFFFF" android:fontFamily="monospace"
+            android:includeFontPadding="false" android:text="00:00" android:textSize="11sp" android:textColor="#DDFFFFFF" android:fontFamily="monospace"
             app:layout_constraintEnd_toEndOf="parent" app:layout_constraintTop_toTopOf="@id/current" />
-        <SeekBar android:id="@+id/progress" android:layout_width="0dp" android:layout_height="24dp"
+        <SeekBar android:id="@+id/progress" android:layout_width="0dp" android:layout_height="20dp"
             android:background="@null" android:max="100" android:minHeight="2dp" android:maxHeight="2dp"
             android:paddingHorizontal="4dp" android:splitTrack="false"
             android:progressDrawable="@drawable/video_seek_progress" android:thumb="@drawable/video_seek_thumb"
             app:layout_constraintStart_toStartOf="parent" app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintTop_toBottomOf="@id/current" />
-        <ImageView android:id="@+id/start" android:layout_width="44dp" android:layout_height="44dp"
-            android:padding="10dp" android:scaleType="centerInside" android:src="@drawable/video_click_play_selector"
+        <ImageView android:id="@+id/start" android:layout_width="44dp" android:layout_height="40dp"
+            android:padding="3dp" android:scaleType="fitCenter" android:src="@drawable/video_click_play_selector"
             android:contentDescription="播放或暂停" app:layout_constraintTop_toBottomOf="@id/progress"
             app:layout_constraintBottom_toBottomOf="parent" app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintEnd_toEndOf="parent" />
-        <ImageView android:id="@+id/prev_episode" android:layout_width="36dp" android:layout_height="44dp"
-            android:padding="7dp" android:scaleType="centerInside" android:src="@drawable/ic_skip_previous"
+        <ImageView android:id="@+id/prev_episode" android:layout_width="36dp" android:layout_height="40dp"
+            android:padding="2dp" android:scaleType="fitCenter" android:src="@drawable/ic_skip_previous"
             android:contentDescription="上一集" android:background="?attr/selectableItemBackgroundBorderless"
             app:layout_constraintEnd_toStartOf="@id/start" app:layout_constraintTop_toTopOf="@id/start" />
-        <ImageView android:id="@+id/next_episode" android:layout_width="36dp" android:layout_height="44dp"
-            android:padding="7dp" android:scaleType="centerInside" android:src="@drawable/ic_skip_next"
+        <ImageView android:id="@+id/next_episode" android:layout_width="36dp" android:layout_height="40dp"
+            android:padding="2dp" android:scaleType="fitCenter" android:src="@drawable/ic_skip_next"
             android:contentDescription="下一集" android:background="?attr/selectableItemBackgroundBorderless"
             app:layout_constraintStart_toEndOf="@id/start" app:layout_constraintTop_toTopOf="@id/start" />
-        <LinearLayout android:id="@+id/left_play_options" android:layout_width="0dp" android:layout_height="44dp"
+        <LinearLayout android:id="@+id/left_play_options" android:layout_width="0dp" android:layout_height="40dp"
             android:orientation="horizontal" android:gravity="center_vertical|start"
             app:layout_constraintStart_toStartOf="parent" app:layout_constraintEnd_toStartOf="@id/prev_episode"
             app:layout_constraintTop_toTopOf="@id/start">
@@ -42,24 +42,24 @@
                 android:gravity="center" android:orientation="horizontal" android:minWidth="48dp"
                 android:paddingHorizontal="3dp" android:background="?attr/selectableItemBackgroundBorderless">
                 <TextView android:id="@+id/tv_quality_val" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:maxLines="1" android:text="画质" android:textSize="12sp" android:textColor="#FFFFFFFF" />
+                    android:maxLines="1" android:text="画质" android:textSize="13sp" android:textColor="#FFFFFFFF" />
             </LinearLayout>
             <LinearLayout android:id="@+id/switchSpeed" android:layout_width="wrap_content" android:layout_height="match_parent"
                 android:gravity="center" android:orientation="horizontal" android:minWidth="36dp"
                 android:paddingHorizontal="3dp" android:background="?attr/selectableItemBackgroundBorderless">
                 <TextView android:id="@+id/tv_speed_val" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:maxLines="1" android:text="1x" android:textSize="12sp" android:textColor="#FFFFFFFF" />
+                    android:maxLines="1" android:text="1x" android:textSize="13sp" android:textColor="#FFFFFFFF" />
             </LinearLayout>
         </LinearLayout>
-        <LinearLayout android:id="@+id/right_play_options" android:layout_width="0dp" android:layout_height="44dp"
+        <LinearLayout android:id="@+id/right_play_options" android:layout_width="0dp" android:layout_height="40dp"
             android:orientation="horizontal" android:gravity="center_vertical|end"
             app:layout_constraintStart_toEndOf="@id/next_episode" app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintTop_toTopOf="@id/start">
             <TextView android:id="@+id/switchEpisode" android:layout_width="40dp" android:layout_height="match_parent"
-                android:gravity="center" android:text="选集" android:textColor="#FFFFFFFF" android:textSize="12sp"
+                android:gravity="center" android:text="选集" android:textColor="#FFFFFFFF" android:textSize="13sp"
                 android:background="?attr/selectableItemBackgroundBorderless" />
             <ImageView android:id="@+id/fullscreen" android:layout_width="36dp" android:layout_height="match_parent"
-                android:padding="8dp" android:scaleType="centerInside" android:src="@drawable/video_enlarge"
+                android:padding="3dp" android:scaleType="fitCenter" android:src="@drawable/video_enlarge"
                 android:contentDescription="横竖屏切换" android:background="?attr/selectableItemBackgroundBorderless" />
         </LinearLayout>
     </androidx.constraintlayout.widget.ConstraintLayout>
