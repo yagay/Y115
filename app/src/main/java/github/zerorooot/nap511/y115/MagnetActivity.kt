@@ -58,6 +58,8 @@ class MagnetActivity : ComponentActivity() {
     private val parseQueue by lazy{MagnetParseQueue(applicationContext)}
     private var queueItems by mutableStateOf(emptyList<MagnetQueueItem>())
     private var selectedQueueId by mutableStateOf<String?>(null)
+    private var pendingOverlayItem by mutableStateOf<String?>(null)
+    private var overlayDetail by mutableStateOf(false)
     private var overlayAllowed by mutableStateOf(false)
     private var requestFloatOnResume=false
     private var archiveObserved = false
@@ -110,6 +112,8 @@ class MagnetActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         if (externalMode) setTheme(github.zerorooot.nap511.R.style.Theme_TransparentNoAnimation)
         super.onCreate(savedInstanceState)
+        overlayDetail=externalMode&&intent.getBooleanExtra("overlayDetail",false)
+        pendingOverlayItem=savedInstanceState?.getString("selectedQueueId")?:intent.getStringExtra("queueItem")
         PreviewUse.screenOpened()
         store = PreviewStore(this); service = PreviewRepository(repo, store); cloud=CloudDirectoryManager(repo,store)
         val options=prefs.read()
@@ -166,6 +170,7 @@ class MagnetActivity : ComponentActivity() {
         }
     }
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("selectedQueueId",selectedQueueId?:pendingOverlayItem)
         outState.putString("expectedSeedHash",expectedSeedHash)
         outState.putString("input", input.take(50000))
         outState.putString("recordCid", record?.cid)
@@ -178,7 +183,7 @@ class MagnetActivity : ComponentActivity() {
         super.onResume()
         resumed = true
         overlayAllowed=MagnetFloatService.hasPermission(this)
-        if(externalMode){MagnetPopupSession.set(this,false);cancelPopupNotification();MagnetFloatService.setListVisible(true)}
+        if(externalMode){MagnetPopupSession.set(this,false);cancelPopupNotification();MagnetFloatService.setListVisible(true,overlayDetail)}
         if(requestFloatOnResume){
             requestFloatOnResume=false
             if(overlayAllowed)MagnetFloatService.show(this)
@@ -204,6 +209,14 @@ class MagnetActivity : ComponentActivity() {
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
         if(!externalMode)return
+        if(intent.getBooleanExtra("overlayDetail",false)){
+            if(intent.getStringExtra("queueAccount")!=UserSessionManager.uid)return
+            setIntent(intent);overlayDetail=true
+            MagnetFloatService.setListVisible(true,true)
+            pendingOverlayItem=intent.getStringExtra("queueItem")
+        }else if(intent.getStringArrayListExtra("magnets").orEmpty().isEmpty()){
+            if(!busy){overlayDetail=false;pendingOverlayItem=null;returnToQueue();MagnetFloatService.setListVisible(true)}
+        }
         val incoming=intent.getStringArrayListExtra("magnets").orEmpty().filter{MagnetIdentity.hash(it).isNotBlank()}
         if(incoming.isEmpty())return
         val existing=input.handleText().map{MagnetIdentity.hash(it)}.toSet()
@@ -223,6 +236,12 @@ class MagnetActivity : ComponentActivity() {
             try{MagnetParseQueue.schedule(applicationContext,account)}
             catch(e:CancellationException){throw e}catch(e:Exception){message="队列已保存，后台调度失败，请重试";UnifiedLog.event("magnet_queue","schedule_failed",error=e)}
         }
+    }
+    private fun backToTaskList(){
+        if(overlayDetail&&MagnetFloatService.hasPermission(this)){
+            MagnetFloatService.returnToOverlayList()
+            finishAndRemoveTask()
+        }else returnToQueue()
     }
     private fun returnToQueue(){
         closeResource();selectedQueueId=null;input="";retryLink=null;unresolvedLink=null
@@ -309,6 +328,7 @@ class MagnetActivity : ComponentActivity() {
     private fun minimizePopup(){
         if(!externalMode||!isTaskRoot){message="当前窗口不能独立折叠";return}
         MagnetPopupSession.set(this,true)
+        MagnetFloatService.clearReturnToOverlayList()
         MagnetFloatService.show(this)
         if(moveTaskToBack(true)){MagnetFloatService.setListVisible(false)}
         else{MagnetPopupSession.set(this,false);message="暂时无法折叠窗口"}
@@ -827,6 +847,26 @@ class MagnetActivity : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen() {
+        LaunchedEffect(configReady,account,busy,pendingOverlayItem,resumed){
+            if(externalMode&&overlayDetail&&configReady&&resumed&&!busy){
+                val id=pendingOverlayItem?:return@LaunchedEffect
+                pendingOverlayItem=null
+                if(intent.getStringExtra("queueAccount")!=account){message="账号已切换";return@LaunchedEffect}
+                if(selectedQueueId!=id){
+                    val item=parseQueue.items(account).firstOrNull{it.id==id}
+                    if(item==null){message="该磁力任务已移除";backToTaskList()}
+                    else openQueueItem(item)
+                }
+            }
+        }
+        LaunchedEffect(externalMode){
+            if(externalMode){
+                var last=MagnetFloatService.collapseRequests.value
+                MagnetFloatService.collapseRequests.collect{value->
+                    if(value!=last){last=value;if(resumed&&overlayDetail)minimizePopup()}
+                }
+            }
+        }
         LaunchedEffect(externalMode,configReady,account,resumed){
             if(externalMode&&configReady&&account.isNotBlank()&&resumed)MagnetParseQueue.changes.collect{queueItems=parseQueue.items(account)}
         }
@@ -860,12 +900,12 @@ class MagnetActivity : ComponentActivity() {
         }
         val viewing=record!=null || existingResource!=null || indexedHash!=null
         Y115Page(if(externalMode&&selectedQueueId==null) "磁力任务" else if(externalMode) "选择文件" else if(!viewing) "磁力工作台" else if(existingResource!=null||indexedHash!=null) "已有资源 · 只读" else "选择文件",onBack={
-            if(externalMode&&selectedQueueId!=null&&!busy)returnToQueue()
+            if(externalMode&&selectedQueueId!=null&&!busy)backToTaskList()
             else if(externalMode&&selectedQueueId==null)minimizePopup()
             else if(!externalMode&&viewing && !busy) closeResource()
             else finish()
         },dialog=externalMode,actions={
-            if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={returnToQueue()}){Text("任务列表")}
+            if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={backToTaskList()}){Text("任务列表")}
             if(externalMode)TextButton(onClick={minimizePopup()}){Text("折叠")}
         }) {
             Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -919,7 +959,7 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (busy) TextButton(onClick = { job?.cancel(); message = "已停止本地等待；已提交的云下载可能继续" }) { Text("停止等待") }
-                        TextButton(enabled=!busy,onClick = { if(selectedQueueId!=null)returnToQueue()else finish() }) { Text(if(selectedQueueId!=null)"返回任务列表" else "关闭") }
+                        TextButton(enabled=!busy,onClick = { if(selectedQueueId!=null)backToTaskList()else finish() }) { Text(if(selectedQueueId!=null)"返回任务列表" else "关闭") }
                     }
                 } else if (!viewing) {
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -1050,7 +1090,7 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Row {
                         TextButton(enabled = (externalMode && links.size == 1) || !busy, onClick = {
-                            if (externalMode) { if(!busy)returnToQueue() } else closeResource()
+                            if (externalMode) { if(!busy)backToTaskList() } else closeResource()
                         }) { Text(if (externalMode) "返回任务列表" else "返回记录") }
                         if(playedPending>0)TextButton(enabled=!busy,onClick={archivePlayed()}){Text("待归档 ($playedPending)")}
                         if(record!=null) TextButton(enabled = !busy, onClick = { showCleanup = true }) { Text("清理临时目录") }
@@ -1153,6 +1193,8 @@ class MagnetActivity : ComponentActivity() {
         private const val POPUP_CHANNEL="magnet_popup_restore"
         private const val POPUP_NOTIFICATION=71045
         fun resumeIntent(context:Context)=intent(context,emptyList(),external=true)
+        fun queueItemIntent(context:Context,account:String,id:String)=resumeIntent(context)
+            .putExtra("overlayDetail",true).putExtra("queueAccount",account).putExtra("queueItem",id)
         fun intent(context: Context, links: List<String>, cid: String? = null, external: Boolean = false) = Intent(context, MagnetActivity::class.java)
             .putStringArrayListExtra("magnets", ArrayList(links.take(100))).putExtra("external", external)
             .apply { if (cid != null) putExtra("cid", cid);if(external)addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP) }
