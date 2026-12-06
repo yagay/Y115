@@ -82,6 +82,7 @@ class MagnetParseQueue(context:Context){
         prefs.edit().putString("names_"+account,gson.toJson(cache)).apply()
     }
     fun items(account:String):List<MagnetQueueItem> = synchronized(lock){read(account)}
+    fun cachedTitle(account:String,hash:String):MagnetTitle?=synchronized(lock){nameCache(account)[hash]}
     fun enqueue(account:String,links:List<String>,dest:String,auto:Boolean):Int=synchronized(lock){
         require(account.isNotBlank())
         val items=read(account).toMutableList()
