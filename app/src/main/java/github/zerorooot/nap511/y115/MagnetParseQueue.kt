@@ -337,6 +337,11 @@ class MagnetParseWorker @AssistedInject constructor(
         val state=try{service.taskState(current,maxPages=1,allowShared=true)}catch(e:CancellationException){throw e}
             catch(e:Exception){throw e}
         if(state?.type==OfflineTaskType.CompletedList&&state.task.status==2){
+            store.index.recordLtx(current.account,current.hash,listOf(state.task.name))
+            try{service.reconcileCompletedCategory(current,state,allowMove={
+                settings.settingUiStateFlow.value.let{it.uid==current.account&&it.cloudLayout()==service.layout}&&
+                    !TransferGuard.active(applicationContext,current.account)&&!DirectoryRequestGuard.blocked()&&!PreviewUse.busy()
+            })}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet","targeted_category_failed",error=e)}
             if(state.task.fileId!=current.cid&&MagnetRoutePolicy.readableTask(true,state.task.status,state.task.fileId))
                 return cloud(item,listOf(state),service)
             return item.copy(state=MagnetQueueState.MANAGED,recordCid=current.cid,cloudTasks=null,
@@ -356,6 +361,7 @@ class MagnetParseWorker @AssistedInject constructor(
     private suspend fun cloud(item:MagnetQueueItem,tasks:List<PreviewTaskState>,service:PreviewRepository):MagnetQueueItem{
         val completed=tasks.firstOrNull{it.type==OfflineTaskType.CompletedList&&it.task.status==2}
         val active=tasks.firstOrNull{it.type==OfflineTaskType.DownloadingList}
+        if(completed!=null)store.index.recordLtx(itemAccount(),item.hash,listOf(completed.task.name))
         return item.copy(state=MagnetQueueState.CLOUD,recordCid=null,cloudTasks=tasks.take(10),
             completionKnown=completed!=null,progressPercent=null,
             detail=if(completed!=null)"云下载已完成 · 点击查看文件" else "已有云任务 · 等待完成")
@@ -391,7 +397,8 @@ class MagnetParseWorker @AssistedInject constructor(
             }
         }
         if(MagnetRoutePolicy.directCloud(cfg.magnetCloudFirst,cfg.magnetAutoConfirm)){
-            if(deferBatch&&receipt==null&&store.records(account).none{it.hash==item.hash}){
+            if(deferBatch&&receipt==null&&store.records(account).none{it.hash==item.hash}&&
+                (!cfg.magnetClassifyTemp||store.manualCategory(account,"",item.hash)!=null||item.hash in store.index.ltxHashes(account)||TempCategoryPolicy.category(item.link,item.title)==TempCategoryPolicy.LTX)){
                 if(service.hasIndexedEvidence(account,item.hash)){
                     // A read failure or moved file must not be interpreted as permission to redownload.
                     return item.copy(state=MagnetQueueState.ACTION,detail="已有索引未核实",actionReason=MagnetActionReason.HISTORY_LOCATION,localConflict=true)
