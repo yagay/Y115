@@ -284,7 +284,17 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             val app=appContext?:return
             val hashes=CompletedMagnetEvidence.hashes(tasks)
             if(hashes.isEmpty())return
-            runCatching{get(app).recordCompleted(account,hashes)}.onFailure{UnifiedLog.event("magnet_index","completion_history_failed",error=it)}
+            runCatching{
+                val index=get(app)
+                index.recordCompleted(account,hashes)
+                val batchRoots=PreviewStore(app).batchReceipts(account).map{it.root}.toSet()
+                for(task in tasks){
+                    val hash=task.infoHash.lowercase(Locale.ROOT)
+                    if(task.status!=2||hash !in hashes||task.fileId in batchRoots)continue
+                    index.rememberReverseTask(account,task.fileId,hash,task.name)
+                    index.recordLtx(account,hash,listOf(task.name))
+                }
+            }.onFailure{UnifiedLog.event("magnet_index","completion_history_failed",error=it)}
         }
         fun sessionChanged(){appContext?.let{runCatching{it.contentResolver.notifyChange(URI,null)}}}
         fun get(context:Context):MagnetIndex=instance?:synchronized(this){instance?:MagnetIndex(context.applicationContext).also{instance=it}}
