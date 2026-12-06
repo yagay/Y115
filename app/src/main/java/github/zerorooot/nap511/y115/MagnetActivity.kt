@@ -1,5 +1,7 @@
 package github.zerorooot.nap511.y115
 
+import github.zerorooot.nap511.data.model.officialVideoLabel
+
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -1091,7 +1093,7 @@ class MagnetActivity : ComponentActivity() {
                                     modifier=Modifier.width(76.dp).height(48.dp),
                                     thumbUrl=file.photoThumb,cacheKey=file.fileId,
                                     pickCode=file.pickCode,parentCid=entry.parent,
-                                    isVideo=video,isStar=file.isStar,
+                                    isVideo=video,isStar=file.isStar,videoQualityLabel=file.officialVideoLabel,
                                     videoDuration=file.playLongString.ifBlank{file.playLong.toLong().takeIf{it>0}?.let{ThumbnailPresentation.clock(it)}.orEmpty()},
                                     playProgress=ThumbnailPresentation.progress(file.currentPlayTime.toLong(),file.playLong.toLong()))
                                 Spacer(Modifier.width(8.dp))

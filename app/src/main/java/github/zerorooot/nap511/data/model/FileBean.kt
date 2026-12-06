@@ -240,7 +240,10 @@ data class FileBean(
     val isStar: Boolean = false,
     val sizeString: String = "",
     // 标记为 @Transient，避免 Gson 保存到磁盘 json 中
-    @Transient val fileIco: Int = R.drawable.other
+    @Transient val fileIco: Int = R.drawable.other,
+    @SerializedName("vdi") val videoIconDefinition: String? = null,
+    @SerializedName(value="def", alternate=["definition"]) val videoDefinition: String? = null,
+    @SerializedName(value="def2", alternate=["definition2"]) val videoDefinition2: String? = null
 ) : Parcelable
 
 /**

@@ -38,6 +38,11 @@ object NativeThumbnailDiagnostics : Interceptor {
                 val video=listOf("iv","isv","is_video").any{key->obj.get(key)?.let{it.isJsonPrimitive&&it.asString in listOf("1","true")}==true}||obj.has("v_img")||obj.has("video_img_url")
                 val prefix=if(video)"video_" else "file_"
                 count(prefix+"total")
+                if(video){
+                    val quality=github.zerorooot.nap511.data.model.OfficialVideoDefinition.label(*listOf("vdi","def","definition","def2","definition2").map{key->obj.get(key)?.takeIf{it.isJsonPrimitive}?.asString}.toTypedArray())
+                    val category=when(quality){"标清"->"sd";"高清"->"hd";"超清"->"fhd";"1080P"->"1080p";"4K"->"4k";"原画"->"original";"360P"->"360p";"480P"->"480p";"720P"->"720p";else->"unknown"}
+                    count("video_quality_"+category)
+                }
                 val u=obj.get("u")
                 val kind=when{
                     u==null->"missing"

@@ -14,6 +14,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.elvishew.xlog.XLog
 import github.zerorooot.nap511.R
 import github.zerorooot.nap511.data.model.FileBean
+import github.zerorooot.nap511.data.model.officialVideoLabel
 import github.zerorooot.nap511.ui.model.FileItemActions
 import github.zerorooot.nap511.ui.model.FileItemUiModel
 import github.zerorooot.nap511.ui.components.common.FileMoreMenu
@@ -76,6 +77,7 @@ fun FileCellItem(
                 isTop = pinned,
                 isStar = isStar,
                 isVideo = isVideo,
+                videoQualityLabel = fileBean.officialVideoLabel,
                 videoDuration = playLong,
                 playProgress = playProgress,
                 contentDescription = "File Thumbnail",

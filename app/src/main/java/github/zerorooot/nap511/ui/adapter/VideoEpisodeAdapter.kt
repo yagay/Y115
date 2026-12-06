@@ -33,7 +33,7 @@ class VideoEpisodeAdapter(
                     if(attached.value)bound.value?.let{item->
                         FileThumbnail(iconRes=R.drawable.ic_episode_video,modifier=Modifier.fillMaxSize(),
                             thumbUrl=item.thumbUrl.orEmpty(),cacheKey=item.fileId,isVideo=true,
-                            pickCode=item.pickCode,parentCid=item.parentCid,
+                            pickCode=item.pickCode,parentCid=item.parentCid,videoQualityLabel=item.officialVideoLabel,
                             isStar=item.isStar,videoDuration=item.time.ifBlank{item.totalSeconds.takeIf{it>0}?.let{ThumbnailPresentation.clock(it)}.orEmpty()},
                             playProgress=ThumbnailPresentation.progress(item.currentDuration.toLong(),item.totalSeconds))
                     }

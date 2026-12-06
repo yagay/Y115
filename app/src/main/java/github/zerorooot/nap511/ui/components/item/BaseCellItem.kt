@@ -28,6 +28,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -224,8 +228,10 @@ fun FileThumbnail(
     onLoadError: (() -> Unit)? = null,
     pickCode: String = "",
     parentCid: String = "",
+    videoQualityLabel: String = "",
 ) {
     val nativeThumb = rememberNativeThumbnail(thumbUrl,cacheKey,pickCode,parentCid,isVideo)
+    var imageFailed by remember(cacheKey,nativeThumb) { mutableStateOf(false) }
     Box(
         modifier = modifier
             .size(52.dp)
@@ -233,7 +239,9 @@ fun FileThumbnail(
             .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)),
         contentAlignment = Alignment.Center
     ) {
-        if (nativeThumb.isEmpty()) {
+        if (isVideo && videoQualityLabel.isNotBlank() && (nativeThumb.isBlank() || imageFailed)) {
+            OfficialVideoIcon(videoQualityLabel)
+        } else if (nativeThumb.isEmpty()) {
             Image(
                 painter = painterResource(iconRes),
                 contentDescription = contentDescription,
@@ -261,6 +269,7 @@ fun FileThumbnail(
                     onLoadSuccess?.invoke()
                 },
                 onError = {
+                    if (isVideo) imageFailed = true
                     onLoadError?.invoke()
                 }
             )

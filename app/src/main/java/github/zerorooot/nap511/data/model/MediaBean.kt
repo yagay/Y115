@@ -22,7 +22,8 @@ data class VideoBean(
     val time: String = "",
     val thumbUrl: String? = null,
     val totalSeconds: Long = 0,
-    val parentCid: String = ""
+    val parentCid: String = "",
+    val officialVideoLabel: String = ""
 )
 
 /**

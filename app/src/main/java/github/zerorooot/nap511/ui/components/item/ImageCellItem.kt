@@ -45,6 +45,8 @@ import coil.request.ImageRequest
 import com.elvishew.xlog.XLog
 import github.zerorooot.nap511.R
 import github.zerorooot.nap511.data.model.ImageBean
+import github.zerorooot.nap511.data.model.officialVideoLabel
+import androidx.compose.runtime.mutableStateOf
 import github.zerorooot.nap511.ui.model.FileItemActions
 import github.zerorooot.nap511.ui.model.FileItemUiModel
 
@@ -72,6 +74,8 @@ fun ImageCellItem(
     val isVideo = fileBean.isVideo == 1
     val nativeThumb = rememberNativeThumbnail(fileBean.photoThumb,fileBean.fileId,fileBean.pickCode,
         fileBean.categoryId.ifBlank { fileBean.parentId },isVideo)
+    val videoQualityLabel = fileBean.officialVideoLabel
+    var imageFailed by remember(cacheKey,nativeThumb) { mutableStateOf(false) }
     val playLong = fileBean.playLongString
     val playProgress = if (fileBean.playLong > 0 && fileBean.currentPlayTime > 0) {
         (fileBean.currentPlayTime.toFloat() / fileBean.playLong.toFloat()).coerceIn(0f, 1f)
@@ -111,7 +115,9 @@ fun ImageCellItem(
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)),
                 contentAlignment = Alignment.Center
             ) {
-                if (nativeThumb.isEmpty()) {
+                if (isVideo && videoQualityLabel.isNotBlank() && (nativeThumb.isBlank() || imageFailed)) {
+                    OfficialVideoIcon(videoQualityLabel)
+                } else if (nativeThumb.isEmpty()) {
                     // 无缩略图：居中显示文件图标
                     Image(
                         painter = painterResource(image),
@@ -165,7 +171,7 @@ fun ImageCellItem(
                             }
                         },
                         onError = { errorState ->
-                            if (!isVideo) name = EXPIRED_IMAGE_TIP
+                            if (isVideo) imageFailed = true else name = EXPIRED_IMAGE_TIP
                             XLog.e(
                                 "ImageCellItem [图片加载失败] name=${fileBean.name}, isLoaded=$isHdLoaded, url=$targetUrl, error=${errorState.result.throwable.message}"
                             )
