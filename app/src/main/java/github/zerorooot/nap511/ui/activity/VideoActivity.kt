@@ -271,27 +271,12 @@ class VideoActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // 启用 Edge-to-Edge 边缘到边缘全面屏设计
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         github.zerorooot.nap511.y115.PreviewUse.videoOpened()
+        applyImmersivePlayback()
         setContentView(R.layout.activity_video)
         installPlayerSafeArea()
-
-        // ----------------------------------------------------
-        // 1. 沉浸式全屏与刘海屏适配
-        // ----------------------------------------------------
-        // 隐藏系统状态栏，设置顶部边缘下滑可临时呼出状态栏（沉浸模式）
-        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-        insetsController.hide(WindowInsetsCompat.Type.statusBars())
-        insetsController.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-
-        // 允许全屏画面延伸到屏幕刘海/打孔区域（适配 Android 9+）
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        }
 
         // ----------------------------------------------------
         // 2. 解析启动参数并初始化 ViewModel
@@ -754,22 +739,54 @@ class VideoActivity : AppCompatActivity() {
         }
     }
 
-    /** Reserve the same safe rectangle while transient bars are shown or hidden.
-     * The entire player (including subtitles, drawers and progress bars) shares it.
-     * Do not accumulate padding or assume a navigation bar is always at the bottom.
-     */
+    /** Video surface fills the actual window; only interactive controls avoid the cutout/bars. */
+    private fun applyImmersivePlayback() {
+        WindowCompat.setDecorFitsSystemWindows(window,false)
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.P){
+            val attrs=window.attributes
+            attrs.layoutInDisplayCutoutMode=if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.R)
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes=attrs
+        }
+        WindowCompat.getInsetsController(window,window.decorView).apply{
+            systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     private fun installPlayerSafeArea() {
         val root=findViewById<View>(R.id.video_safe_root)
-        ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
+        // Cache XML margins once, rather than accumulating insets on every dispatch/rotation.
+        val ids=listOf(R.id.layout_top,R.id.layout_bottom,R.id.layout_drawer,R.id.lock_screen,
+            R.id.small_close,R.id.back_tiny,R.id.bottom_progressbar)
+        val controls=ids.mapNotNull{id->
+            val child=root.findViewById<View>(id)?:return@mapNotNull null
+            val lp=child.layoutParams as? ViewGroup.MarginLayoutParams?:return@mapNotNull null
+            Triple(id,child,intArrayOf(lp.leftMargin,lp.topMargin,lp.rightMargin,lp.bottomMargin,lp.marginStart,lp.marginEnd))
+        }
+        root.setPadding(0,0,0,0)
+        var previousSafe:androidx.core.graphics.Insets?=null
+        ViewCompat.setOnApplyWindowInsetsListener(root){_,insets->
             val bars=insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
             val cutout=insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.displayCutout())
             val safe=androidx.core.graphics.Insets.max(bars,cutout)
-            if(view.paddingLeft!=safe.left||view.paddingTop!=safe.top||
-                view.paddingRight!=safe.right||view.paddingBottom!=safe.bottom){
-                view.setPadding(safe.left,safe.top,safe.right,safe.bottom)
-                github.zerorooot.nap511.y115.UnifiedLog.event("player","safe_insets_applied")
+            if(previousSafe!=safe){
+                previousSafe=safe
+                for((id,child,base) in controls){
+                    val lp=child.layoutParams as? ViewGroup.MarginLayoutParams?:continue
+                    val top=when(id){R.id.layout_top,R.id.layout_drawer,R.id.small_close,R.id.back_tiny->safe.top;else->0}
+                    val bottom=when(id){R.id.layout_bottom,R.id.layout_drawer,R.id.bottom_progressbar->safe.bottom;else->0}
+                    val rtl=child.layoutDirection==View.LAYOUT_DIRECTION_RTL
+                    lp.setMargins(base[0]+safe.left,base[1]+top,base[2]+safe.right,base[3]+bottom)
+                    lp.marginStart=base[4]+if(rtl)safe.right else safe.left
+                    lp.marginEnd=base[5]+if(rtl)safe.left else safe.right
+                    child.layoutParams=lp
+                }
+                UnifiedLog.event("player","edge_to_edge_controls_safe")
+                XLog.d("VideoActivity fullscreen controls insets: "+safe+"; surface root padding=0")
             }
-            // These insets have been applied by the root; preserve IME and other types.
+            // Do not let child layouts reapply the system-bar padding to the video surface.
             WindowInsetsCompat.Builder(insets)
                 .setInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),androidx.core.graphics.Insets.NONE)
                 .setInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),androidx.core.graphics.Insets.NONE)
@@ -781,6 +798,7 @@ class VideoActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig:Configuration){
         super.onConfigurationChanged(newConfig)
+        applyImmersivePlayback()
         val root=findViewById<View>(R.id.video_safe_root)
         root?.post{ViewCompat.requestApplyInsets(root)}
     }
@@ -799,6 +817,7 @@ class VideoActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        applyImmersivePlayback()
         resetPlaybackMonitor()
         UnifiedLog.event("player","activity_resume")
         if (::videoPlayer.isInitialized) videoPlayer.onVideoResume()
