@@ -10,6 +10,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.elvishew.xlog.XLog
 import github.zerorooot.nap511.R
 import github.zerorooot.nap511.ui.adapter.VideoOptionAdapter
+import github.zerorooot.nap511.ui.adapter.VideoEpisodeAdapter
 import github.zerorooot.nap511.ui.player.MyGSYVideoPlayer
 import github.zerorooot.nap511.ui.viewmodel.VideoViewModel
 import github.zerorooot.nap511.util.ConfigKeyUtil
@@ -22,7 +23,7 @@ class VideoDrawerController(
 ) {
     val qualityController=VideoQualityController(videoPlayer,viewModel)
     val mediaInfoController=VideoMediaInfoController(videoPlayer,viewModel)
-    private val episodeAdapter: VideoOptionAdapter
+    private val episodeAdapter: VideoEpisodeAdapter
     private val speedAdapter: VideoOptionAdapter
     private val scaleAdapter: VideoOptionAdapter
     // 循环模式适配器（播放页内临时切换，不回写设置）
@@ -35,11 +36,10 @@ class VideoDrawerController(
         }
 
         // 1. 选集适配器
-        val episodeTitles = setEpisodeTitles()
-        episodeAdapter = VideoOptionAdapter(
-            options = episodeTitles,
+        episodeAdapter = VideoEpisodeAdapter(
+            videos = viewModel.videoList.toList(),
             selectedIndex = viewModel.uiState.value.fileBeanIndex
-        ) { index, _ ->
+        ) { index ->
             if (index != viewModel.uiState.value.fileBeanIndex) {
                 videoPlayer.setSubtitleEnabled(false)
             }
@@ -134,8 +134,9 @@ class VideoDrawerController(
 
                 when (type) {
                     MyGSYVideoPlayer.DrawerType.EPISODE -> {
-                        rvDrawer.adapter = episodeAdapter
                         val currentIndex = viewModel.uiState.value.fileBeanIndex
+                        episodeAdapter.updateData(viewModel.videoList.toList(),currentIndex)
+                        rvDrawer.adapter = episodeAdapter
                         if (currentIndex >= 0) {
                             // 将当前行提前 3 行显示，使播放行接近中央
                             rvDrawer.scrollToPosition((currentIndex - 3).coerceAtLeast(0))
@@ -200,20 +201,7 @@ class VideoDrawerController(
      * 动态刷新选集抽屉的数据源（当发生移除或撤回导致列表变动时）
      */
     fun refreshEpisodeDrawer() {
-        val episodeTitles = setEpisodeTitles()
-        episodeAdapter.updateData(episodeTitles, viewModel.uiState.value.fileBeanIndex)
-    }
-
-    private fun setEpisodeTitles(): List<String> {
-        return viewModel.videoList.mapIndexed { index, item ->
-            val displayIndex = index + 1
-            val starPrefix = if (item.isStar) "🌟 " else ""
-            if (item.name.isNotEmpty()) {
-                "${starPrefix}P$displayIndex ${item.time} ${item.name}"
-            } else {
-                "${starPrefix}第 $displayIndex 集"
-            }
-        }
+        episodeAdapter.updateData(viewModel.videoList.toList(), viewModel.uiState.value.fileBeanIndex)
     }
 
     /**

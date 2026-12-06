@@ -215,7 +215,8 @@ class FileOpener(
                 pickCode = it.pickCode,
                 fileId = it.fileId,
                 time = it.playLongString,
-                isStar = it.isStar
+                isStar = it.isStar,
+                thumbUrl = it.photoThumb.takeIf{url->url.isNotBlank()}
             )
         }.ifEmpty {
             listOf(
@@ -224,7 +225,8 @@ class FileOpener(
                     pickCode = fileBean.pickCode,
                     fileId = fileBean.fileId,
                     time = fileBean.playLongString,
-                    isStar = fileBean.isStar
+                    isStar = fileBean.isStar,
+                    thumbUrl = fileBean.photoThumb.takeIf{it.isNotBlank()}
                 )
             )
         }
