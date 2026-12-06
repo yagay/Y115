@@ -34,15 +34,20 @@ fun TempCategorySettings(uiState:SettingUiState){
     val account=uiState.uid
     val store=remember(context){PreviewStore(context)}
     val scope=rememberCoroutineScope()
+    val prefs=remember(context){context.getSharedPreferences("y115_precise_category",0)}
+    var useLocal by remember(account){mutableStateOf(prefs.getBoolean("local_"+account,true))}
+    var useHistory by remember(account){mutableStateOf(prefs.getBoolean("history_"+account,false))}
+    var inspectUnknown by remember(account){mutableStateOf(prefs.getBoolean("inspect_"+account,false))}
+    var pages by remember(account){mutableIntStateOf(prefs.getInt("pages_"+account,3).coerceIn(1,20))}
     var busy by remember(account){mutableStateOf(false)}
     var message by remember(account){mutableStateOf("")}
     var plan by remember(account,uiState.cloudLayout()){mutableStateOf<List<PreviewRepository.CategoryRepair>?>(null)}
     var job by remember(account){mutableStateOf<Job?>(null)}
     val layout=uiState.cloudLayout()
     val enabled=uiState.magnetClassifyTemp&&account.isNotBlank()
-    fun start(deep:Boolean,apply:List<PreviewRepository.CategoryRepair>?=null){
+    fun start(apply:List<PreviewRepository.CategoryRepair>?=null){
         if(busy||!enabled)return
-        busy=true;message=if(deep)"正在读取历史并核实未知文件名" else "正在读取完成任务"
+        busy=true;message=if(apply==null)"正在生成精准修复名单" else "正在核实并移动指定目录"
         job=scope.launch{
             try{
                 check(AccountRuntime.awaitReady()){"账号尚未准备好"}
@@ -55,10 +60,10 @@ fun TempCategorySettings(uiState:SettingUiState){
                 }
                 check(safe()){"请关闭播放器或磁力窗口，等待传输及目录接口恢复"}
                 if(apply==null){
-                    plan=service.previewCategoryRepair(account,allowMove={safe()},onProgress={message=it},
-                        knownOnly=!deep,historyPages=uiState.magnetHistoryPages,maxRecords=30,includeVerified=true)
+                    plan=service.previewPreciseCategoryRepair(account,useLocal=useLocal,historyPages=if(useHistory)pages else 0,
+                        inspectUnknown=inspectUnknown,allowMove={safe()},onProgress={message=it})
                 }else{
-                    val moved=service.applyCategoryRepair(account,apply,allowMove={safe()})
+                    val moved=service.applyPreciseCategoryRepair(account,apply,allowMove={safe()},onProgress={message=it})
                     message="已移动 $moved / ${apply.size} 个任务；未核实项保留原位"
                 }
             }catch(e:CancellationException){throw e}
@@ -68,24 +73,39 @@ fun TempCategorySettings(uiState:SettingUiState){
     }
     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text("旧任务不再后台自动扫描。可在临时目录的文件夹菜单直接分类。",style=MaterialTheme.typography.bodySmall)
-        Text("历史重新分类",style=MaterialTheme.typography.titleSmall)
-        Text("先按任务 Hash 和目录 ID 定位；深度模式才读取未知文件名。每次最多30个任务、100次目录请求。",style=MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            TextButton(onClick={start(false)},enabled=enabled&&!busy){Text("历史分类 / 预览")}
-            TextButton(onClick={start(true)},enabled=enabled&&!busy){Text("深度分类 / 继续")}
+        Text("精准历史分类修复",style=MaterialTheme.typography.titleSmall)
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Checkbox(useLocal,{useLocal=it;prefs.edit().putBoolean("local_"+account,it).apply()},enabled=!busy)
+            Text("使用本地磁力索引")
         }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Checkbox(useHistory,{useHistory=it;prefs.edit().putBoolean("history_"+account,it).apply()},enabled=!busy)
+            Text("补充查询云下载历史")
+        }
+        if(useHistory)Row(verticalAlignment=Alignment.CenterVertically){
+            Text("历史页数：$pages",Modifier.weight(1f))
+            listOf(1,3,5,10,20).forEach{n->
+                TextButton(enabled=!busy,onClick={pages=n;prefs.edit().putInt("pages_"+account,n).apply()}){Text(n.toString())}
+            }
+        }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Checkbox(inspectUnknown,{inspectUnknown=it;prefs.edit().putBoolean("inspect_"+account,it).apply()},enabled=!busy)
+            Text("检查未知文件夹内容")
+        }
+        Text("仅修复有 LTX 正面证据的已完成任务；跳过手动分类。预览默认不访问网盘，每批最多30个目录。",style=MaterialTheme.typography.bodySmall)
+        TextButton(onClick={start()},enabled=enabled&&!busy&&(useLocal||useHistory||inspectUnknown)){Text("生成修复名单")}
         if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={job?.cancel()}){Text("停止")}}
         if(message.isNotBlank())Text(message,style=MaterialTheme.typography.bodySmall)
     }
     plan?.let{entries->
         AlertDialog(onDismissRequest={plan=null},title={Text("确认分类移动")},
             text={Column{
-                Text("待移动 ${entries.size} 个已确认任务；保持原目录，不覆盖同名资源。")
-                LazyColumn(Modifier.heightIn(max=320.dp)){items(entries){entry->
+                Text("候选 ${entries.size} 个任务；本次最多核实并移动30个，未核实项保留原位。")
+                LazyColumn(Modifier.heightIn(max=320.dp)){items(entries.take(30)){entry->
                     Text("${entry.evidence} → ${entry.target}",Modifier.padding(vertical=4.dp))
                 }}
             }},
-            confirmButton={TextButton(enabled=entries.isNotEmpty()&&!busy,onClick={plan=null;start(false,entries)}){Text("确认批量移动")}},
+            confirmButton={TextButton(enabled=entries.isNotEmpty()&&!busy,onClick={plan=null;start(entries)}){Text("确认批量移动")}},
             dismissButton={TextButton(onClick={plan=null}){Text("取消")}})
     }
 }
