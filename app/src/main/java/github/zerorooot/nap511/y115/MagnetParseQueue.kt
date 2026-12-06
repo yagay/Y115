@@ -250,7 +250,7 @@ class MagnetParseWorker @AssistedInject constructor(
             val refreshItems=queue.items(account).filter{it.needsRefresh&&(MagnetTitlePolicy.refreshDue(it.waitingCloud,it.titleEvidence.rank,it.refreshChecks,it.lastRefresh,now)||
                 visibleRefresh&&it.waitingCloud&&(it.lastRefresh<=0L||now<it.lastRefresh||now-it.lastRefresh>=30000L))}
                 .sortedBy{it.lastRefresh}.take(20)
-            val batchHashes=refreshItems.filter{store.batchReceipt(account,it.hash)?.outcome?.let{outcome->outcome!=BatchSubmitOutcome.REJECTED}==true}.map{it.hash}.toSet()
+            val batchHashes=refreshItems.filter{it.state==MagnetQueueState.CLOUD&&store.batchReceipt(account,it.hash)?.outcome?.let{outcome->outcome!=BatchSubmitOutcome.REJECTED}==true}.map{it.hash}.toSet()
             val batchTasks=if(batchHashes.isEmpty())emptyMap() else try{service.batchHistory(account,batchHashes,maxOf(1,cfg.magnetHistoryPages),includeFailed=true)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","refresh_unconfirmed",error=e);emptyMap()}
             for(item in refreshItems){
                 if(android.os.SystemClock.elapsedRealtime()-start>7*60*1000L)break
@@ -260,7 +260,13 @@ class MagnetParseWorker @AssistedInject constructor(
                     val refreshed=if(record!=null)managed(item,record,service)
                     else if(receipt!=null&&receipt.outcome!=BatchSubmitOutcome.REJECTED&&item.state==MagnetQueueState.CLOUD){
                         val matches=batchTasks[item.hash].orEmpty().filter{it.task.wpPathId==receipt.root}
-                        if(matches.any{it.type!=OfflineTaskType.FailedList})cloud(item,matches.filter{it.type!=OfflineTaskType.FailedList},service)
+                        if(matches.any{it.type!=OfflineTaskType.FailedList}){
+                            val next=cloud(item,matches.filter{it.type!=OfflineTaskType.FailedList},service)
+                            if(next.waitingCloud&&item.refreshChecks>=4&&matches.none{it.type==OfflineTaskType.DownloadingList}&&
+                                matches.any{it.type==OfflineTaskType.CompletedList})
+                                next.copy(state=MagnetQueueState.ACTION,detail="批量任务完成，资源归属未核实",localConflict=true,actionReason=MagnetActionReason.BATCH_UNCONFIRMED)
+                            else next
+                        }
                         else if(matches.any{it.type==OfflineTaskType.FailedList})item.copy(state=MagnetQueueState.ACTION,detail="云下载失败",actionReason=MagnetActionReason.BATCH_REJECTED,localConflict=true)
                         else if(item.refreshChecks>=4)item.copy(state=MagnetQueueState.ACTION,detail="批量提交待核实",actionReason=MagnetActionReason.BATCH_UNCONFIRMED,localConflict=true)
                         else item

@@ -633,6 +633,7 @@ class MagnetActivity : ComponentActivity() {
             catch(e:Exception){
                 UnifiedLog.event("magnet","existing_resource_read_failed",error=e)
                 existingResource=null;entries=emptyList();selected=emptySet()
+                if(store.batchReceipt(account,candidate.task.infoHash)!=null&&openIndexed(candidate.task.infoHash))return
             }
         }
         showMatches=true
@@ -1309,7 +1310,8 @@ class MagnetActivity : ComponentActivity() {
                 matchingTasks.take(10).forEach { item ->
                     val task=item.task
                     Text(task.name,style=MaterialTheme.typography.bodyMedium)
-                    val cid=task.fileId.takeIf{it.matches(Regex("[0-9]{1,32}")) && it!="0"}
+                    val batchRoot=store.batchReceipts(account).firstOrNull{it.hash.equals(task.infoHash,true)&&it.root==task.wpPathId}?.root
+                    val cid=(batchRoot?:task.fileId).takeIf{it.matches(Regex("[0-9]{1,32}")) && it!="0"}
                     Text(if(item.type==OfflineTaskType.CompletedList) "已完成" else "下载中 ${task.percentDone.toInt()}%")
                     if(MagnetRoutePolicy.readableTask(item.type==OfflineTaskType.CompletedList,task.status,task.fileId))
                         TextButton(enabled=!busy,onClick={showMatches=false;runTask{openExisting(item)}}){Text("读取文件并播放")}

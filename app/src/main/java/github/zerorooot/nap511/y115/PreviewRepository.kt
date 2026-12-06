@@ -128,6 +128,17 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     completed.map{it.task.fileId}.distinct().size!=completed.size){
                     UnifiedLog.event("magnet_batch","archive_wait_for_distinct_resources");continue
                 }
+                val direct=directEntries(session,receipt.root)
+                val allScoped=completed.all{match->
+                    val sibling=siblings.single{it.hash.equals(match.task.infoHash,true)}
+                    val id=match.task.fileId
+                    // For a previously archived file, its durable exact binding remains proof.
+                    sibling.resourceId==id || (direct.count{entry->
+                        if(entry.fileId.isNotBlank())entry.fileId==id&&DirectoryScope.fileBelongs(receipt.root,entry.parentId,entry.categoryId)
+                        else entry.categoryId==id&&DirectoryScope.childFolder(receipt.root,entry.categoryId,entry.parentId)
+                    }==1&&store.bindBatchResource(account,sibling,id))
+                }
+                if(!allScoped){UnifiedLog.event("magnet_batch","archive_scope_unconfirmed");continue}
                 val task=completed.singleOrNull{it.task.infoHash.equals(receipt.hash,true)&&it.task.fileId==receipt.resourceId}
                 if(task==null)continue
                 try{scanExisting(account,task)}
@@ -291,8 +302,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 detail="已有云任务 · 等待完成",actionReason=null,localConflict=false)
             tasks.isEmpty()
         }
+        var rateLimited=false
         for((_,group) in fresh.groupBy{layout.tempCategory(it.link,it.title)}){
             if(group.isEmpty())continue
+            if(rateLimited){group.forEach{result[it.id]=blocked(it,MagnetActionReason.HISTORY_QUERY,"接口限流，未提交")};continue}
             try{
                 beforeMutation()
                 session.requireValid()
@@ -320,6 +333,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 }
                 UnifiedLog.event("magnet_batch","submitted",code=group.size)
             }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
+                rateLimited=MagnetParallelPolicy.rateLimited(e)
                 UnifiedLog.event("magnet_batch","submit_unconfirmed",error=e)
                 group.forEach{item->
                     result[item.id]=if(store.batchReceipt(account,item.hash)!=null)
@@ -853,6 +867,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         UnifiedLog.event("magnet","existing_task_revalidated",code=item.sourcePage)
         val receipts=store.batchReceipts(account)
         val receipt=receipts.lastOrNull{it.hash.equals(current.infoHash,true)&&it.root==current.wpPathId}
+        check(receipt!=null||receipts.none{it.hash.equals(current.infoHash,true)&&it.outcome!=BatchSubmitOutcome.REJECTED}){"批量任务保存目录与提交凭据不一致"}
         check(receipts.none{it.root==current.fileId}){"服务器返回共用批次目录，无法确认单任务文件归属"}
         val scan=if(receipt!=null){
             check(MagnetBatchPolicy.distinctResource(receipt.root,current.fileId)){"批量资源ID无效"}
