@@ -47,7 +47,7 @@ class MagnetIndexWorker @AssistedInject constructor(
             val service=PreviewRepository(repo,PreviewStore(applicationContext)).apply{layout=state.cloudLayout()}
             index.markAttempted(account)
             val historyBudget=IndexScanPolicy.historyBudget(manualRebuild,state.magnetHistoryPages)
-            val report=service.rebuildMagnetIndex(account,historyBudget){publish(it)}
+            val report=service.rebuildMagnetIndex(account,historyBudget,index.scanParallelism()){publish(it)}
             if(report.complete)index.markRebuilt(account)
             val final=MagnetIndexProgress(if(report.complete)action+"完成" else action+"结束（部分待核实）",
                 checked=report.checked,unresolved=report.unresolved,errors=report.errors,
