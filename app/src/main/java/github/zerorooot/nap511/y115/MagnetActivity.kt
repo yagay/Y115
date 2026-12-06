@@ -278,7 +278,15 @@ class MagnetActivity : ComponentActivity() {
                     else{openRecord(current);load(current)}
                 }
                 MagnetQueueState.INDEXED->if(!openIndexed(item.hash)){unresolvedLink=item.link;message="索引文件已变化，请重新查询"}
-                MagnetQueueState.CLOUD->showExistingCloud(item.cloudTasks.orEmpty())
+                MagnetQueueState.CLOUD->{
+                    val receipt=store.batchReceipt(account,item.hash)
+                    if(receipt!=null&&receipt.outcome!=BatchSubmitOutcome.REJECTED){
+                        val matches=service.batchHistory(account,setOf(item.hash),maxOf(1,historyPages),includeFailed=true)[item.hash].orEmpty()
+                            .filter{it.task.wpPathId==receipt.root}
+                        if(matches.any{it.type!=OfflineTaskType.FailedList})showExistingCloud(matches.filter{it.type!=OfflineTaskType.FailedList})
+                        else{unresolvedLink=item.link;localConflict=true;message=if(matches.isEmpty())"批量提交等待云端确认" else "批量云下载失败";refreshDownloadLocations(item.link)}
+                    }else showExistingCloud(item.cloudTasks.orEmpty())
+                }
                 MagnetQueueState.SEED->cachedTorrent=item.seed
                 MagnetQueueState.LOCAL->{
                     localMetadata=MagnetMetadataResolver(this@MagnetActivity,repo).cached(account,item.hash)
@@ -705,7 +713,7 @@ class MagnetActivity : ComponentActivity() {
         activeScanIncomplete=scan.truncated;entries=scan.files;applySelection()
         updateQueueName(item.task.infoHash,cloudName=item.task.name,files=entries)
         showMatches=false
-        message="已有云资源 · 只读列表 · ${entries.size} 个文件"+if(scan.truncated)"（清单不完整）" else ""
+        message=(if(store.batchReceipt(account,item.task.infoHash)?.root==item.task.wpPathId)"批量云资源 · 按任务读取" else "已有云资源 · 只读列表")+" · ${entries.size} 个文件"+if(scan.truncated)"（清单不完整）" else ""
         DiagnosticReport.event(this@MagnetActivity,"magnet","existing_playable")
     }
     private fun closeResource(){
@@ -806,13 +814,17 @@ class MagnetActivity : ComponentActivity() {
         val video = PlaybackResolver(repo).resolve(
             VideoBean(pickCode = first.file.pickCode, fileId = first.file.fileId, name = first.file.name),
             index, forceTranscode = cfg.videoLinkMode).copy(parentId = first.parent, fileSize = first.file.size)
+        val batchKey=existingResource?.task?.let{task->store.batchReceipts(account).lastOrNull{
+            it.hash.equals(task.infoHash,true)&&it.root==task.wpPathId&&it.resourceId==task.fileId&&it.outcome==BatchSubmitOutcome.ACCEPTED
+        }?.playbackKey}
+        val archiveKey=item?.key?:batchKey
         val params = LaunchVideoParams(video, VideoAttributeBean(isAutoRotate = cfg.autoRotateEnabled,
             videoLinkMode = cfg.videoLinkMode, autoJumpRetry = cfg.autoJumpRetry, hideLoading = cfg.hideLoadingView,
             positionAfterAt = cfg.positionAfterAt, automaticSubtitle = cfg.automaticSubtitle, videoRepeatMode = cfg.videoRepeatMode,
             holdSpeedEnabled = cfg.holdSpeedEnabled, seekSeconds = cfg.seekSeconds, controlHideSeconds = cfg.controlHideSeconds, mediaPrefixEnabled=cfg.mediaPrefixEnabled),
             extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
             queue.map { it.file.toPlaybackItem(it.parent) }, first.parent,
-            previewRecordKey=item?.key,previewAccount=account.takeIf{item!=null})
+            previewRecordKey=archiveKey,previewAccount=account.takeIf{archiveKey!=null})
         session.requireValid()
         item?.let{store.put(it.copy(touched = System.currentTimeMillis()))}
         startActivity(Intent(this, VideoActivity::class.java).putExtra("bean", Gson().toJson(params)))

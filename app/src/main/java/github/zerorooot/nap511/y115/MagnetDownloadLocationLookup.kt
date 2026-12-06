@@ -91,8 +91,24 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
             if(!historyDisabled){
                 try{
                     matchedTasks=previews.existingTasks(account,hash,maxPages=historyPages)
+                    val roots=store.batchReceipts(account).map{it.root}.toSet()
                     for(task in matchedTasks.filter{it.type==OfflineTaskType.CompletedList&&it.task.status==2}){
-                        read(task.task.fileId,completed=true)
+                        if(task.task.wpPathId in roots){
+                            // Never display a shared root's unrelated files as this magnet's files.
+                            try{
+                                val scan=previews.scanExisting(account,task)
+                                val indexed=scan.files.groupBy{it.parent}
+                                for((cid,files) in indexed){
+                                    val page=repo.getFiles(cid=cid,limit=1,fcMix=1)
+                                    session.requireValid()
+                                    if(page.isSuccess&&DirectoryScope.matches(cid,page.cid,page.path.lastOrNull()?.cid)){
+                                        locations[cid]=MagnetDownloadLocation(cid,"/"+page.path.filter{it.cid!="0"}.joinToString("/"){it.name},
+                                            "批量任务 · 已核实 ${files.size} 个文件",files.take(5).map{it.file.name})
+                                    }else unverified++
+                                }
+                            }catch(e:CancellationException){throw e}catch(e:Exception){unverified++}
+                        }else if(task.task.fileId !in roots)read(task.task.fileId,completed=true)
+                        else unverified++
                     }
                     // History inspection is bounded by the user's existing setting.
                     limited=true

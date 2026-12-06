@@ -106,10 +106,37 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         for((key,items) in pending.groupBy{it.recordKey}){
             if(PreviewUse.videoBusy()||!allowMove())break
             val record=store.records(account).firstOrNull{it.key==key}
-            if(record==null){UnifiedLog.event("magnet","played_archive_record_missing");continue}
-            if(!owned(record)){UnifiedLog.event("magnet","played_archive_ownership_unconfirmed");continue}
-            if(!finished(record)){UnifiedLog.event("magnet","played_archive_task_not_confirmed");continue}
-            val scan=scan(record)
+            val batch=if(record==null)store.batchReceipts(account).firstOrNull{it.playbackKey==key&&it.resourceId!=null}else null
+            if(record==null&&batch==null){UnifiedLog.event("magnet","played_archive_record_missing");continue}
+            val sourceHash=record?.hash?:batch!!.hash
+            val sourceCid=record?.cid?:batch!!.resourceId!!
+            val scan=if(record!=null){
+                if(!owned(record)){UnifiedLog.event("magnet","played_archive_ownership_unconfirmed");continue}
+                if(!finished(record)){UnifiedLog.event("magnet","played_archive_task_not_confirmed");continue}
+                scan(record)
+            }else{
+                // For a shared destination, all potentially accepted siblings must be settled,
+                // with distinct server resource IDs, before any file can be moved.
+                val receipt=batch!!
+                val siblings=store.batchReceipts(account).filter{it.root==receipt.root&&it.outcome!=BatchSubmitOutcome.REJECTED}
+                val history=batchHistory(account,siblings.map{it.hash}.toSet(),20,includeFailed=true)
+                val completed=siblings.mapNotNull{other->
+                    history[other.hash].orEmpty().filter{it.task.wpPathId==receipt.root&&
+                        MagnetRoutePolicy.readableTask(it.type==OfflineTaskType.CompletedList,it.task.status,it.task.fileId)}.singleOrNull()
+                }
+                if(completed.size!=siblings.size||completed.any{!MagnetBatchPolicy.distinctResource(receipt.root,it.task.fileId)}||
+                    completed.map{it.task.fileId}.distinct().size!=completed.size){
+                    UnifiedLog.event("magnet_batch","archive_wait_for_distinct_resources");continue
+                }
+                val task=completed.singleOrNull{it.task.infoHash.equals(receipt.hash,true)&&it.task.fileId==receipt.resourceId}
+                if(task==null)continue
+                try{scanExisting(account,task)}
+                catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
+                    // A previously moved file can be recovered only by matching its exact ID and pickcode below.
+                    UnifiedLog.event("magnet_batch","archive_source_unconfirmed",error=e)
+                    PreviewScan(emptyList(),false)
+                }
+            }
             if(scan.truncated){UnifiedLog.event("magnet","played_archive_scan_incomplete");continue}
             for(item in items){
                 if(PreviewUse.videoBusy())break
@@ -119,7 +146,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     val prior=listOfNotNull(store.playedRoot(account),store.legacyPlayedRoot(account)).distinctBy{it.cid}
                     val found=prior.firstOrNull{root->containsFolder(session,root.parent?:"0",root.cid,root.name)&&directEntries(session,root.cid).any{it.fileId==item.fileId&&it.pickCode==item.pickCode}}
                     if(found!=null){
-                        updateIndex{store.index.recordMove(account,record.hash,record.cid,found.cid,item.fileId,item.pickCode,"played",true)}
+                        updateIndex{store.index.recordMove(account,sourceHash,sourceCid,found.cid,item.fileId,item.pickCode,"played",true)}
                         store.clearPlayed(account,setOf(item.fileId));moved++
                     }
                     continue
@@ -127,7 +154,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val root=ensurePlayedRoot(account,session)
                 val files=directEntries(session,root.cid)
                 if(files.any{it.fileId==item.fileId&&it.pickCode==item.pickCode}){
-                    updateIndex{store.index.recordMove(account,record.hash,record.cid,root.cid,item.fileId,item.pickCode,"played",true)}
+                    updateIndex{store.index.recordMove(account,sourceHash,sourceCid,root.cid,item.fileId,item.pickCode,"played",true)}
                     store.clearPlayed(account,setOf(item.fileId));moved++;continue
                 }
                 if(files.any{it.name.equals(entry.file.name,true)}){
@@ -138,9 +165,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val result=repo.removeAllFile(root.cid,listOf(entry.file))
                 session.requireValid()
                 if(!result.state){UnifiedLog.event("magnet","played_move_failed");continue}
-                updateIndex{store.index.recordMove(account,record.hash,record.cid,root.cid,item.fileId,item.pickCode,"played",false)}
+                updateIndex{store.index.recordMove(account,sourceHash,sourceCid,root.cid,item.fileId,item.pickCode,"played",false)}
                 if(directEntries(session,root.cid).any{it.fileId==item.fileId&&it.pickCode==item.pickCode}){
-                    updateIndex{store.index.recordMove(account,record.hash,record.cid,root.cid,item.fileId,item.pickCode,"played",true)}
+                    updateIndex{store.index.recordMove(account,sourceHash,sourceCid,root.cid,item.fileId,item.pickCode,"played",true)}
                     store.clearPlayed(account,setOf(item.fileId));moved++
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(root.cid)

@@ -117,7 +117,7 @@ class PreviewStore(context: Context) {
     fun markPlayed(account:String,recordKey:String,fileId:String,pickCode:String)=synchronized(lock){
         SessionGuard.capture(account)
         if(!DirectoryScope.validId(fileId)||fileId=="0"||pickCode.isBlank()||
-            records(account).none{it.key==recordKey})return@synchronized false
+            (records(account).none{it.key==recordKey}&&batchReceipts(account).none{it.playbackKey==recordKey&&it.resourceId!=null&&it.outcome==BatchSubmitOutcome.ACCEPTED}))return@synchronized false
         val pending=pendingPlayed(account)
         if(pending.any{it.fileId==fileId})return@synchronized true
         check(pending.size<5000){"已播放待归档记录已满"}

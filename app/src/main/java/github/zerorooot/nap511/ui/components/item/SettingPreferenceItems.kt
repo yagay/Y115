@@ -86,7 +86,7 @@ fun LazyListScope.downloadAria2PreferenceItems(
             onSaveConfig(ConfigKeyUtil.Y115_MAGNET_PARALLEL,github.zerorooot.nap511.y115.MagnetParallelPolicy.limit(it))
         }}
     ) }
-    item { SwitchPreferenceItem(title="自动批量云下载",summary="仅自动确认开启时生效；同类任务共用批次目录，按115返回的资源ID读取。批量资源暂不自动归档或清理。",
+    item { SwitchPreferenceItem(title="自动批量云下载",summary="仅自动确认开启时生效；同类任务共用批次目录，按115返回的资源ID读取。独立资源核实后可按文件归档；不自动删除共用批次目录。",
         checked=uiState.magnetBatch,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_BATCH,it)}) }
     item { EditTextPreferenceItem(title="每批最大任务数",summary="当前 ${uiState.magnetBatchSize} 个；默认10，按分类拆分",value=uiState.magnetBatchSize.toString(),
         label="1–20 个（客户端限制）",isNumber=true,onValueSave={value->value.toIntOrNull()?.let{onSaveConfig(ConfigKeyUtil.Y115_MAGNET_BATCH_SIZE,github.zerorooot.nap511.y115.MagnetBatchPolicy.limit(it))}}) }

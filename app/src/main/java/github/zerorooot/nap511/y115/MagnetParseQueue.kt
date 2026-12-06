@@ -250,7 +250,7 @@ class MagnetParseWorker @AssistedInject constructor(
             val refreshItems=queue.items(account).filter{it.needsRefresh&&(MagnetTitlePolicy.refreshDue(it.waitingCloud,it.titleEvidence.rank,it.refreshChecks,it.lastRefresh,now)||
                 visibleRefresh&&it.waitingCloud&&(it.lastRefresh<=0L||now<it.lastRefresh||now-it.lastRefresh>=30000L))}
                 .sortedBy{it.lastRefresh}.take(20)
-            val batchHashes=refreshItems.filter{store.batchReceipt(account,it.hash)!=null}.map{it.hash}.toSet()
+            val batchHashes=refreshItems.filter{store.batchReceipt(account,it.hash)?.outcome?.let{outcome->outcome!=BatchSubmitOutcome.REJECTED}==true}.map{it.hash}.toSet()
             val batchTasks=if(batchHashes.isEmpty())emptyMap() else try{service.batchHistory(account,batchHashes,maxOf(1,cfg.magnetHistoryPages),includeFailed=true)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","refresh_unconfirmed",error=e);emptyMap()}
             for(item in refreshItems){
                 if(android.os.SystemClock.elapsedRealtime()-start>7*60*1000L)break
@@ -258,7 +258,7 @@ class MagnetParseWorker @AssistedInject constructor(
                     val record=store.activeRecords(account).firstOrNull{it.hash==item.hash&&it.cid==item.recordCid}
                     val receipt=store.batchReceipt(account,item.hash)
                     val refreshed=if(record!=null)managed(item,record,service)
-                    else if(receipt!=null&&item.state==MagnetQueueState.CLOUD){
+                    else if(receipt!=null&&receipt.outcome!=BatchSubmitOutcome.REJECTED&&item.state==MagnetQueueState.CLOUD){
                         val matches=batchTasks[item.hash].orEmpty().filter{it.task.wpPathId==receipt.root}
                         if(matches.any{it.type!=OfflineTaskType.FailedList})cloud(item,matches.filter{it.type!=OfflineTaskType.FailedList},service)
                         else if(matches.any{it.type==OfflineTaskType.FailedList})item.copy(state=MagnetQueueState.ACTION,detail="云下载失败",actionReason=MagnetActionReason.BATCH_REJECTED,localConflict=true)
@@ -317,6 +317,11 @@ class MagnetParseWorker @AssistedInject constructor(
         val files=if(candidate==null)emptyList()else try{service.scanExisting(itemAccount(),candidate).files}
             catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
         val readable=files.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}
+        if(!readable&&candidate!=null&&store.batchReceipt(itemAccount(),item.hash)!=null){
+            val archived=try{service.scanIndexed(itemAccount(),item.hash)}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
+            if(archived.isNotEmpty())return item.copy(state=MagnetQueueState.INDEXED,recordCid=null,cloudTasks=null,
+                detail="已有索引资源 · 点击查看",actionReason=null,localConflict=false).named(files=archived)
+        }
         return item.copy(state=MagnetQueueState.CLOUD,recordCid=null,cloudTasks=tasks.take(10),progressPercent=null,
             detail=when{
                 readable->"已有云资源 · 点击查看"
