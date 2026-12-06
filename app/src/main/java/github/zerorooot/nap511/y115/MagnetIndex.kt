@@ -163,6 +163,8 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             .putInt(prefix+"unresolved",progress.unresolved).putInt(prefix+"errors",progress.errors)
             .putInt(prefix+"verified",progress.verified).putString(prefix+"reason",progress.reason).apply()
     }
+    fun scanParallelism():Int=IndexScanPolicy.parallelism(app.getSharedPreferences(PREFS,0).getInt("scan_parallelism",IndexScanPolicy.DEFAULT_PARALLELISM))
+    fun setScanParallelism(value:Int){app.getSharedPreferences(PREFS,0).edit().putInt("scan_parallelism",IndexScanPolicy.parallelism(value)).apply()}
     fun enabled():Boolean=app.getSharedPreferences(PREFS,0).getBoolean("enabled",false)
     fun setEnabled(value:Boolean){
         app.getSharedPreferences(PREFS,0).edit().putBoolean("enabled",value).apply()
