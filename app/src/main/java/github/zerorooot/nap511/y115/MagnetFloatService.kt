@@ -40,12 +40,13 @@ class MagnetFloatService:Service(){
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         account=UserSessionManager.uid
-        if(account.isBlank()||!Settings.canDrawOverlays(this)){stopSelf();return START_NOT_STICKY}
+        if(account.isBlank()||!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return START_NOT_STICKY}
         try{
             val note=notification(this,queue.items(account),true)
             if(Build.VERSION.SDK_INT>=34)startForeground(NOTIFICATION,note,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else startForeground(NOTIFICATION,note)
         }catch(e:Exception){UnifiedLog.event("magnet_float","foreground_failed",error=e);showFallback(this);stopSelf();return START_NOT_STICKY}
+        running=true
         observer?.cancel()
         observer=scope.launch{MagnetParseQueue.changes.collect{render()}}
         visibility?.cancel()
@@ -62,7 +63,13 @@ class MagnetFloatService:Service(){
         return START_NOT_STICKY
     }
 
+    @Suppress("DEPRECATION")
     private fun bounds():Pair<Int,Int>{
+        if(Build.VERSION.SDK_INT<30){
+            val metrics=android.util.DisplayMetrics()
+            wm.defaultDisplay.getMetrics(metrics)
+            return (metrics.widthPixels-dp(54)).coerceAtLeast(0) to (metrics.heightPixels-dp(54)).coerceAtLeast(0)
+        }
         val metrics=wm.currentWindowMetrics
         val insets=metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         return (metrics.bounds.width()-insets.right-dp(54)).coerceAtLeast(0) to
@@ -83,7 +90,7 @@ class MagnetFloatService:Service(){
         if(listVisible.value||locked){removeBubble();return}
         if(bubble==null)createBubble()
         bubble?.apply{
-            text=if(items.size>99)"99+" else items.size.toString()
+            text="Y"+(if(items.size>99)"99+" else items.size.toString())
             contentDescription="Y115 磁力任务，共 "+items.size+" 个，"+pending+" 个处理中，点击查看"
             background=GradientDrawable().apply{
                 shape=GradientDrawable.OVAL
@@ -106,7 +113,7 @@ class MagnetFloatService:Service(){
             y=savedY.coerceIn(dp(32).coerceAtMost(bounds.second),bounds.second)
         }
         val view=TextView(this).apply{
-            gravity=Gravity.CENTER;textSize=18f;setTextColor(Color.WHITE)
+            gravity=Gravity.CENTER;textSize=15f;setTextColor(Color.WHITE)
             typeface=android.graphics.Typeface.DEFAULT_BOLD
             elevation=dp(6).toFloat();isClickable=true
             setOnClickListener{
@@ -151,6 +158,7 @@ class MagnetFloatService:Service(){
         bubble=null;params=null
     }
     override fun onDestroy(){
+        running=false
         scope.cancel();removeBubble()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -159,11 +167,14 @@ class MagnetFloatService:Service(){
         private const val CHANNEL="y115_magnet_float"
         private const val NOTIFICATION=71046
         private const val FALLBACK=71047
+        @Volatile private var running=false
         private val listVisible=MutableStateFlow(false)
         fun setListVisible(visible:Boolean){listVisible.value=visible}
+        fun refreshFallback(context:Context){if(!running)showFallback(context)}
         fun permissionIntent(context:Context)=Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+context.packageName))
         fun hasPermission(context:Context)=Settings.canDrawOverlays(context)
         fun show(context:Context){
+            if(UserSessionManager.uid.isBlank()||MagnetParseQueue(context).items(UserSessionManager.uid).isEmpty())return
             if(!hasPermission(context)){showFallback(context);return}
             try{
                 ContextCompat.startForegroundService(context,Intent(context,MagnetFloatService::class.java))

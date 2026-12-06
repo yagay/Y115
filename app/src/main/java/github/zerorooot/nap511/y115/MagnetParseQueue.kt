@@ -35,7 +35,8 @@ data class MagnetQueueItem(
 
 /** Private durable queue. A task is keyed by account + normalized info hash, not by Activity. */
 class MagnetParseQueue(context:Context){
-    private val prefs=context.applicationContext.getSharedPreferences("y115_magnet_parse_queue",Context.MODE_PRIVATE)
+    private val app=context.applicationContext
+    private val prefs=app.getSharedPreferences("y115_magnet_parse_queue",Context.MODE_PRIVATE)
     private val gson=Gson()
     private fun read(account:String):List<MagnetQueueItem> = try{
         gson.fromJson<List<MagnetQueueItem>>(prefs.getString("queue_"+account,"[]"),object:TypeToken<List<MagnetQueueItem>>(){}.type)?:emptyList()
@@ -43,6 +44,8 @@ class MagnetParseQueue(context:Context){
     private fun write(account:String,items:List<MagnetQueueItem>){
         check(prefs.edit().putString("queue_"+account,gson.toJson(items)).commit()){"磁力队列保存失败"}
         changes.value=changes.value+1
+        // Keep the notification entry usable even when no overlay service is running.
+        if(UserSessionManager.uid==account)runCatching{MagnetFloatService.refreshFallback(app)}
     }
     fun items(account:String):List<MagnetQueueItem> = synchronized(lock){read(account)}
     fun enqueue(account:String,links:List<String>,dest:String,auto:Boolean):Int=synchronized(lock){

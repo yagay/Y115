@@ -308,7 +308,8 @@ class MagnetActivity : ComponentActivity() {
     private fun minimizePopup(){
         if(!externalMode||!isTaskRoot){message="当前窗口不能独立折叠";return}
         MagnetPopupSession.set(this,true)
-        if(moveTaskToBack(true)){MagnetFloatService.setListVisible(false);MagnetFloatService.show(this)}
+        MagnetFloatService.show(this)
+        if(moveTaskToBack(true)){MagnetFloatService.setListVisible(false)}
         else{MagnetPopupSession.set(this,false);message="暂时无法折叠窗口"}
     }
     @android.annotation.SuppressLint("MissingPermission")

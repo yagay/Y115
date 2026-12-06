@@ -138,8 +138,11 @@ class OfflineTaskActivity : ComponentActivity() {
                 val count=queue.enqueue(account,links,dest,state.magnetAutoParse)
                 github.zerorooot.nap511.y115.MagnetPopupSession.set(this@OfflineTaskActivity,true)
                 github.zerorooot.nap511.y115.MagnetFloatService.show(this@OfflineTaskActivity)
-                if(queue.items(account).any{it.pending||it.waitingCloud})
-                    github.zerorooot.nap511.y115.MagnetParseQueue.schedule(applicationContext,account)
+                if(queue.items(account).any{it.pending||it.waitingCloud}){
+                    try{github.zerorooot.nap511.y115.MagnetParseQueue.schedule(applicationContext,account)}
+                    catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(e:Exception){toastProvider.showToast("队列已保存，后台调度暂时失败，请从图标重试");return@launch}
+                }
                 toastProvider.showToast(if(count>0)"已后台加入 "+count+" 条磁力" else "磁力已在列表中，或队列已满")
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){toastProvider.showToast(e.message?:"加入磁力队列失败")}
