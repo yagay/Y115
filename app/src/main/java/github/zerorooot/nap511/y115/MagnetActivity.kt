@@ -94,8 +94,6 @@ class MagnetActivity : ComponentActivity() {
     private var videoOnly by mutableStateOf(true)
     private var minMiB by mutableIntStateOf(100)
     private var retention by mutableIntStateOf(0)
-    private var autoRepairEnabled by mutableStateOf(false)
-    private var categoryRepairPlan by mutableStateOf<List<PreviewRepository.CategoryRepair>?>(null)
     private var showCleanup by mutableStateOf(false)
     private var showSave by mutableStateOf(false)
     private var showRetention by mutableStateOf(false)
@@ -146,7 +144,6 @@ class MagnetActivity : ComponentActivity() {
             autoConfirm=state.magnetAutoConfirm
             historyPages=state.magnetHistoryPages
             account = state.uid
-            autoRepairEnabled=store.autoCategoryRepair(account)
             dest = intent.getStringExtra("cid")?.ifBlank { null } ?: state.defaultOfflineCid.ifBlank { "0" }
             if (account.isNotBlank() && UserSessionManager.uid != account) {
                 withTimeoutOrNull(5000) { snapshotFlow { UserSessionManager.uid }.first { it == account } }
@@ -165,13 +162,6 @@ class MagnetActivity : ComponentActivity() {
                 account.isBlank() || UserSessionManager.uid != account -> "请先在主界面登录115"
                 externalMode -> "磁力任务列表"
                 else -> "输入磁力，或恢复之前的临时目录"
-            }
-            if(intent.getBooleanExtra("categoryRepair",false)&&account.isNotBlank()&&cloudLayout.classifyTemp){
-                runTask{
-                    message="正在递归扫描其他分类"
-                    categoryRepairPlan=service.previewCategoryRepair(account,allowMove={settings.settingUiStateFlow.value.uid==account&&settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!PreviewUse.videoBusy()&&!TransferGuard.active(this@MagnetActivity,account)},onProgress={message=it})
-                    message += "；请确认移动计划"
-                }
             }
             val restored = records.firstOrNull { it.cid == savedInstanceState?.getString("recordCid") }
             if (!externalMode&&restored != null && UserSessionManager.uid == account) {
@@ -1108,23 +1098,6 @@ class MagnetActivity : ComponentActivity() {
                     }
                     OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;retryLink=null;confirmRetry=null;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
-                    if(cloudLayout.classifyTemp)TextButton(enabled=!busy&&account.isNotBlank(),onClick={runTask{
-                        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
-                        cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
-                        message="正在递归扫描其他分类"
-                        categoryRepairPlan=service.previewCategoryRepair(account,allowMove={settings.settingUiStateFlow.value.uid==account&&settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!PreviewUse.videoBusy()&&!TransferGuard.active(this@MagnetActivity,account)},onProgress={message=it})
-                        message += "；请确认移动计划"
-                    }}){Text("重新分类 / 预览")}
-                    if(cloudLayout.classifyTemp)Row(verticalAlignment=Alignment.CenterVertically){
-                        Switch(checked=autoRepairEnabled,enabled=!busy&&account.isNotBlank(),onCheckedChange={enabled->
-                            runTask{
-                                store.setAutoCategoryRepair(account,enabled)
-                                autoRepairEnabled=enabled
-                                if(enabled)TempCategoryWorker.schedule(applicationContext,true)
-                            }
-                        })
-                        Text("自动修复历史分类",modifier=Modifier.padding(start=8.dp))
-                    }
                     Text("临时下载：/${cloudLayout.root}/${cloudLayout.temp}"+(if(cloudLayout.classifyTemp)"（LTX / 其他）" else "")+" · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
                      Text("自动解析："+(if(autoParse)"开启" else "关闭")+" · 自动确认云下载："+(if(autoConfirm)"开启（可能消耗离线配额）" else "关闭"),style=MaterialTheme.typography.bodySmall)
                     Text(if(historyPages==0)"云端历史任务检查：关闭（可能重复下载）" else "云端历史任务检查：每类最多 $historyPages 页",style=MaterialTheme.typography.bodySmall)
@@ -1348,23 +1321,6 @@ class MagnetActivity : ComponentActivity() {
             text = { Text("移动到指定手动保存目录（默认 /${cloudLayout.root}/${cloudLayout.saved}），不保留子目录结构。未选文件仍留在临时目录，不会移动到根目录。") },
             confirmButton = { TextButton(onClick = { showSave = false; save() }) { Text("确认") } },
             dismissButton = { TextButton(onClick = { showSave = false }) { Text("取消") } })
-        categoryRepairPlan?.let{plan->
-            AlertDialog(onDismissRequest={categoryRepairPlan=null},title={Text("重新分类：其他 → LTX")},
-                text={Column{
-                    Text("发现 ${plan.size} 个可修复的已完成任务。保留原目录结构，不覆盖同名文件。")
-                    LazyColumn(Modifier.heightIn(max=320.dp)){
-                        items(plan){item->Text(item.evidence,modifier=Modifier.padding(vertical=4.dp))}
-                    }
-                }},
-                confirmButton={TextButton(enabled=plan.isNotEmpty()&&!busy,onClick={
-                    categoryRepairPlan=null
-                    runTask{
-                        val count=service.applyCategoryRepair(account,plan,allowMove={settings.settingUiStateFlow.value.uid==account&&settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!PreviewUse.videoBusy()&&!TransferGuard.active(this@MagnetActivity,account)})
-                        message="已移动 $count / ${plan.size} 个任务；冲突或无法验证的任务保留原位"
-                    }
-                }){Text("确认批量移动")}},
-                dismissButton={TextButton(onClick={categoryRepairPlan=null}){Text("取消")}})
-        }
         if (showCleanup) AlertDialog(onDismissRequest = { showCleanup = false }, title = { Text("清理临时目录？") },
             text = { Text("会将该独立目录及其中全部文件移入回收站。只有确认云下载完成和目录归属后才执行。") },
             confirmButton = { TextButton(onClick = { showCleanup = false; cleanup() }) { Text("确认清理") } },

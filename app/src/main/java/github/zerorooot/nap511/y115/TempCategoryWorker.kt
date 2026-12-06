@@ -28,7 +28,7 @@ class TempCategoryWorker @AssistedInject constructor(
         val records=store.records(account)
         val hasCleanup=records.any{!it.superseded&&it.oldCleanupKeys.orEmpty().isNotEmpty()}
         val hasCategory=state.magnetClassifyTemp&&records.any{it.submitted&&!it.superseded&&!it.classificationVerified}
-        val hasRepair=state.magnetClassifyTemp&&store.autoCategoryRepair(account)&&records.any{!it.superseded&&!it.classificationVerified&&(it.observedLtx||it.magnetName?.contains("LTX",true)==true)}
+        val hasRepair=state.magnetClassifyTemp&&store.autoCategoryRepair(account)&&records.any{!it.superseded&&it.submitted&&!it.classificationVerified}
         if(!hasCleanup&&!hasCategory&&!hasRepair)return Result.success()
         suspend fun safe():Boolean{
             val current=settings.settingUiStateFlow.value
@@ -39,10 +39,9 @@ class TempCategoryWorker @AssistedInject constructor(
         return try{withContext(DirectoryBudget(24)){
             val service=PreviewRepository(repo,store).apply{layout=state.cloudLayout()}
             if(hasCleanup)service.cleanupReplacedForAccount(account,allowDelete={safe()})
-            if(hasCategory)service.reconcileCategories(account,maxPages=2,allowMove={safe()},maxRecords=5)
-            if(hasRepair&&safe()){
-                val plan=service.previewCategoryRepair(account,allowMove={safe()&&store.autoCategoryRepair(account)},knownOnly=true)
-                service.applyCategoryRepair(account,plan,allowMove={safe()&&store.autoCategoryRepair(account)})
+            if((hasCategory||hasRepair)&&safe()){
+                val plan=service.previewCategoryRepair(account,allowMove={safe()},knownOnly=true,historyPages=2,maxRecords=5,includeVerified=hasRepair)
+                service.applyCategoryRepair(account,plan,allowMove={safe()})
             }
             Result.success()
         }}catch(e:CancellationException){throw e}

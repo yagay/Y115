@@ -148,6 +148,8 @@ class PreviewStore(context: Context) {
         putBatchReceipts(account,listOf(current.copy(resourceId=id,outcome=BatchSubmitOutcome.ACCEPTED)))
         true
     }
+    fun categoryScanStamp(item:PreviewRecord):String?=prefs.getString("category_scan_"+item.account+"_"+item.key,null)
+    fun rememberCategoryScan(item:PreviewRecord,stamp:String){prefs.edit().putString("category_scan_"+item.account+"_"+item.key,stamp).apply()}
     fun autoCategoryRepair(account:String)=prefs.getBoolean("category_repair_auto_$account",false)
     fun setAutoCategoryRepair(account:String,enabled:Boolean){
         check(prefs.edit().putBoolean("category_repair_auto_$account",enabled).commit()){"自动分类修复设置保存失败"}
