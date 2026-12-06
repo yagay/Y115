@@ -140,6 +140,13 @@ class MagnetParseQueue(context:Context){
                 .setBackoffCriteria(BackoffPolicy.LINEAR,15,TimeUnit.SECONDS).build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork("y115-magnet-quick-"+account,ExistingWorkPolicy.KEEP,request).result.await()
         }
+        /** A foreground overlay can request a bounded read-only progress refresh, never a new download. */
+        suspend fun refreshVisible(context:Context,account:String){
+            val request=OneTimeWorkRequestBuilder<MagnetParseWorker>()
+                .setInputData(workDataOf("account" to account,"refresh_only" to true,"visible_refresh" to true))
+                .setConstraints(constraints()).build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork("y115-magnet-visible-"+account,ExistingWorkPolicy.KEEP,request).result.await()
+        }
         suspend fun schedule(context:Context,account:String){
             if(account.isBlank())return
             val manager=WorkManager.getInstance(context.applicationContext)
@@ -188,7 +195,9 @@ class MagnetParseWorker @AssistedInject constructor(
                 if(queue.items(account).any{it.pending})return@withLock Result.retry()
             }
             val now=System.currentTimeMillis()
-            for(item in queue.items(account).filter{it.needsRefresh&&MagnetTitlePolicy.refreshDue(it.waitingCloud,it.titleEvidence.rank,it.refreshChecks,it.lastRefresh,now)}
+            val visibleRefresh=inputData.getBoolean("visible_refresh",false)
+            for(item in queue.items(account).filter{it.needsRefresh&&(MagnetTitlePolicy.refreshDue(it.waitingCloud,it.titleEvidence.rank,it.refreshChecks,it.lastRefresh,now)||
+                visibleRefresh&&it.waitingCloud&&(it.lastRefresh<=0L||now<it.lastRefresh||now-it.lastRefresh>=30000L))}
                 .sortedBy{it.lastRefresh}.take(20)){
                 if(android.os.SystemClock.elapsedRealtime()-start>7*60*1000L)break
                 try{

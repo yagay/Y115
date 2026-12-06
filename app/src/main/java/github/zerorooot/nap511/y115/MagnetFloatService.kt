@@ -41,6 +41,7 @@ class MagnetFloatService:Service(){
     private var account=""
     private var lastNotificationText:String?=null
     private var idleHide:Job?=null
+    private var lastProgressRefresh=0L
     private var observer:Job?=null
     private var visibility:Job?=null
     private var monitor:Job?=null
@@ -73,6 +74,12 @@ class MagnetFloatService:Service(){
                 delay(3000)
                 if(UserSessionManager.uid!=account||!Settings.canDrawOverlays(this@MagnetFloatService)){stopSelf();break}
                 render()
+                val now=android.os.SystemClock.elapsedRealtime()
+                if(now-lastProgressRefresh>=30000L&&queue.items(account).any{it.waitingCloud}){
+                    lastProgressRefresh=now
+                    try{MagnetParseQueue.refreshVisible(applicationContext,account)}
+                    catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_float","progress_refresh_failed",error=e)}
+                }
             }
         }
         render()
