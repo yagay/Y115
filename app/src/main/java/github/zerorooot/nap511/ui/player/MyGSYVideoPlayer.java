@@ -10,6 +10,12 @@ import android.os.Looper;
 import android.util.AttributeSet;
 import android.util.DisplayMetrics;
 import android.view.MotionEvent;
+import android.view.GestureDetector;
+import android.view.ViewConfiguration;
+import android.view.Gravity;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
+import android.widget.FrameLayout;
 import android.view.View;
 import android.widget.TextView;
 
@@ -84,6 +90,14 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     private float savedSpeed = 1f;
     private final Handler seekFeedbackHandler = new Handler(Looper.getMainLooper());
     private final Runnable hideSeekFeedback = this::dismissProgressDialog;
+    // The playback state and the user-selected control visibility are independent.
+    private boolean controlsWanted = false;
+    private boolean surfaceActive, surfaceMoved, surfaceLongPress, surfaceMultiTouch;
+    private float surfaceDownX, surfaceDownY;
+    private GestureDetector surfaceGestures;
+    private TextView gestureFeedback;
+    private boolean feedbackVisible;
+    private final Runnable hideGestureFeedback = this::clearGestureFeedback;
 
     public void configureY115Gestures(boolean holdSpeed, int seekSeconds, int hideSeconds) {
         holdSpeedEnabled = holdSpeed;
@@ -101,7 +115,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         holdSpeedActive = true;
         setSpeed(2f, true);
         setSpeedText("2.0x");
-        android.widget.Toast.makeText(getContext(), "2× 临时倍速", android.widget.Toast.LENGTH_SHORT).show();
+        showGestureFeedback("2.0× 临时倍速", 0);
     }
 
     public void endTemporarySpeed() {
@@ -109,23 +123,194 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         holdSpeedActive = false;
         setSpeed(savedSpeed, true);
         setSpeedText(savedSpeed == 1f ? "倍速" : savedSpeed + "x");
+        clearGestureFeedback();
+    }
+
+    private boolean isOngoingPlayback() {
+        return mCurrentState == CURRENT_STATE_PLAYING || mCurrentState == CURRENT_STATE_PAUSE
+                || mCurrentState == CURRENT_STATE_PLAYING_BUFFERING_START
+                || mCurrentState == CURRENT_STATE_PREPAREING;
+    }
+
+    private GestureDetector surfaceDetector() {
+        if (surfaceGestures == null) {
+            surfaceGestures = new GestureDetector(getContext(), new GestureDetector.SimpleOnGestureListener() {
+                @Override public boolean onDown(MotionEvent e) { return true; }
+                @Override public boolean onSingleTapConfirmed(MotionEvent e) {
+                    if (!surfaceMoved && !surfaceMultiTouch && !surfaceLongPress && isOngoingPlayback()) {
+                        onClickUiToggle(e);
+                    }
+                    return true;
+                }
+                @Override public boolean onDoubleTap(MotionEvent e) {
+                    if (!mLockCurScreen && !isAnyDrawerShowing() && !surfaceMultiTouch) touchDoubleUp(e);
+                    return true;
+                }
+                @Override public void onLongPress(MotionEvent e) {
+                    surfaceLongPress = true;
+                    if (!surfaceMoved && !surfaceMultiTouch) touchLongPress(e);
+                }
+            });
+        }
+        return surfaceGestures;
+    }
+
+    private void cancelSurfaceDetector(MotionEvent source) {
+        MotionEvent cancel = MotionEvent.obtain(source);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        try { surfaceDetector().onTouchEvent(cancel); } finally { cancel.recycle(); }
+    }
+
+    private void finishSurfaceTouch(boolean commit) {
+        if (!commit) mChangePosition = mChangeVolume = mBrightness = false;
+        endTemporarySpeed();
+        touchSurfaceUp();
+        mChangePosition = mChangeVolume = mBrightness = false;
+        mTouchingProgressBar = false;
+        surfaceActive = false;
+        startProgressTimer();
+        if (controlsWanted && !isAnyDrawerShowing()) startDismissControlViewTimer();
+        if (!controlsWanted && isOngoingPlayback()) super.hideAllWidget();
     }
 
     @Override
     public boolean onTouch(View v, MotionEvent event) {
-        if (holdSpeedActive) {
-            int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
-                    || action == MotionEvent.ACTION_POINTER_DOWN) {
-                endTemporarySpeed();
-                MotionEvent cancel = MotionEvent.obtain(event);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                try { super.onTouch(v, cancel); } finally { cancel.recycle(); }
-                startDismissControlViewTimer();
-            }
-            return true;
+        if (v.getId() != R.id.surface_container) return super.onTouch(v, event);
+        final int action = event.getActionMasked();
+        // Preserve the library's normal/error/completion retry and start affordances.
+        if (!surfaceActive && !isOngoingPlayback()) return super.onTouch(v, event);
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                surfaceActive = true;
+                surfaceMoved = surfaceLongPress = surfaceMultiTouch = false;
+                surfaceDownX = event.getX();
+                surfaceDownY = event.getY();
+                touchSurfaceDown(surfaceDownX, surfaceDownY);
+                if (controlsWanted) cancelDismissControlViewTimer();
+                surfaceDetector().onTouchEvent(event);
+                return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                surfaceMultiTouch = true;
+                cancelSurfaceDetector(event);
+                finishSurfaceTouch(false);
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (!surfaceActive || surfaceMultiTouch) return true;
+                float dx = event.getX() - surfaceDownX;
+                float dy = event.getY() - surfaceDownY;
+                float threshold = Math.max(ViewConfiguration.get(getContext()).getScaledTouchSlop(),
+                        16 * getResources().getDisplayMetrics().density);
+                if (!surfaceMoved && !surfaceLongPress && (Math.abs(dx) > threshold || Math.abs(dy) > threshold)) {
+                    surfaceMoved = true;
+                    cancelSurfaceDetector(event);
+                    if (!mLockCurScreen && !isAnyDrawerShowing() && mHadPlay
+                            && (mIfCurrentIsFullscreen ? mIsTouchWigetFull : mIsTouchWiget)) {
+                        cancelProgressTimer();
+                        if (Math.abs(dx) >= Math.abs(dy)) {
+                            mChangePosition = true;
+                            mDownPosition = getCurrentPositionWhenPlaying();
+                            mSeekTimePosition = mDownPosition;
+                        } else if (surfaceDownX < v.getWidth() / 2f) {
+                            mBrightness = true;
+                        } else {
+                            mChangeVolume = true;
+                            AudioManager audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+                            if (audio != null) mGestureDownVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+                        }
+                    }
+                }
+                if (surfaceMoved && !holdSpeedActive && !surfaceLongPress) {
+                    touchSurfaceMove(dx, event.getY() - mDownY, event.getY());
+                } else if (!surfaceLongPress) {
+                    surfaceDetector().onTouchEvent(event);
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (!surfaceActive) return true;
+                if (!surfaceMoved && !surfaceLongPress && !surfaceMultiTouch) surfaceDetector().onTouchEvent(event);
+                else cancelSurfaceDetector(event);
+                // The double-tap HUD is independently timed; do not dismiss it on the second UP.
+                boolean keepSeekFeedback = feedbackVisible && !surfaceMoved && !surfaceLongPress && !surfaceMultiTouch;
+                if (keepSeekFeedback) {
+                    mTouchingProgressBar = false;
+                    surfaceActive = false;
+                    startProgressTimer();
+                    if (controlsWanted && !isAnyDrawerShowing()) startDismissControlViewTimer();
+                } else {
+                    finishSurfaceTouch(!surfaceMultiTouch);
+                }
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                cancelSurfaceDetector(event);
+                if (surfaceActive) finishSurfaceTouch(false);
+                return true;
+            default:
+                return true;
         }
-        return super.onTouch(v, event);
+    }
+
+    // Small non-modal in-player HUD: no extra Dialog window, dimming or focus changes.
+    private void showGestureFeedback(String text, long hideAfterMs) {
+        if (gestureFeedback == null) {
+            gestureFeedback = new TextView(getContext());
+            gestureFeedback.setTextColor(android.graphics.Color.WHITE);
+            gestureFeedback.setTextSize(16f);
+            gestureFeedback.setGravity(Gravity.CENTER);
+            int pad = (int) (12 * getResources().getDisplayMetrics().density);
+            gestureFeedback.setPadding(pad * 2, pad, pad * 2, pad);
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(0xB3000000);
+            background.setCornerRadius(pad);
+            gestureFeedback.setBackground(background);
+            gestureFeedback.setClickable(false);
+            gestureFeedback.setFocusable(false);
+            gestureFeedback.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+            addView(gestureFeedback, lp);
+        }
+        gestureFeedback.setText(text);
+        gestureFeedback.bringToFront();
+        gestureFeedback.setVisibility(VISIBLE);
+        feedbackVisible = true;
+        seekFeedbackHandler.removeCallbacks(hideGestureFeedback);
+        if (hideAfterMs > 0) seekFeedbackHandler.postDelayed(hideGestureFeedback, hideAfterMs);
+    }
+
+    private void clearGestureFeedback() {
+        if (gestureFeedback != null) gestureFeedback.setVisibility(GONE);
+        feedbackVisible = false;
+        if (seekFeedbackHandler != null) seekFeedbackHandler.removeCallbacks(hideGestureFeedback);
+    }
+
+    @Override protected void showProgressDialog(float deltaX, String seekTime, long seekTimePosition,
+                                                String totalTime, long totalTimeDuration) {
+        showGestureFeedback(seekTime + " / " + totalTime, 0);
+        if (!controlsWanted && mBottomProgressBar != null && totalTimeDuration > 0) {
+            mBottomProgressBar.setProgress((int)(seekTimePosition * 100 / totalTimeDuration));
+        }
+    }
+    @Override protected void dismissProgressDialog() { clearGestureFeedback(); }
+    @Override protected void showVolumeDialog(float deltaY, int volumePercent) {
+        showGestureFeedback("音量 " + Math.max(0, Math.min(100, volumePercent)) + "%", 0);
+    }
+    @Override protected void dismissVolumeDialog() { clearGestureFeedback(); }
+    @Override protected void showBrightnessDialog(float percent) {
+        showGestureFeedback("亮度 " + Math.max(0, Math.min(100, Math.round(percent * 100))) + "%", 0);
+    }
+    @Override protected void dismissBrightnessDialog() { clearGestureFeedback(); }
+
+    @Override protected void resolveUIState(int state) {
+        super.resolveUIState(state);
+        // Buffering, seeking, pause/resume and episode transitions must not open the controls.
+        if (isOngoingPlayback() && !controlsWanted) super.hideAllWidget();
+    }
+
+    @Override protected void hideAllWidget() {
+        if (isAnyDrawerShowing()) return;
+        controlsWanted = false;
+        super.hideAllWidget();
     }
     private TextView batteryTextView;
     private TextView timeTextView;
@@ -291,6 +476,9 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         stopClockTimer();
         endTemporarySpeed();
         seekFeedbackHandler.removeCallbacksAndMessages(null);
+        clearGestureFeedback();
+        surfaceActive = false;
+        surfaceGestures = null;
     }
 
     private void startClockTimer() {
@@ -368,10 +556,12 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         String seekTime = CommonUtil.stringForTime(mSeekTimePosition);
         String totalTime = CommonUtil.stringForTime(totalTimeDuration);
         getGSYVideoManager().seekTo(mSeekTimePosition);
+        refreshSubtitleAfterSeek(mSeekTimePosition);
 
         seekFeedbackHandler.removeCallbacksAndMessages(null);
         showProgressDialog(time, seekTime, mSeekTimePosition, totalTime, totalTimeDuration);
         seekFeedbackHandler.postDelayed(hideSeekFeedback, 650);
+        if (!controlsWanted && isOngoingPlayback()) super.hideAllWidget();
     }
 
     private void checkAndNotifyDimensions() {
@@ -475,19 +665,18 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     @Override
     protected void changeUiToPreparingShow() {
         super.changeUiToPreparingShow();
-        setViewShowState(mStartButton, VISIBLE);
+        if (!controlsWanted) super.hideAllWidget();
     }
 
     @Override
     protected void changeUiToPlayingBufferingShow() {
         super.changeUiToPlayingBufferingShow();
-        setViewShowState(mStartButton, VISIBLE);
+        if (!controlsWanted) super.hideAllWidget();
     }
 
     @Override
     protected void changeUiToPlayingBufferingClear() {
         super.changeUiToPlayingBufferingClear();
-        setViewShowState(mStartButton, VISIBLE);
     }
 
     @Override
@@ -501,6 +690,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         } else if (x > screenWidth * 0.3 && x < screenWidth * 0.7) {
             if (!mHadPlay) return;
             clickStartIcon();
+            if (!controlsWanted && isOngoingPlayback()) super.hideAllWidget();
         } else if (x >= screenWidth * 0.7) {
             forwardOrRewind(forwardRewindIncrementMs);
         }
@@ -553,7 +743,23 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
             hideAllDrawers();
             return;
         }
-        super.onClickUiToggle(e);
+        if (mLockCurScreen || !isOngoingPlayback()) {
+            super.onClickUiToggle(e);
+            return;
+        }
+        // Null is an automatic library callback, not an intentional screen tap.
+        if (e == null) return;
+        controlsWanted = !controlsWanted;
+        if (controlsWanted) {
+            if (mCurrentState == CURRENT_STATE_PLAYING) super.changeUiToPlayingShow();
+            else if (mCurrentState == CURRENT_STATE_PAUSE) super.changeUiToPauseShow();
+            else if (mCurrentState == CURRENT_STATE_PREPAREING) super.changeUiToPreparingShow();
+            else if (mCurrentState == CURRENT_STATE_PLAYING_BUFFERING_START) super.changeUiToPlayingBufferingShow();
+            startDismissControlViewTimer();
+        } else {
+            super.hideAllWidget();
+            cancelDismissControlViewTimer();
+        }
     }
 
     public void setAspectScale(int type) {
