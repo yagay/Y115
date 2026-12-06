@@ -572,29 +572,45 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     data class CategoryRepair(val cid:String,val name:String,val parent:String,val evidence:String)
     /** Read-only preview. Only completed, individually owned tasks may be relocated. */
-    suspend fun previewCategoryRepair(account:String,allowMove:suspend ()->Boolean={true}):List<CategoryRepair> = submitLock.withLock{
-        if(!layout.classifyTemp||!allowMove())return@withLock emptyList()
-        val session=SessionGuard.capture(account)
-        val temp=existingManagedFolder(account,CloudFolder.TEMP)?:return@withLock emptyList()
-        val other=directEntries(session,temp).singleOrNull{it.fileId.isBlank()&&it.name==TempCategoryPolicy.OTHER&&DirectoryScope.childFolder(temp,it.categoryId,it.parentId)}?.categoryId
-            ?:return@withLock emptyList()
-        val children=directEntries(session,other).filter{it.fileId.isBlank()&&DirectoryScope.childFolder(other,it.categoryId,it.parentId)}.associateBy{it.categoryId}
-        val result=mutableListOf<CategoryRepair>()
-        for(item in store.activeRecords(account).filter{it.parent==other&&(it.completedProof||it.classificationVerified)&&it.pendingCategoryParent==null}){
-            if(!allowMove())break
-            if(children[item.cid]?.name!=item.name||!item.name.startsWith("Y115-preview-"))continue
-            try{
-                val scan=scanDirectory(account,item.cid,other,null)
-                val evidence=scan.files.firstOrNull{it.path.contains(TempCategoryPolicy.LTX,true)}?.path
-                    ?:item.magnetName?.takeIf{it.contains(TempCategoryPolicy.LTX,true)}
-                    ?:if(item.observedLtx)"已记录 LTX 证据" else null
-                if(evidence!=null)result.add(CategoryRepair(item.cid,item.name,other,evidence))
-                if(scan.truncated)UnifiedLog.event("magnet","category_repair_scan_partial")
-            }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){UnifiedLog.event("magnet","category_repair_scan_failed",error=e)}
-        }
-        UnifiedLog.event("magnet","category_repair_preview",code=result.size)
-        result
+    suspend fun previewCategoryRepair(account:String,allowMove:suspend ()->Boolean={true},
+        onProgress:(String)->Unit={}):List<CategoryRepair> {
+        onProgress("等待其他网盘操作结束")
+        return kotlinx.coroutines.withTimeoutOrNull(120_000L){
+            submitLock.withLock{
+                if(!layout.classifyTemp||!allowMove())return@withLock emptyList()
+                val session=SessionGuard.capture(account)
+                onProgress("正在定位其他分类目录")
+                val temp=existingManagedFolder(account,CloudFolder.TEMP)?:return@withLock emptyList()
+                val other=directEntries(session,temp).singleOrNull{it.fileId.isBlank()&&it.name==TempCategoryPolicy.OTHER&&DirectoryScope.childFolder(temp,it.categoryId,it.parentId)}?.categoryId
+                    ?:return@withLock emptyList()
+                onProgress("正在读取其他分类目录")
+                val children=directEntries(session,other).filter{it.fileId.isBlank()&&DirectoryScope.childFolder(other,it.categoryId,it.parentId)}.associateBy{it.categoryId}
+                val candidates=store.activeRecords(account).filter{it.parent==other&&(it.completedProof||it.classificationVerified)&&it.pendingCategoryParent==null&&children[it.cid]?.name==it.name&&it.name.startsWith("Y115-preview-")}
+                val result=mutableListOf<CategoryRepair>()
+                var incomplete=0
+                for((i,item) in candidates.withIndex()){
+                    if(!allowMove())break
+                    onProgress("重新分类：${i+1}/${candidates.size}，已找到 ${result.size} 个 LTX")
+                    try{
+                        val known=item.magnetName?.takeIf{it.contains(TempCategoryPolicy.LTX,true)}
+                            ?:if(item.observedLtx)"已记录 LTX 证据" else null
+                        val evidence=known?:run{
+                            val scan=kotlinx.coroutines.withTimeoutOrNull(15_000L){
+                                scanDirectory(account,item.cid,other){it.path.contains(TempCategoryPolicy.LTX,true)}
+                            }
+                            if(scan==null){incomplete++;UnifiedLog.event("magnet","category_repair_scan_timeout")}
+                            else if(scan.truncated&&scan.files.none{it.path.contains(TempCategoryPolicy.LTX,true)}){incomplete++;UnifiedLog.event("magnet","category_repair_scan_partial")}
+                            scan?.files?.firstOrNull{it.path.contains(TempCategoryPolicy.LTX,true)}?.path
+                        }
+                        if(evidence!=null)result.add(CategoryRepair(item.cid,item.name,other,evidence))
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(e:Exception){incomplete++;UnifiedLog.event("magnet","category_repair_scan_failed",error=e)}
+                }
+                UnifiedLog.event("magnet","category_repair_preview",code=result.size)
+                onProgress("扫描结束：找到 ${result.size} 个 LTX，未确认 $incomplete 个")
+                result
+            }
+        }?:error("分类扫描超时（120秒），没有移动文件，请稍后重试")
     }
     /** Revalidate every candidate; journal each destination before issuing a batch move. */
     suspend fun applyCategoryRepair(account:String,plan:List<CategoryRepair>,allowMove:suspend ()->Boolean={true}):Int=submitLock.withLock{
