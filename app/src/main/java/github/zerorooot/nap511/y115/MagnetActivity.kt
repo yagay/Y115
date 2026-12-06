@@ -268,7 +268,8 @@ class MagnetActivity : ComponentActivity() {
         Text("共 "+queueItems.size+" 个任务 · "+pending+" 个解析中或等待")
         if(queueItems.isEmpty())Text("打开磁力链接后自动加入列表")
         LazyColumn(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
-            items(queueItems,key={it.id}){item->
+            // Newest additions at the top; the persisted FIFO processing order is unchanged.
+            items(queueItems.asReversed(),key={it.id}){item->
                 Card(onClick={openQueueItem(item)},modifier=Modifier.fillMaxWidth(),enabled=!item.pending&&!busy){
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
