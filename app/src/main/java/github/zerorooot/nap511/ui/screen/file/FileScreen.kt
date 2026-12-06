@@ -1,5 +1,14 @@
 package github.zerorooot.nap511.ui.screen.file
 
+import github.zerorooot.nap511.y115.cloudLayout
+import github.zerorooot.nap511.y115.PreviewStore
+import github.zerorooot.nap511.y115.PreviewRepository
+import github.zerorooot.nap511.y115.TempCategoryPolicy
+import github.zerorooot.nap511.y115.TransferGuard
+import github.zerorooot.nap511.y115.DirectoryRequestGuard
+import kotlinx.coroutines.CancellationException
+import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.Column
 import android.content.Intent
 import android.content.res.Configuration
 import android.provider.Settings
@@ -363,6 +372,45 @@ fun FileScreen(
         fileViewModel.refresh(forceCache)
     }
 
+    var categoryFolder by remember { mutableStateOf<FileBean?>(null) }
+    var categoryBusy by remember { mutableStateOf(false) }
+    fun canClassify(bean:FileBean):Boolean {
+        val cfg=fileViewModel.settingUiStateFlow.value
+        val state=fileViewModel.contentState.value
+        val path=state.pathList
+        val layout=cfg.cloudLayout()
+        val temp=path.firstOrNull{it.name==layout.temp&&path.any{root->root.cid==it.pid&&root.name==layout.root&&root.pid=="0"}}?:return false
+        return bean.isFolder&&!state.isQueryState&&bean.name !in TempCategoryPolicy.categories&&
+            (state.currentCid==temp.cid||path.any{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})
+    }
+    categoryFolder?.let{bean->
+        AlertDialog(onDismissRequest={if(!categoryBusy)categoryFolder=null},title={Text("磁力文件夹分类")},
+            text={Column{
+                Text(bean.name)
+                Text("仅处理当前文件夹，不扫描历史任务")
+                listOf("自动识别" to null,"移动到 LTX" to TempCategoryPolicy.LTX,"移动到其他" to TempCategoryPolicy.OTHER).forEach{(label,category)->
+                    TextButton(enabled=!categoryBusy,onClick={
+                        categoryBusy=true
+                        val cfg=fileViewModel.settingUiStateFlow.value
+                        scope.launch{
+                            try{
+                                val service=PreviewRepository(fileViewModel.fileRepository,PreviewStore(context)).apply{layout=cfg.cloudLayout()}
+                                val result=service.classifySelectedFolder(cfg.uid,bean.categoryId,bean.name,category){
+                                    fileViewModel.settingUiStateFlow.value.let{it.uid==cfg.uid&&it.cloudLayout()==cfg.cloudLayout()}&&
+                                        !TransferGuard.active(context,cfg.uid)&&!DirectoryRequestGuard.blocked()
+                                }
+                                toastProvider.showToast("已分类到 "+result)
+                                categoryFolder=null
+                                refresh(true)
+                            }catch(e:CancellationException){throw e}
+                            catch(e:Exception){toastProvider.showToast(e.message?:"分类失败")}
+                            finally{categoryBusy=false}
+                        }
+                    }){Text(label)}
+                }
+            }},confirmButton={TextButton(enabled=!categoryBusy,onClick={categoryFolder=null}){Text("关闭")}})
+    }
+
     fun myAppBarOnClick(action: AppBarAction) {
         when (action) {
             TopBarAction.BACK -> {
@@ -569,6 +617,8 @@ fun FileScreen(
             },
             onAria2Download = ::onMenuAria2Download,
             onForceOpen = { showForceOpenDialogBean = it },
+            canClassify = ::canClassify,
+            onClassify = { if(canClassify(it))categoryFolder=it },
             onLoadImage = { fileBean ->
                 fileViewModel.getImage(fileBean)
             })
