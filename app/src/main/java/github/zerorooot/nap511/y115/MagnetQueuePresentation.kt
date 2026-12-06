@@ -49,7 +49,7 @@ object MagnetQueuePresentation {
             else->MagnetStatusTone.ERROR
         }
         item.active->MagnetStatusTone.WORKING
-        item.state==MagnetQueueState.INDEXED||
+        item.completionKnown||item.state==MagnetQueueState.INDEXED||
             item.state==MagnetQueueState.CLOUD&&item.detail.startsWith("已有云资源")||
             item.state==MagnetQueueState.MANAGED&&item.detail.startsWith("已取得文件")->MagnetStatusTone.SUCCESS
         else->MagnetStatusTone.NORMAL

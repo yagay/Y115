@@ -1010,7 +1010,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     session.requireValid()
                     val last=page.path.lastOrNull()
                     if(!page.isSuccess||!DirectoryScope.matches(item.cid,page.cid,last?.cid)||last?.pid!=item.parent||last?.name!=item.name){
-                        updateIndex{store.index.invalidateSource(account,item.cid)}
+                        if(page.isSuccess)updateIndex{store.index.invalidateSource(account,item.cid)}
                         progress.error("部分临时目录不存在或无法核实归属")
                     }else{
                         if(scan(item).truncated)progress.error("部分临时目录清单不完整")
