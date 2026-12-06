@@ -1255,7 +1255,7 @@ class MagnetActivity : ComponentActivity() {
             }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
         confirmRetry?.let{link->
-            var deleteOld by remember(link){mutableStateOf(false)}
+            var deleteOld by remember(link){mutableStateOf(true)}
             AlertDialog(onDismissRequest={confirmRetry=null},
                 title={Text("完全重新下载？")},
                 text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -1266,9 +1266,9 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Checkbox(checked=deleteOld,onCheckedChange={deleteOld=it})
-                        Text("删除原来的临时文件")
+                        Text("删除原来的临时文件（默认开启）")
                     }
-                    Text("勾选后，新下载完成且核对文件无误才将同一磁力的旧临时目录移入回收站。已播放归档、手动保存及无法确认的文件不删除。",style=MaterialTheme.typography.bodySmall)
+                    Text("默认在新下载完成且核对文件无误后，将同一磁力的旧临时目录移入回收站。取消勾选可保留旧文件。已播放归档、手动保存及无法确认的文件不删除。",style=MaterialTheme.typography.bodySmall)
                 }},
                 confirmButton={TextButton(onClick={confirmRetry=null;retryDownload(link,deleteOld)}){Text("重新下载")}},
                 dismissButton={TextButton(onClick={confirmRetry=null}){Text("取消")}})
