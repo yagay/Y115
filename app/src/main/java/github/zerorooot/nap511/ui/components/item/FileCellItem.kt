@@ -130,6 +130,7 @@ fun FileCellItem(
                     MenuItemAction.DELETE_FILE -> itemActions.onDelete.invoke(fileBean)
                     MenuItemAction.UNZIP_FILE -> itemActions.onUnzip.invoke(fileBean)
                     MenuItemAction.RENAME_FILE -> itemActions.onRename.invoke(fileBean)
+                    MenuItemAction.CLASSIFY_FOLDER -> itemActions.onClassify(fileBean)
                     MenuItemAction.OFFLINE_CID -> itemActions.onSetOfflineCid.invoke(fileBean)
                     MenuItemAction.FILE_INFO -> itemActions.onFileInfo.invoke(fileBean)
                     MenuItemAction.ARIA2_DOWNLOAD -> itemActions.onAria2Download.invoke(fileBean)
@@ -150,7 +151,8 @@ fun FileCellItem(
                 FolderMoreMenu(
                     isPinned = pinned,
                     isStar = isStar,
-                    dispatchMenuClick
+                    canClassify = itemActions.canClassify(fileBean),
+                    onClick = dispatchMenuClick
                 )
             } else {
                 FileMoreMenu(
