@@ -114,6 +114,9 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <activity android:name=".y115.MagnetQueueEntryActivity" android:exported="false"
+            android:excludeFromRecents="true" android:taskAffinity="${applicationId}.magnetentry"
+            android:theme="@style/Theme.TransparentNoAnimation" />
         <activity android:name=".y115.MagnetActivity" android:exported="false"
             android:taskAffinity="${applicationId}.magnetpopup" android:launchMode="singleTop"
             android:theme="@style/Theme.Nap511" android:windowSoftInputMode="adjustResize" />

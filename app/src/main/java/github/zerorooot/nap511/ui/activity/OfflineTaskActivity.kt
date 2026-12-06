@@ -80,7 +80,7 @@ class OfflineTaskActivity : ComponentActivity() {
 
         if(dataUri?.scheme=="nap511"&&dataUri.host=="command"&&dataUri.getQueryParameter("resume")=="magnet"){
             if(github.zerorooot.nap511.y115.MagnetPopupSession.minimized||github.zerorooot.nap511.y115.MagnetParseQueue(this).items(github.zerorooot.nap511.data.network.client.UserSessionManager.uid).isNotEmpty()){
-                startActivity(github.zerorooot.nap511.y115.MagnetActivity.resumeIntent(this))
+                startActivity(github.zerorooot.nap511.y115.MagnetFloatService.entryIntent(this))
             }
             finishAndRemoveTask()
             return

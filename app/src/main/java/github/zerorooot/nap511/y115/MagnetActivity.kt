@@ -283,7 +283,7 @@ class MagnetActivity : ComponentActivity() {
         }
     }
     @Composable private fun ColumnScope.QueueList(){
-        val pending=queueItems.count{it.pending||it.waitingCloud}
+        val pending=queueItems.count{it.active}
         Text("共 "+queueItems.size+" 个任务 · "+pending+" 个解析中或等待")
         if(queueItems.isEmpty())Text("打开磁力链接后自动加入列表")
         LazyColumn(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -298,9 +298,13 @@ class MagnetActivity : ComponentActivity() {
                                 MagnetQueueState.QUEUED->"等待解析"
                                 MagnetQueueState.RUNNING->"解析中 · "+item.detail
                                 MagnetQueueState.FAILED->"解析失败 · 点击重试"
-                                else->item.detail
+                                else->item.detail+(item.downloadPercent?.let{" · $it%"}.orEmpty())
                             },style=MaterialTheme.typography.bodySmall)
-                            if(item.state==MagnetQueueState.RUNNING)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=4.dp))
+                            if(item.state==MagnetQueueState.RUNNING||item.waitingCloud){
+                                val percent=item.downloadPercent
+                                if(percent==null)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=4.dp))
+                                else LinearProgressIndicator(progress={percent/100f},modifier=Modifier.fillMaxWidth().padding(top=4.dp))
+                            }
                         }
                         if(item.state!=MagnetQueueState.RUNNING)TextButton(onClick={parseQueue.remove(account,item.id);queueItems=parseQueue.items(account)}){Text("移除")}
                     }
@@ -339,7 +343,7 @@ class MagnetActivity : ComponentActivity() {
         if(!manager.areNotificationsEnabled())return
         runCatching{
             manager.createNotificationChannel(android.app.NotificationChannel(POPUP_CHANNEL,"磁力窗口",android.app.NotificationManager.IMPORTANCE_LOW))
-            val restore=resumeIntent(this)
+            val restore=MagnetFloatService.entryIntent(this)
             val pending=android.app.PendingIntent.getActivity(this,POPUP_NOTIFICATION,restore,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
             val notification=androidx.core.app.NotificationCompat.Builder(this,POPUP_CHANNEL)

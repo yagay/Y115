@@ -40,6 +40,7 @@ class MagnetFloatService:Service(){
     private var lastPanelBounds:List<Int>?=null
     private var account=""
     private var lastNotificationText:String?=null
+    private var foreground=false
     private var idleHide:Job?=null
     private var lastProgressRefresh=0L
     private var observer:Job?=null
@@ -52,11 +53,10 @@ class MagnetFloatService:Service(){
         if(account!=UserSessionManager.uid){expanded=false;removePanel()}
         account=UserSessionManager.uid
         if(account.isBlank()||!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return START_NOT_STICKY}
-        try{
-            val note=notification(this,queue.items(account),true)
-            if(Build.VERSION.SDK_INT>=34)startForeground(NOTIFICATION,note,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            else startForeground(NOTIFICATION,note)
-        }catch(e:Exception){UnifiedLog.event("magnet_float","foreground_failed",error=e);showFallback(this);stopSelf();return START_NOT_STICKY}
+        if(!promote(queue.items(account))){showFallback(this);stopSelf();return START_NOT_STICKY}
+        if(intent?.action==ACTION_OPEN_PANEL){
+            expanded=true;panelOpeningDetail=false;expandAfterDetail=false
+        }
         running=true
         getSystemService(NotificationManager::class.java).cancel(FALLBACK)
         idleHide?.cancel();idleHide=null
@@ -86,6 +86,18 @@ class MagnetFloatService:Service(){
         return START_NOT_STICKY
     }
 
+    private fun promote(items:List<MagnetQueueItem>):Boolean{
+        return try{
+            val note=notification(this,items,true)
+            if(Build.VERSION.SDK_INT>=34)startForeground(NOTIFICATION,note,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(NOTIFICATION,note)
+            foreground=true
+            true
+        }catch(e:Exception){
+            UnifiedLog.event("magnet_float","foreground_failed",error=e)
+            false
+        }
+    }
     @Suppress("DEPRECATION")
     private fun bounds():Pair<Int,Int>{
         if(Build.VERSION.SDK_INT<30){
@@ -106,9 +118,20 @@ class MagnetFloatService:Service(){
         val pending=items.count{it.active}
         val progress=progressLabel(items)
         val notificationText="${items.size}:$pending:$progress"
-        if(lastNotificationText!=notificationText){
-            lastNotificationText=notificationText
-            runCatching{getSystemService(NotificationManager::class.java).notify(NOTIFICATION,notification(this,items,true))}
+        val manager=getSystemService(NotificationManager::class.java)
+        if(pending>0){
+            // A foreground service must have a notification on Android. Do not create a second one.
+            if(!foreground&&!promote(items)){showFallback(this);stopSelf();return}
+            manager.cancel(FALLBACK)
+            if(lastNotificationText!=notificationText){
+                lastNotificationText=notificationText
+                runCatching{manager.notify(NOTIFICATION,notification(this,items,true))}
+            }
+        }else{
+            // Completed tasks remain in the queue; only the foreground/notification is retired.
+            if(foreground){stopForeground(STOP_FOREGROUND_REMOVE);foreground=false}
+            lastNotificationText=null
+            manager.cancel(NOTIFICATION);manager.cancel(FALLBACK)
         }
         if(pending==0&&!expanded&&activityMode.value!=2){
             if(idleHide?.isActive!=true)idleHide=scope.launch{
@@ -379,12 +402,13 @@ class MagnetFloatService:Service(){
     override fun onDestroy(){
         running=false
         scope.cancel();removePanel();removeBubble()
+        stopForeground(STOP_FOREGROUND_REMOVE);foreground=false
         showFallback(this)
-        stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
     companion object{
         private const val CHANNEL="y115_magnet_float"
+        private const val ACTION_OPEN_PANEL="y115.magnet.OPEN_PANEL"
         private const val NOTIFICATION=71046
         private const val FALLBACK=71047
         @Volatile private var running=false
@@ -425,10 +449,23 @@ class MagnetFloatService:Service(){
         fun refreshFallback(context:Context){if(!running)showFallback(context)}
         fun permissionIntent(context:Context)=Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+context.packageName))
         fun hasPermission(context:Context)=Settings.canDrawOverlays(context)
-        private fun startService(context:Context){
-            if(!hasPermission(context)){showFallback(context);return}
-            try{ContextCompat.startForegroundService(context,Intent(context,MagnetFloatService::class.java))}
-            catch(e:Exception){UnifiedLog.event("magnet_float","start_failed",error=e);showFallback(context)}
+        private fun startService(context:Context,open:Boolean=false):Boolean{
+            if(!hasPermission(context)){showFallback(context);return false}
+            return try{
+                val intent=Intent(context,MagnetFloatService::class.java)
+                if(open)intent.action=ACTION_OPEN_PANEL
+                ContextCompat.startForegroundService(context,intent)
+                true
+            }catch(e:Exception){UnifiedLog.event("magnet_float","start_failed",error=e);showFallback(context);false}
+        }
+        fun entryIntent(context:Context)=Intent(context,MagnetQueueEntryActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY)
+        fun openPanel(context:Context):Boolean{
+            val account=UserSessionManager.uid
+            if(account.isBlank()||PreviewUse.videoBusy()||activityMode.value!=0||
+                !hasPermission(context)||MagnetParseQueue(context).items(account).isEmpty())return false
+            hiddenPrefs(context).edit().remove(hiddenKey(account)).apply()
+            return startService(context,open=true)
         }
         fun show(context:Context){
             val account=UserSessionManager.uid
@@ -448,11 +485,11 @@ class MagnetFloatService:Service(){
         private fun notification(context:Context,items:List<MagnetQueueItem>,floating:Boolean):Notification{
             val manager=context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL,"Y115 磁力任务",NotificationManager.IMPORTANCE_LOW))
-            val intent=PendingIntent.getActivity(context,NOTIFICATION,MagnetActivity.resumeIntent(context),
+            val intent=PendingIntent.getActivity(context,NOTIFICATION,entryIntent(context),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val pending=items.count{it.pending||it.waitingCloud}
+            val pending=items.count{it.active}
             return NotificationCompat.Builder(context,CHANNEL).setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(if(floating)"Y115 磁力悬浮图标" else "Y115 磁力任务")
+                .setContentTitle("Y115 磁力任务")
                 .setContentText("共 "+items.size+" 个任务 · "+pending+" 个处理中 · "+progressLabel(items)+" · 点击查看")
                 .setContentIntent(intent).setOnlyAlertOnce(true).setOngoing(floating)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
@@ -461,9 +498,11 @@ class MagnetFloatService:Service(){
         fun showFallback(context:Context){
             val manager=context.getSystemService(NotificationManager::class.java)
             val account=UserSessionManager.uid
-            if(account.isBlank()||!manager.areNotificationsEnabled())return
+            // Remove the legacy restore notification too, including on upgrade/account switch.
+            manager.cancel(71045)
+            if(account.isBlank()||!manager.areNotificationsEnabled()){manager.cancel(FALLBACK);return}
             val items=MagnetParseQueue(context).items(account)
-            if(items.isEmpty()){manager.cancel(FALLBACK);return}
+            if(items.none{it.active}){manager.cancel(FALLBACK);return}
             runCatching{manager.notify(FALLBACK,notification(context,items,false))}
         }
     }
