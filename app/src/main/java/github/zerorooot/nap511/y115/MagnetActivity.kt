@@ -58,6 +58,8 @@ class MagnetActivity : ComponentActivity() {
     private val parseQueue by lazy{MagnetParseQueue(applicationContext)}
     private var queueItems by mutableStateOf(emptyList<MagnetQueueItem>())
     private var selectedQueueId by mutableStateOf<String?>(null)
+    private var overlayAllowed by mutableStateOf(false)
+    private var requestFloatOnResume=false
     private var archiveObserved = false
     private var autoInputArmed by mutableStateOf(false)
     private var records by mutableStateOf(emptyList<PreviewRecord>())
@@ -175,7 +177,12 @@ class MagnetActivity : ComponentActivity() {
     override fun onResume(){
         super.onResume()
         resumed = true
-        if(externalMode){MagnetPopupSession.set(this,false);cancelPopupNotification()}
+        overlayAllowed=MagnetFloatService.hasPermission(this)
+        if(externalMode){MagnetPopupSession.set(this,false);cancelPopupNotification();MagnetFloatService.setListVisible(true)}
+        if(requestFloatOnResume){
+            requestFloatOnResume=false
+            if(overlayAllowed)MagnetFloatService.show(this)
+        }
         archiveJob?.cancel()
         archiveJob=lifecycleScope.launch{
             // VideoActivity may not have finished releasing its player when this screen resumes.
@@ -191,6 +198,7 @@ class MagnetActivity : ComponentActivity() {
     }
     override fun onPause() {
         resumed = false
+        if(externalMode){MagnetFloatService.setListVisible(false);MagnetPopupSession.set(this,true)}
         super.onPause()
     }
     override fun onNewIntent(intent:Intent){
@@ -284,11 +292,23 @@ class MagnetActivity : ComponentActivity() {
             TextButton(onClick={lifecycleScope.launch{enqueueExternal(emptyList())}}){Text("恢复队列")}
             TextButton(onClick={minimizePopup()}){Text("折叠")}
         }
+        Row{
+            TextButton(onClick={enableFloatingIcon()}){Text(if(overlayAllowed)"显示悬浮图标" else "授权悬浮窗")}
+            if(overlayAllowed)TextButton(onClick={MagnetFloatService.hide(this@MagnetActivity)}){Text("隐藏图标")}
+        }
+    }
+    private fun enableFloatingIcon(){
+        if(MagnetFloatService.hasPermission(this)){MagnetFloatService.show(this);message="悬浮图标将在任务窗口关闭后显示"}
+        else{
+            requestFloatOnResume=true
+            try{startActivity(MagnetFloatService.permissionIntent(this))}
+            catch(e:Exception){requestFloatOnResume=false;message="请在系统设置中允许Y115显示在其他应用上层"}
+        }
     }
     private fun minimizePopup(){
         if(!externalMode||!isTaskRoot){message="当前窗口不能独立折叠";return}
         MagnetPopupSession.set(this,true)
-        if(moveTaskToBack(true))showPopupNotification()
+        if(moveTaskToBack(true)){MagnetFloatService.setListVisible(false);MagnetFloatService.show(this)}
         else{MagnetPopupSession.set(this,false);message="暂时无法折叠窗口"}
     }
     @android.annotation.SuppressLint("MissingPermission")
@@ -312,7 +332,11 @@ class MagnetActivity : ComponentActivity() {
         getSystemService(android.app.NotificationManager::class.java)?.cancel(POPUP_NOTIFICATION)
     }
     override fun onDestroy() {
-        if(externalMode&&isFinishing){MagnetPopupSession.set(this,false);cancelPopupNotification()}
+        if(externalMode&&isFinishing){
+            MagnetFloatService.setListVisible(false)
+            MagnetPopupSession.set(this,account.isNotBlank()&&parseQueue.items(account).isNotEmpty())
+            cancelPopupNotification()
+        }
         PreviewUse.screenClosed()
         TempCategoryWorker.schedule(applicationContext,immediate=true)
         super.onDestroy()
@@ -888,7 +912,10 @@ class MagnetActivity : ComponentActivity() {
                 } else if (!viewing) {
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick={startActivity(resumeIntent(this@MagnetActivity))}){Text("打开磁力任务队列")}
+                    Row{
+                        TextButton(onClick={startActivity(resumeIntent(this@MagnetActivity))}){Text("打开磁力任务队列")}
+                        TextButton(onClick={enableFloatingIcon()}){Text(if(overlayAllowed)"显示悬浮图标" else "授权悬浮窗")}
+                    }
                     OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;retryLink=null;confirmRetry=null;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
                     if(cloudLayout.classifyTemp)TextButton(enabled=!busy&&account.isNotBlank(),onClick={runTask{

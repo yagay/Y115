@@ -33,6 +33,7 @@ import github.zerorooot.nap511.util.handleText
 import github.zerorooot.nap511.worker.OfflineTaskWorker
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
@@ -56,8 +57,16 @@ class OfflineTaskActivity : ComponentActivity() {
     @SuppressLint("EnqueueWork")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        if (intent?.action == ACTION_START_IMMEDIATELY) {
+        handleIncoming(intent)
+    }
+    override fun onNewIntent(intent:Intent){
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncoming(intent)
+    }
+    private var incomingJobs=0
+    private fun handleIncoming(intent:Intent){
+        if (intent.action == ACTION_START_IMMEDIATELY) {
             startOfflineTaskImmediately()
             return
         }
@@ -70,7 +79,7 @@ class OfflineTaskActivity : ComponentActivity() {
         }
 
         if(dataUri?.scheme=="nap511"&&dataUri.host=="command"&&dataUri.getQueryParameter("resume")=="magnet"){
-            if(github.zerorooot.nap511.y115.MagnetPopupSession.minimized){
+            if(github.zerorooot.nap511.y115.MagnetPopupSession.minimized||github.zerorooot.nap511.y115.MagnetParseQueue(this).items(github.zerorooot.nap511.data.network.client.UserSessionManager.uid).isNotEmpty()){
                 startActivity(github.zerorooot.nap511.y115.MagnetActivity.resumeIntent(this))
             }
             finishAndRemoveTask()
@@ -106,8 +115,7 @@ class OfflineTaskActivity : ComponentActivity() {
             val magnets = links.filter { it.startsWith("magnet:", ignoreCase = true) }
             if (magnets.isNotEmpty()) {
                 if (magnets.size != links.size) toastProvider.showToast("本次仅处理磁力；其他链接请单独提交")
-                startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(this, magnets.toList(), external = true))
-                finishAndRemoveTask()
+                enqueueMagnets(magnets.toList(),intent.getStringExtra("cid"))
             } else {
                 handleText(text, tag)
             }
@@ -116,6 +124,28 @@ class OfflineTaskActivity : ComponentActivity() {
         }
     }
 
+    private fun enqueueMagnets(links:List<String>,targetCid:String?){
+        incomingJobs++
+        lifecycleScope.launch{
+            try{
+                check(github.zerorooot.nap511.y115.AccountRuntime.awaitReady()){"账号初始化中，请重试"}
+                val state=settingsRepository.settingUiStateFlow.first{it.isLoaded}
+                val account=state.uid
+                check(account.isNotBlank()&&github.zerorooot.nap511.data.network.client.UserSessionManager.uid==account){"请先登录115"}
+                github.zerorooot.nap511.y115.SessionGuard.capture(account).requireValid()
+                val queue=github.zerorooot.nap511.y115.MagnetParseQueue(this@OfflineTaskActivity)
+                val dest=targetCid?.takeIf{github.zerorooot.nap511.y115.DirectoryScope.validId(it)}?:state.defaultOfflineCid.ifBlank{"0"}
+                val count=queue.enqueue(account,links,dest,state.magnetAutoParse)
+                github.zerorooot.nap511.y115.MagnetPopupSession.set(this@OfflineTaskActivity,true)
+                github.zerorooot.nap511.y115.MagnetFloatService.show(this@OfflineTaskActivity)
+                if(queue.items(account).any{it.pending||it.waitingCloud})
+                    github.zerorooot.nap511.y115.MagnetParseQueue.schedule(applicationContext,account)
+                toastProvider.showToast(if(count>0)"已后台加入 "+count+" 条磁力" else "磁力已在列表中，或队列已满")
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){toastProvider.showToast(e.message?:"加入磁力队列失败")}
+            finally{incomingJobs--;if(incomingJobs==0)finishAndRemoveTask()}
+        }
+    }
     private fun startOfflineTaskImmediately() {
         lifecycleScope.launch {
             try {
