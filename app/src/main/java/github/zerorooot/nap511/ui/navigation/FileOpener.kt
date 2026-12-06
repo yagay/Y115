@@ -216,7 +216,8 @@ class FileOpener(
                 fileId = it.fileId,
                 time = it.playLongString,
                 isStar = it.isStar,
-                thumbUrl = it.photoThumb.takeIf{url->url.isNotBlank()}
+                thumbUrl = it.photoThumb.takeIf{url->url.isNotBlank()},
+                currentDuration=it.currentPlayTime,totalSeconds=it.playLong.toLong().coerceAtLeast(0)
             )
         }.ifEmpty {
             listOf(
@@ -226,7 +227,8 @@ class FileOpener(
                     fileId = fileBean.fileId,
                     time = fileBean.playLongString,
                     isStar = fileBean.isStar,
-                    thumbUrl = fileBean.photoThumb.takeIf{it.isNotBlank()}
+                    thumbUrl = fileBean.photoThumb.takeIf{it.isNotBlank()},
+                    currentDuration=fileBean.currentPlayTime,totalSeconds=fileBean.playLong.toLong().coerceAtLeast(0)
                 )
             )
         }

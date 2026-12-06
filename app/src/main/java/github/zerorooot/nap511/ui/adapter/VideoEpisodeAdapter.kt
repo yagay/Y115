@@ -5,17 +5,23 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.ProgressBar
 import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.DiffUtil
 import coil.load
 import coil.dispose
+import coil.imageLoader
 import github.zerorooot.nap511.R
 import github.zerorooot.nap511.data.model.VideoBean
+import github.zerorooot.nap511.util.getCoilCacheUrl
+import github.zerorooot.nap511.y115.UnifiedLog
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-/** Episode-only rows. Reuse existing file thumbnails; never resolve or download every video. */
+/** Visible episode rows reuse cloud-list thumbnail cache, then request only missing metadata. */
 class VideoEpisodeAdapter(
     private var videos:List<VideoBean>,
     private var selectedIndex:Int,
+    private val requestCover:(String)->Unit,
     private val onSelected:(Int)->Unit
 ):RecyclerView.Adapter<VideoEpisodeAdapter.Holder>(){
     class Holder(view:View):RecyclerView.ViewHolder(view){
@@ -23,30 +29,67 @@ class VideoEpisodeAdapter(
         val name:TextView=view.findViewById(R.id.episode_name)
         val info:TextView=view.findViewById(R.id.episode_info)
         val playing:View=view.findViewById(R.id.episode_playing)
+        val progress:ProgressBar=view.findViewById(R.id.episode_progress)
+        val position:TextView=view.findViewById(R.id.episode_position)
+        var boundCover:String?=null
     }
     override fun onCreateViewHolder(parent:ViewGroup,viewType:Int)=Holder(
         LayoutInflater.from(parent.context).inflate(R.layout.item_video_episode,parent,false))
     override fun getItemCount()=videos.size
+    private fun clock(seconds:Long):String {
+        val n=seconds.coerceAtLeast(0)
+        return if(n>=3600) "%d:%02d:%02d".format(java.util.Locale.ROOT,n/3600,n/60%60,n%60)
+            else "%02d:%02d".format(java.util.Locale.ROOT,n/60,n%60)
+    }
     override fun onBindViewHolder(holder:Holder,position:Int){
         val item=videos[position]
         val selected=position==selectedIndex
         holder.name.text=item.name.ifBlank{"第 "+(position+1)+" 集"}
-        holder.info.text=listOfNotNull("P"+(position+1),item.time.takeIf{it.isNotBlank()},
+        holder.info.text=listOfNotNull("P"+(position+1),item.time.takeIf{it.isNotBlank()}?:item.totalSeconds.takeIf{it>0}?.let{clock(it)},
             if(item.isStar)"★" else null).joinToString("  ·  ")
         holder.playing.visibility=if(selected)View.VISIBLE else View.INVISIBLE
         holder.itemView.setBackgroundColor(if(selected)0x3342A5F5 else 0x00000000)
         holder.name.setTextColor(if(selected)0xFF8CC8FF.toInt() else 0xFFF1F1F1.toInt())
-        holder.cover.dispose()
-        holder.cover.setImageResource(R.drawable.ic_episode_video)
-        val url=item.thumbUrl?.toHttpUrlOrNull()
-        // Reuse only server-provided HTTPS thumbnails; no video stream decoding or credentials.
-        if(url!=null&&url.isHttps){
-            holder.cover.load(url.toString()){
-                size(180,108)
-                placeholder(R.drawable.ic_episode_video)
-                error(R.drawable.ic_episode_video)
-                fallback(R.drawable.ic_episode_video)
-                crossfade(false)
+        val seconds=item.currentDuration.toLong().coerceAtLeast(0)
+        val total=item.totalSeconds
+        val percent=if(total>0)(seconds.toDouble()/total*100).toInt().coerceIn(0,100) else 0
+        holder.progress.visibility=if(seconds>0&&total>0)View.VISIBLE else View.GONE
+        holder.progress.progress=percent
+        holder.position.visibility=if(seconds>0)View.VISIBLE else View.GONE
+        holder.position.text=if(total>0&&percent>=100)"已播放完毕" else
+            "已播放 "+clock(seconds)+(if(total>0)" · "+percent+"%" else "")
+        val coverKey=item.pickCode+"|"+item.fileId+"|"+item.thumbUrl.orEmpty()
+        if(holder.boundCover!=coverKey){
+            holder.boundCover=coverKey
+            holder.cover.dispose()
+            holder.cover.setImageResource(R.drawable.ic_episode_video)
+            val cached=getCoilCacheUrl(holder.cover.context.imageLoader,item.fileId)
+            val raw=item.thumbUrl.orEmpty().trim().let{if(it.startsWith("//"))"https:"+it else it}
+            val url=raw.toHttpUrlOrNull()
+            // Existing cloud file thumbnails can be HTTP or protocol-relative; try HTTPS instead.
+            val remote=url?.let{if(it.isHttps)it.toString() else it.newBuilder().scheme("https").build().toString()}
+            val data=cached?:remote
+            if(data!=null){
+                holder.cover.load(data){
+                    size(180,108)
+                    if(item.fileId.isNotBlank()){
+                        memoryCacheKey(item.fileId)
+                        diskCacheKey(item.fileId)
+                    }
+                    placeholder(R.drawable.ic_episode_video)
+                    error(R.drawable.ic_episode_video)
+                    crossfade(false)
+                    listener(onSuccess={_,_->UnifiedLog.event("episode","cover_loaded")},
+                        onError={_,_->
+                            if(holder.boundCover==coverKey){
+                                UnifiedLog.event("episode","cover_failed")
+                                requestCover(item.pickCode)
+                            }
+                        })
+                }
+            }else{
+                UnifiedLog.event("episode","cover_missing")
+                requestCover(item.pickCode)
             }
         }
         holder.itemView.setOnClickListener{
@@ -55,6 +98,7 @@ class VideoEpisodeAdapter(
         }
     }
     override fun onViewRecycled(holder:Holder){
+        holder.boundCover=null
         holder.cover.dispose()
         holder.cover.setImageResource(R.drawable.ic_episode_video)
         super.onViewRecycled(holder)
@@ -68,7 +112,15 @@ class VideoEpisodeAdapter(
     }
     fun updateData(next:List<VideoBean>,index:Int){
         if(videos==next){updateSelectedIndex(index);return}
+        val old=videos
+        val oldIndex=selectedIndex
+        val result=DiffUtil.calculateDiff(object:DiffUtil.Callback(){
+            override fun getOldListSize()=old.size
+            override fun getNewListSize()=next.size
+            override fun areItemsTheSame(a:Int,b:Int)=old[a].pickCode==next[b].pickCode&&old[a].fileId==next[b].fileId
+            override fun areContentsTheSame(a:Int,b:Int)=old[a]==next[b]&&(a==oldIndex)==(b==index)
+        },false)
         videos=next.toList();selectedIndex=index
-        notifyDataSetChanged()
+        result.dispatchUpdatesTo(this)
     }
 }

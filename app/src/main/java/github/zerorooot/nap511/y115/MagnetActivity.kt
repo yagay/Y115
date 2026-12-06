@@ -792,7 +792,8 @@ class MagnetActivity : ComponentActivity() {
             holdSpeedEnabled = cfg.holdSpeedEnabled, seekSeconds = cfg.seekSeconds, controlHideSeconds = cfg.controlHideSeconds, mediaPrefixEnabled=cfg.mediaPrefixEnabled),
             extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
             queue.map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name,
-                 time=it.file.playLongString,isStar=it.file.isStar,thumbUrl=it.file.photoThumb.takeIf{url->url.isNotBlank()}) }, first.parent,
+                 time=it.file.playLongString,isStar=it.file.isStar,thumbUrl=it.file.photoThumb.takeIf{url->url.isNotBlank()},
+                 currentDuration=it.file.currentPlayTime,totalSeconds=it.file.playLong.toLong().coerceAtLeast(0)) }, first.parent,
             previewRecordKey=item?.key,previewAccount=account.takeIf{item!=null})
         session.requireValid()
         item?.let{store.put(it.copy(touched = System.currentTimeMillis()))}

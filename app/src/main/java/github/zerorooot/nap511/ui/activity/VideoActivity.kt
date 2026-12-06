@@ -327,6 +327,7 @@ class VideoActivity : AppCompatActivity() {
                             if(::videoDrawerController.isInitialized){
                                 videoDrawerController.qualityController.refresh()
                                 videoDrawerController.mediaInfoController.refresh()
+                                videoDrawerController.refreshVisibleEpisodeProgress()
                             }
                         }
                     }

@@ -20,7 +20,8 @@ data class VideoBean(
     //playNextVideo中需要用到
     val name: String = "",
     val time: String = "",
-    val thumbUrl: String? = null
+    val thumbUrl: String? = null,
+    val totalSeconds: Long = 0
 )
 
 /**

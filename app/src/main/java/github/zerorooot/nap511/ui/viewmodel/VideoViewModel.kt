@@ -297,6 +297,7 @@ class VideoViewModel @Inject constructor(
      *   必须用完成回调时仍可靠的 getDuration()（manager 尚未 release）。
      */
     fun onPlaybackCompleted(completedDurationMs: Long) {
+        if(completedDurationMs>0)updateEpisodeProgress(completedDurationMs,completedDurationMs)
         val action = decideRepeatAction(videoRepeatMode, _uiState.value.hasNext)
         XLog.i(
             "VideoViewModel onPlaybackCompleted: mode=$videoRepeatMode, " +
@@ -359,6 +360,47 @@ class VideoViewModel @Inject constructor(
 
     /** 记录播放过的视频历史信息（pickCode -> VideoBean） */
     private val videoHistoryMap = mutableMapOf<String, VideoBean>()
+    private val episodeCoverRequests=mutableSetOf<String>()
+    private val episodeCoverSemaphore=kotlinx.coroutines.sync.Semaphore(2)
+    private val episodeCoverJobs=mutableMapOf<String,Job>()
+
+    fun requestEpisodeCover(pick:String){
+        val entry=videoList.firstOrNull{it.pickCode==pick}?:return
+        val account=github.zerorooot.nap511.data.network.client.UserSessionManager.uid
+        if(account.isBlank()||pick.isBlank()||!episodeCoverRequests.add(pick))return
+        val session=github.zerorooot.nap511.y115.SessionGuard.capture(account)
+        episodeCoverJobs[pick]=viewModelScope.launch {
+            try{
+                episodeCoverSemaphore.acquire()
+                try{
+                    session.requireValid()
+                    val info=kotlinx.coroutines.withTimeoutOrNull(10000L){fileRepository.video(pick)}
+                    session.requireValid()
+                    val index=videoList.indexOfFirst{it.pickCode==pick&&it.fileId==entry.fileId}
+                    if(index>=0&&info!=null&&(info.pickCode.isBlank()||info.pickCode==pick)){
+                        val old=videoList[index]
+                        val duration=info.playLong.toDoubleOrNull()?.toLong()?.takeIf{it>0}?:old.totalSeconds
+                        videoList[index]=old.copy(thumbUrl=info.thumbUrl.takeIf{it.isNotBlank()}?:old.thumbUrl,totalSeconds=duration)
+                        github.zerorooot.nap511.y115.UnifiedLog.event("episode",if(info.thumbUrl.isBlank())"metadata_no_cover" else "metadata_cover_found")
+                    }
+                }finally{episodeCoverSemaphore.release()}
+            }catch(e:CancellationException){throw e}catch(e:Exception){github.zerorooot.nap511.y115.UnifiedLog.event("episode","metadata_failed",error=e)}
+            finally{episodeCoverJobs.remove(pick)}
+        }
+    }
+
+    fun updateEpisodeProgress(position:Long,duration:Long){
+        val state=_uiState.value
+        if(state.isLoadingEpisode||position<0)return
+        val index=state.fileBeanIndex
+        val old=videoList.getOrNull(index)?:return
+        if(old.pickCode!=state.videoInfo?.pickCode)return
+        val seconds=(position/1000).coerceIn(0,Int.MAX_VALUE.toLong()).toInt()
+        val total=if(duration>0)duration/1000 else old.totalSeconds
+        if(seconds==0&&old.currentDuration>0)return
+        if(old.currentDuration!=seconds||old.totalSeconds!=total)
+            videoList[index]=old.copy(currentDuration=seconds,totalSeconds=total)
+    }
 
     /** 标记是否正在重新加载获取新视频地址，防止重复发起 */
     private val reloadingVideo = AtomicBoolean(false)
@@ -399,6 +441,7 @@ class VideoViewModel @Inject constructor(
         manualPlaybackSource=null
         manualSwitching=false
         launchVideoParams = params
+        episodeCoverJobs.values.toList().forEach{it.cancel()};episodeCoverJobs.clear();episodeCoverRequests.clear()
         videoList.clear()
         videoList.addAll(params.videoList)
         discardRecords.clear()
@@ -479,6 +522,7 @@ class VideoViewModel @Inject constructor(
         // 仅手动切集才清零循环闸门：自动动作自身不清零，否则防紧密循环会自我失效
         if (!autoTriggered) lastAutoRepeatAtMs = 0L
 
+        updateEpisodeProgress(currentPositionMs,0)
         val currentInfo = _uiState.value.videoInfo ?: VideoInfoBean()
         val pickCode = currentInfo.pickCode
         val currentDuration = (currentPositionMs / 1000).toInt()
@@ -804,6 +848,7 @@ class VideoViewModel @Inject constructor(
     fun observePlayback(position:Long,duration:Long) {
         if(_uiState.value.isLoadingEpisode)return
         if(position>=0)lastStablePosition=position
+        updateEpisodeProgress(position,duration)
         if(duration>0 && duration-position in 1L..30000L){
             prefetchNext()
             warmNext()

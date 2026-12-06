@@ -38,7 +38,8 @@ class VideoDrawerController(
         // 1. 选集适配器
         episodeAdapter = VideoEpisodeAdapter(
             videos = viewModel.videoList.toList(),
-            selectedIndex = viewModel.uiState.value.fileBeanIndex
+            selectedIndex = viewModel.uiState.value.fileBeanIndex,
+            requestCover = viewModel::requestEpisodeCover
         ) { index ->
             if (index != viewModel.uiState.value.fileBeanIndex) {
                 videoPlayer.setSubtitleEnabled(false)
@@ -135,6 +136,7 @@ class VideoDrawerController(
                 when (type) {
                     MyGSYVideoPlayer.DrawerType.EPISODE -> {
                         val currentIndex = viewModel.uiState.value.fileBeanIndex
+                        viewModel.updateEpisodeProgress(videoPlayer.currentPositionWhenPlaying,videoPlayer.duration)
                         episodeAdapter.updateData(viewModel.videoList.toList(),currentIndex)
                         rvDrawer.adapter = episodeAdapter
                         if (currentIndex >= 0) {
@@ -200,6 +202,11 @@ class VideoDrawerController(
     /**
      * 动态刷新选集抽屉的数据源（当发生移除或撤回导致列表变动时）
      */
+    fun refreshVisibleEpisodeProgress(){
+        if(videoPlayer.currentDrawerType==MyGSYVideoPlayer.DrawerType.EPISODE)
+            episodeAdapter.updateData(viewModel.videoList.toList(),viewModel.uiState.value.fileBeanIndex)
+    }
+
     fun refreshEpisodeDrawer() {
         episodeAdapter.updateData(viewModel.videoList.toList(), viewModel.uiState.value.fileBeanIndex)
     }
