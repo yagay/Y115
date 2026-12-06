@@ -456,9 +456,6 @@ fun FileScreen(
                 }
             }
 
-            MenuItemAction.REPAIR_CATEGORY -> {
-                context.startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(context,emptyList(),fileViewModel.currentCid).putExtra("categoryRepair",true))
-            }
             MenuItemAction.REFRESH_FILES -> {
                 refresh(true)
             }

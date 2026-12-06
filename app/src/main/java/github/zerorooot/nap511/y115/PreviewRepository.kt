@@ -576,12 +576,12 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     /** History first. Read each parent once, never infer ownership from a filename. */
     suspend fun previewCategoryRepair(account:String,allowMove:suspend ()->Boolean={true},
         onProgress:(String)->Unit={},knownOnly:Boolean=true,historyPages:Int=3,maxRecords:Int=30,
-        includeVerified:Boolean=true):List<CategoryRepair> =
+        includeVerified:Boolean=true,minCreated:Long=0L):List<CategoryRepair> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.currentCoroutineContext()[DirectoryBudget]?:DirectoryBudget(100)){
             submitLock.withLock{
                 if(!layout.classifyTemp||!allowMove())return@withLock emptyList()
                 val session=SessionGuard.capture(account)
-                val local=store.activeRecords(account).filter{it.submitted&&it.name.startsWith("Y115-preview-")&&
+                val local=store.activeRecords(account).filter{it.submitted&&it.created>=minCreated&&it.name.startsWith("Y115-preview-")&&
                     (includeVerified||!it.classificationVerified||it.pendingCategoryParent!=null)}
                 if(local.isEmpty())return@withLock emptyList()
                 val byCid=local.associateBy{it.cid}
@@ -612,7 +612,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     }
                 }
                 val indexedLtx=store.index.ltxHashes(account)
-                val candidates=local.filter{it.cid !in ambiguous&&(it.completedProof||tasks.containsKey(it.cid))}
+                val candidates=local.filter{it.cid !in ambiguous&&(it.completedProof||tasks.containsKey(it.cid))&&
+                    (!knownOnly||!it.classificationVerified||it.pendingCategoryParent!=null||HistoryCategoryPolicy.positive(it,tasks[it.cid],it.hash in indexedLtx))}
                 if(candidates.isEmpty())return@withLock emptyList()
                 val temp=existingManagedFolder(account,CloudFolder.TEMP)?:return@withLock emptyList()
                 val roots=directEntries(session,temp)

@@ -27,8 +27,15 @@ class TempCategoryWorker @AssistedInject constructor(
         val store=PreviewStore(applicationContext)
         val records=store.records(account)
         val hasCleanup=records.any{!it.superseded&&it.oldCleanupKeys.orEmpty().isNotEmpty()}
-        val hasCategory=state.magnetClassifyTemp&&records.any{it.submitted&&!it.superseded&&!it.classificationVerified}
-        val hasRepair=state.magnetClassifyTemp&&store.autoCategoryRepair(account)&&records.any{!it.superseded&&it.submitted&&!it.classificationVerified}
+        val cutoff=System.currentTimeMillis()-48L*60*60*1000
+        val historyRepair=state.magnetClassifyTemp&&store.autoCategoryRepair(account)
+        val root=store.cloudDirectory(account,"0",state.cloudLayout().root)
+        val temp=root?.let{store.cloudDirectory(account,it,state.cloudLayout().temp)}
+        val other=temp?.let{store.cloudDirectory(account,it,TempCategoryPolicy.OTHER)}
+        val ltxEvidence=if(historyRepair)store.index.ltxHashes(account) else emptySet()
+        val hasCategory=state.magnetClassifyTemp&&records.any{it.submitted&&!it.superseded&&!it.classificationVerified&&it.created>=cutoff}
+        val hasRepair=historyRepair&&records.any{it.submitted&&!it.superseded&&
+            (!it.classificationVerified||(it.parent==other&&HistoryCategoryPolicy.positive(it,null,it.hash in ltxEvidence)))}
         if(!hasCleanup&&!hasCategory&&!hasRepair)return Result.success()
         suspend fun safe():Boolean{
             val current=settings.settingUiStateFlow.value
@@ -40,8 +47,9 @@ class TempCategoryWorker @AssistedInject constructor(
             val service=PreviewRepository(repo,store).apply{layout=state.cloudLayout()}
             if(hasCleanup)service.cleanupReplacedForAccount(account,allowDelete={safe()})
             if((hasCategory||hasRepair)&&safe()){
-                val plan=service.previewCategoryRepair(account,allowMove={safe()},knownOnly=true,historyPages=2,maxRecords=5,includeVerified=hasRepair)
-                service.applyCategoryRepair(account,plan,allowMove={safe()})
+                suspend fun classifySafe()=safe()&&(!hasRepair||store.autoCategoryRepair(account))
+                val plan=service.previewCategoryRepair(account,allowMove={classifySafe()},knownOnly=true,historyPages=2,maxRecords=5,includeVerified=hasRepair,minCreated=if(hasRepair)0L else cutoff)
+                service.applyCategoryRepair(account,plan,allowMove={classifySafe()})
             }
             Result.success()
         }}catch(e:CancellationException){throw e}

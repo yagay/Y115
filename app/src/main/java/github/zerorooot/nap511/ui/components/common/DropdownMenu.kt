@@ -84,7 +84,6 @@ enum class MenuItemAction(
     FILE_SORT("文件排序", Icons.AutoMirrored.Outlined.Sort),
     // 随机点开当前列表中任意一个可播放视频，连播队列仍保持列表原始顺序
     RANDOM_PLAY("随机播放", Icons.Outlined.Shuffle),
-    REPAIR_CATEGORY("重新分类", Icons.Outlined.AutoFixHigh),
     REFRESH_FILES("强制刷新", Icons.Outlined.Refresh),
     TOP_FILE("文件置顶", Icons.Outlined.PushPin),
     UN_TOP_FILE("取消置顶", Icons.Filled.PushPin),
@@ -256,7 +255,6 @@ fun FileAppTopBarDropdownMenu(onClick: (MenuItemAction, Int) -> Unit) {
         MenuItemAction.FILE_SORT,
         // 位次约定：文件排序之后、强制刷新之前
         MenuItemAction.RANDOM_PLAY,
-        MenuItemAction.REPAIR_CATEGORY,
         MenuItemAction.REFRESH_FILES
     )
     BaseAppTorBarMenu(listOf = listOf, onClick = onClick)

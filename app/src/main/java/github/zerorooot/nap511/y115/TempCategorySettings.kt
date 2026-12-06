@@ -87,15 +87,15 @@ fun TempCategorySettings(uiState:SettingUiState){
         if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={job?.cancel()}){Text("停止")}}
         if(message.isNotBlank())Text(message,style=MaterialTheme.typography.bodySmall)
     }
-    plan?.let{items->
+    plan?.let{entries->
         AlertDialog(onDismissRequest={plan=null},title={Text("确认分类移动")},
             text={Column{
-                Text("待移动 ${items.size} 个已确认任务；保持原目录，不覆盖同名资源。")
-                LazyColumn(Modifier.heightIn(max=320.dp)){items(items){entry->
+                Text("待移动 ${entries.size} 个已确认任务；保持原目录，不覆盖同名资源。")
+                LazyColumn(Modifier.heightIn(max=320.dp)){items(entries){entry->
                     Text("${entry.evidence} → ${entry.target}",Modifier.padding(vertical=4.dp))
                 }}
             }},
-            confirmButton={TextButton(enabled=items.isNotEmpty()&&!busy,onClick={plan=null;start(false,items)}){Text("确认批量移动")}},
+            confirmButton={TextButton(enabled=entries.isNotEmpty()&&!busy,onClick={plan=null;start(false,entries)}){Text("确认批量移动")}},
             dismissButton={TextButton(onClick={plan=null}){Text("取消")}})
     }
 }

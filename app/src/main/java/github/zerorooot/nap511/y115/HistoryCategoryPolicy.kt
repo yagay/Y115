@@ -13,5 +13,5 @@ internal object HistoryCategoryPolicy {
     fun target(positive:Boolean,alreadyLtx:Boolean):String =
         if(positive||alreadyLtx)TempCategoryPolicy.LTX else TempCategoryPolicy.OTHER
     fun stamp(record:PreviewRecord,task:OfflineTask?):String =
-        listOf(record.key,record.hash,record.cid,task?.addTime?:-1,task?.size?:0,task?.name?:record.magnetName.orEmpty()).joinToString("|")
+        listOf(record.key,record.hash,record.cid,MagnetTitlePolicy.valid(record.hash,task?.name)?:record.magnetName.orEmpty()).joinToString("|")
 }
