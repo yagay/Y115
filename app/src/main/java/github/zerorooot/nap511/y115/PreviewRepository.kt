@@ -3,6 +3,7 @@ package github.zerorooot.nap511.y115
 import github.zerorooot.nap511.data.model.*
 import github.zerorooot.nap511.data.network.client.UserSessionManager
 import github.zerorooot.nap511.data.repository.FileRepository
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -818,7 +819,27 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
 
     /** Recover only unambiguous task-to-folder mappings inside the configured temp root. */
-    private suspend fun recoverOrphanSources(account:String,session:SessionGuard,known:Set<String>,progress:MagnetIndexScanProgress,historyBudget:Int){
+    // Directory requests can overlap; each directory still reads its own pages in order.
+    // One dispatcher lane serializes progress accounting; suspended network calls overlap.
+    private val indexRateLimited=java.util.concurrent.atomic.AtomicBoolean(false)
+    private suspend fun <T> parallelIndexPhase(items:List<T>,parallelism:Int,stage:String,progress:MagnetIndexScanProgress,block:suspend (T)->Unit){
+        progress.emit(stage,0,items.size)
+        var done=0
+        while(done<items.size){
+            val width=if(indexRateLimited.get())1 else IndexScanPolicy.parallelism(parallelism)
+            val batch=items.drop(done).take(width)
+            kotlinx.coroutines.coroutineScope{
+                val lane=kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
+                batch.map{item->async(lane){block(item)}}.forEach{task->
+                    task.await()
+                    done++
+                    progress.emit(stage,done,items.size)
+                }
+            }
+            if(indexRateLimited.get()&&done<items.size)kotlinx.coroutines.delay(1000)
+        }
+    }
+    private suspend fun recoverOrphanSources(account:String,session:SessionGuard,known:Set<String>,progress:MagnetIndexScanProgress,historyBudget:Int,parallelism:Int){
         progress.emit("定位临时下载文件夹")
         fun findChild(files:List<FileBean>,parent:String,name:String):String?{
             val matches=files.filter{it.name==name&&it.fileId.isBlank()&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)}
@@ -852,19 +873,24 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val removed=store.index.tracked(account,"temp").map{it.source}.distinct().filter{it !in children&&it !in known}
         updateIndex{removed.forEach{store.index.invalidateSource(account,it)}}
         val unresolved=targets.toMutableSet()
-        var done=0
-        for((source,rows) in indexed){
-            progress.emit("复核历史临时目录",done,indexed.size)
-            val hash=rows.map{it.hash}.distinct().singleOrNull()
-            if(hash==null){done++;continue}
-            val epoch=MagnetIndex.epoch()
-            val scan=scanDirectory(account,source,sourceParents.getValue(source),null)
-            updateIndex{store.index.recordScan(account,hash,source,scan,epoch)}
-            if(scan.truncated)progress.error("历史临时目录清单不完整")
-            progress.checked();done++
-            unresolved.remove(source)
-            progress.emit("复核历史临时目录",done,indexed.size)
+        val recovered=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        parallelIndexPhase(indexed.entries.toList(),parallelism,"复核历史临时目录",progress){(source,rows)->
+            val hash=rows.map{it.hash}.distinct().singleOrNull()?:return@parallelIndexPhase
+            try{
+                val epoch=MagnetIndex.epoch()
+                val scan=scanDirectory(account,source,sourceParents.getValue(source),null)
+                updateIndex{store.index.recordScan(account,hash,source,scan,epoch)}
+                if(scan.truncated)progress.error("历史临时目录清单不完整")
+                progress.checked()
+                recovered.add(source)
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){
+                if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
+                progress.error("历史临时目录读取失败")
+                UnifiedLog.event("magnet_index","orphan_verify_failed",error=e)
+            }
         }
+        unresolved.removeAll(recovered)
         // Routine verification keeps unmatched folders unknown; only explicit rebuild may discover history.
         if(unresolved.isEmpty())return
         if(historyBudget<=0){
@@ -895,31 +921,33 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             // Stop when every exclusive preview directory has a matching completed task.
             if(matches.keys.containsAll(unresolved)){exhausted=true;break}
         }
-        done=0
-        for((source,hashes) in matches){
-            progress.emit("恢复历史磁力关联",done,matches.size)
-            val hash=hashes.singleOrNull()
-            if(hash==null){done++;continue}
-            val epoch=MagnetIndex.epoch()
-            val scan=scanDirectory(account,source,sourceParents.getValue(source),null)
-            updateIndex{store.index.recordScan(account,hash,source,scan,epoch)}
-            if(scan.truncated)progress.error("恢复目录清单不完整")
-            progress.checked();done++
-            progress.emit("恢复历史磁力关联",done,matches.size)
+        parallelIndexPhase(matches.entries.toList(),parallelism,"恢复历史磁力关联",progress){(source,hashes)->
+            val hash=hashes.singleOrNull()?:return@parallelIndexPhase
+            try{
+                val epoch=MagnetIndex.epoch()
+                val scan=scanDirectory(account,source,sourceParents.getValue(source),null)
+                updateIndex{store.index.recordScan(account,hash,source,scan,epoch)}
+                if(scan.truncated)progress.error("恢复目录清单不完整")
+                progress.checked()
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){
+                if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
+                progress.error("恢复历史目录失败")
+                UnifiedLog.event("magnet_index","orphan_recover_failed",error=e)
+            }
         }
         // Unknown sources remain unknown: never guess from a filename or SHA1.
         progress.unresolved(IndexScanPolicy.pendingCount(unresolved,matches))
         if(!exhausted)progress.note("已达到本次历史查询页数上限；未匹配目录仍待核实")
     }
-    suspend fun rebuildMagnetIndex(account:String,historyPages:Int=0,onProgress:suspend (MagnetIndexProgress)->Unit={}):MagnetIndexReport {
+    suspend fun rebuildMagnetIndex(account:String,historyPages:Int=0,parallelism:Int=IndexScanPolicy.DEFAULT_PARALLELISM,onProgress:suspend (MagnetIndexProgress)->Unit={}):MagnetIndexReport {
         onProgress(MagnetIndexProgress("等待索引扫描锁"))
         return indexRebuildLock.withLock {
             val session=SessionGuard.capture(account)
             val progress=MagnetIndexScanProgress(onProgress)
             val records=store.records(account).filter{it.submitted}
-            var done=0
-            progress.emit("复核已记录临时目录",done,records.size)
-            for(item in records){
+            indexRateLimited.set(false)
+            parallelIndexPhase(records,parallelism,"复核已记录临时目录",progress){item->
                 session.requireValid()
                 check(store.index.enabled()){"索引联动已关闭"}
                 try{
@@ -935,22 +963,19 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     }
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){
+                    if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
                     progress.error("部分临时目录读取失败")
                     UnifiedLog.event("magnet_index","temp_verify_failed",error=e)
                     updateIndex{store.index.invalidateSource(account,item.cid)}
                 }
-                done++
-                progress.emit("复核已记录临时目录",done,records.size)
             }
-            try{recoverOrphanSources(account,session,records.map{it.cid}.toSet(),progress,MagnetRoutePolicy.historyPageLimit(historyPages))}
+            try{recoverOrphanSources(account,session,records.map{it.cid}.toSet(),progress,MagnetRoutePolicy.historyPageLimit(historyPages),parallelism)}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){progress.error("历史离线任务或临时目录读取失败");UnifiedLog.event("magnet_index","recover_history_failed",error=e)}
             for(location in listOf("played","saved")){
                 val groups=store.index.tracked(account,location).groupBy{it.folder}
                 val stage=if(location=="played")"复核已播放目录" else "复核手动保存目录"
-                done=0
-                progress.emit(stage,done,groups.size)
-                for((folder,expected) in groups){
+                parallelIndexPhase(groups.entries.toList(),parallelism,stage,progress){(folder,expected)->
                     session.requireValid()
                     check(store.index.enabled()){"索引联动已关闭"}
                     try{
@@ -961,12 +986,11 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                         progress.checked()
                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(e:Exception){
+                        if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
                         progress.error("部分归档或保存目录读取失败")
                         UnifiedLog.event("magnet_index","moved_verify_failed",error=e)
                         updateIndex{store.index.verifyMoved(account,folder,location,expected,emptyList())}
                     }
-                    done++
-                    progress.emit(stage,done,groups.size)
                 }
             }
             session.requireValid()
