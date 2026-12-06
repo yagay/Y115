@@ -273,7 +273,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 .sortedBy{it.lastRefresh}.take(20)
             val batchHashes=refreshItems.filter{it.state==MagnetQueueState.CLOUD}.map{it.hash}.toSet()
             val refreshStart=android.os.SystemClock.elapsedRealtime()
-            val batchTasks=if(batchHashes.isEmpty())emptyMap() else try{service.batchHistory(account,batchHashes,maxOf(1,cfg.magnetHistoryPages),includeFailed=true,allowShared=true)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","refresh_unconfirmed",error=e);null}
+            val batchTasks=if(batchHashes.isEmpty())emptyMap() else try{service.batchHistory(account,batchHashes,1,includeFailed=true,allowShared=true)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","refresh_unconfirmed",error=e);null}
             for(item in refreshItems){
                 if(android.os.SystemClock.elapsedRealtime()-start>7*60*1000L)break
                 try{
@@ -304,7 +304,7 @@ class MagnetParseWorker @AssistedInject constructor(
                             continue
                         }
                         if(matches.isNotEmpty())cloud(item,matches,service)
-                        else if(item.refreshChecks>=4)item.copy(state=MagnetQueueState.ACTION,detail="云端任务未找到，请核实",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION,cloudTasks=null,progressPercent=null)
+                        else if(item.refreshChecks>=4)item.copy(state=MagnetQueueState.ACTION,detail="首页未找到云端任务，请手动核实",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION,cloudTasks=null,progressPercent=null)
                         else item
                     }else if(item.state==MagnetQueueState.INDEXED){
                         // Verified index is enough for the label; files are read on open.
@@ -334,7 +334,7 @@ class MagnetParseWorker @AssistedInject constructor(
         if(current.completedProof)return item.copy(state=MagnetQueueState.MANAGED,recordCid=current.cid,
             cloudTasks=null,detail="云下载已完成 · 点击查看文件",completionKnown=true,progressPercent=null)
             .named(storedName=current.magnetName)
-        val state=try{service.taskState(current,allowShared=true)}catch(e:CancellationException){throw e}
+        val state=try{service.taskState(current,maxPages=1,allowShared=true)}catch(e:CancellationException){throw e}
             catch(e:Exception){throw e}
         if(state?.type==OfflineTaskType.CompletedList&&state.task.status==2){
             if(state.task.fileId!=current.cid&&MagnetRoutePolicy.readableTask(true,state.task.status,state.task.fileId))
@@ -343,7 +343,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 detail="云下载已完成 · 点击查看文件",completionKnown=true,progressPercent=null)
                 .named(cloud=state.task.name,storedName=current.magnetName)
         }
-        if(state==null&&item.refreshChecks>=4)return item.copy(state=MagnetQueueState.ACTION,detail="云端任务未找到，请核实",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION,progressPercent=null)
+        if(state==null&&item.refreshChecks>=4)return item.copy(state=MagnetQueueState.ACTION,detail="首页未找到云端任务，请手动核实",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION,progressPercent=null)
         val detail=when(state?.type){
             OfflineTaskType.DownloadingList->"云下载中"
             OfflineTaskType.FailedList->"云下载失败 · 点击查看"
@@ -368,7 +368,7 @@ class MagnetParseWorker @AssistedInject constructor(
         service.layout=cfg.cloudLayout()
         val receipt=store.batchReceipt(account,item.hash)
         if(receipt!=null&&receipt.outcome!=BatchSubmitOutcome.REJECTED){
-            val matches=service.batchHistory(account,setOf(item.hash),maxOf(1,cfg.magnetHistoryPages),includeFailed=true)[item.hash].orEmpty().filter{it.task.wpPathId==receipt.root}
+            val matches=service.batchHistory(account,setOf(item.hash),1,includeFailed=true)[item.hash].orEmpty().filter{it.task.wpPathId==receipt.root}
             if(matches.any{it.type!=OfflineTaskType.FailedList})return cloud(item,matches.filter{it.type!=OfflineTaskType.FailedList},service)
             return item.copy(state=MagnetQueueState.ACTION,detail="批量提交待核实",actionReason=MagnetActionReason.BATCH_UNCONFIRMED,localConflict=true)
         }
