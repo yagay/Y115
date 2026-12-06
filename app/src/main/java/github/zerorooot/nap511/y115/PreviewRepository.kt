@@ -778,7 +778,11 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if (!result.state) break
                 val matched = result.tasks.firstOrNull { it.infoHash.equals(record.hash,true) &&
                     (it.wpPathId == record.cid || it.fileId == record.cid) }
-                if (matched != null) return PreviewTaskState(matched,type,page)
+                if (matched != null){
+                    store.rememberTaskName(record,matched.name)
+                    if(type==OfflineTaskType.CompletedList&&matched.status==2)store.markCompleted(record)
+                    return PreviewTaskState(matched,type,page)
+                }
                 if (result.tasks.isEmpty() || (result.pageCount > 0 && page >= result.pageCount)) break
             }
         }

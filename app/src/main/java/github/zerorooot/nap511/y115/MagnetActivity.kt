@@ -219,7 +219,7 @@ class MagnetActivity : ComponentActivity() {
         val count=parseQueue.enqueue(account,links,target,cfg.magnetAutoParse)
         queueItems=parseQueue.items(account)
         if(selectedQueueId==null)message=if(count>0)"已加入 $count 条磁力任务" else "磁力任务列表"
-        if(queueItems.any{it.pending}||queueItems.any{it.waitingCloud}){
+        if(queueItems.any{it.pending||it.needsRefresh}){
             try{MagnetParseQueue.schedule(applicationContext,account)}
             catch(e:CancellationException){throw e}catch(e:Exception){message="队列已保存，后台调度失败，请重试";UnifiedLog.event("magnet_queue","schedule_failed",error=e)}
         }
@@ -264,7 +264,7 @@ class MagnetActivity : ComponentActivity() {
         }
     }
     @Composable private fun ColumnScope.QueueList(){
-        val pending=queueItems.count{it.pending}
+        val pending=queueItems.count{it.pending||it.waitingCloud}
         Text("共 "+queueItems.size+" 个任务 · "+pending+" 个解析中或等待")
         if(queueItems.isEmpty())Text("打开磁力链接后自动加入列表")
         LazyColumn(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -289,7 +289,7 @@ class MagnetActivity : ComponentActivity() {
         }
         Row{
             TextButton(onClick={parseQueue.clearResolved(account);queueItems=parseQueue.items(account)}){Text("清除已完成")}
-            TextButton(onClick={lifecycleScope.launch{enqueueExternal(emptyList())}}){Text("恢复队列")}
+            TextButton(onClick={lifecycleScope.launch{enqueueExternal(emptyList())}}){Text("刷新任务")}
             TextButton(onClick={minimizePopup()}){Text("折叠")}
         }
         Row{
@@ -410,12 +410,16 @@ class MagnetActivity : ComponentActivity() {
         cloudState = null; lastTaskCheck = 0L
         fileSearch = ""; selectedOnly = false
     }
-    private fun updateQueueDetail(item:PreviewRecord,detail:String){
-        if(!externalMode)return
-        parseQueue.items(account).firstOrNull{it.id==selectedQueueId&&it.hash==item.hash&&it.recordCid==item.cid}?.let{entry->
-            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,detail=detail,
-                title=item.magnetName?.takeIf{it.isNotBlank()}?.take(160)?:entry.title),expected=entry)
+    private fun updateQueueName(hash:String,cloudName:String?=null,seedName:String?=null,storedName:String?=null,
+        files:List<PreviewEntry> = emptyList(),detail:String?=null){
+        if(account.isBlank())return
+        parseQueue.items(account).firstOrNull{it.hash==hash&&(!externalMode||it.id==selectedQueueId)}?.let{entry->
+            val named=entry.named(cloudName,seedName,storedName,files)
+            parseQueue.update(account,if(detail!=null)named.copy(detail=detail)else named,expected=entry)
         }
+    }
+    private fun updateQueueDetail(item:PreviewRecord,detail:String){
+        updateQueueName(item.hash,cloudName=cloudState?.task?.name,storedName=(store.latest(item)?:item).magnetName,files=entries,detail=detail)
     }
     private suspend fun load(original: PreviewRecord, fastFirst:Boolean=false) {
         val item=store.latest(original)?:original
@@ -472,9 +476,9 @@ class MagnetActivity : ComponentActivity() {
         }
         val task = cloudState
         updateQueueDetail(record?:item,when{
-            entries.isNotEmpty()->"已取得文件 · 点击查看"
+            entries.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}->"已取得文件 · 点击查看"
             task?.type==OfflineTaskType.FailedList->"云下载失败 · 点击查看"
-            task?.type==OfflineTaskType.CompletedList->"云任务完成，尚无可读取文件"
+            task?.type==OfflineTaskType.CompletedList->"云任务完成，等待文件同步"
             else->"等待云端文件"
         })
         val status = when (task?.type) {
@@ -494,6 +498,7 @@ class MagnetActivity : ComponentActivity() {
         message="DHT解析中：只获取种子元数据，不提交115离线任务"
         try {
             localMetadata=MagnetMetadataResolver(this@MagnetActivity,repo).fetch(link)
+            updateQueueName(MagnetIdentity.hash(link),seedName=localMetadata?.name)
             message="已验证磁力元数据，等待确认上传种子"
             DiagnosticReport.event(this@MagnetActivity,"magnet","dht_hit")
         } catch(e:CancellationException) { message="已取消解析";throw e }
@@ -507,6 +512,7 @@ class MagnetActivity : ComponentActivity() {
         message="上传已验证种子并读取115文件清单"
         val seedDir=cloud.resolve(account,settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout(),CloudFolder.SEEDS)
         cachedTorrent=MagnetMetadataResolver(this@MagnetActivity,repo).uploadAndResolve(metadata,account,seedDir.cid)
+        updateQueueName(metadata.hash,seedName=cachedTorrent?.torrentName)
         message="请选择需要离线的文件"
     }
     private fun inspectMagnet(link:String) {
@@ -539,11 +545,13 @@ class MagnetActivity : ComponentActivity() {
             is MagnetLookupResult.Cloud -> showExistingCloud(result.tasks)
             is MagnetLookupResult.Seed -> {
                 cachedTorrent=result.bean
+                updateQueueName(MagnetIdentity.hash(link),seedName=result.bean.torrentName)
                 message="已取得匹配种子清单，可在离线前过滤"
                 DiagnosticReport.event(this@MagnetActivity,"magnet","seed_hit")
             }
             is MagnetLookupResult.Local -> {
                 localMetadata=result.metadata
+                updateQueueName(MagnetIdentity.hash(link),seedName=result.metadata.name)
                 message="已复用本机验证过的种子元数据，无需重新连接DHT"
             }
             is MagnetLookupResult.Unresolved -> {
@@ -635,6 +643,7 @@ class MagnetActivity : ComponentActivity() {
         record=null;existingResource=null;indexedHash=hash;cloudState=null
         if(!same){overrides.clear();fileSearch="";selectedOnly=false}
         entries=files;activeScanIncomplete=false;applySelection()
+        updateQueueName(hash,files=files)
         showMatches=false;message="已有索引资源 · 只读列表 · ${entries.size} 个文件"
         UnifiedLog.event("magnet","indexed_resource_hit")
         return true
@@ -646,6 +655,7 @@ class MagnetActivity : ComponentActivity() {
         record=null;existingResource=item;indexedHash=null;cloudState=null
         if(!sameResource){overrides.clear();fileSearch="";selectedOnly=false}
         activeScanIncomplete=scan.truncated;entries=scan.files;applySelection()
+        updateQueueName(item.task.infoHash,cloudName=item.task.name,files=entries)
         showMatches=false
         message="已有云资源 · 只读列表 · ${entries.size} 个文件"+if(scan.truncated)"（清单不完整）" else ""
         DiagnosticReport.event(this@MagnetActivity,"magnet","existing_playable")
@@ -841,7 +851,7 @@ class MagnetActivity : ComponentActivity() {
             while (true) {
                 delay(15000)
                 val current = record ?: break
-                if (cloudState?.type == OfflineTaskType.CompletedList || cloudState?.type == OfflineTaskType.FailedList) break
+                if (cloudState?.type == OfflineTaskType.FailedList || cloudState?.type == OfflineTaskType.CompletedList&&entries.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}) break
                 if (!busy && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
                     runTask { load(current) }
                 }

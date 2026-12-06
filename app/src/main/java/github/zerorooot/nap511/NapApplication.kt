@@ -111,7 +111,7 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
                     if(!runtime.startupError.value && UserSessionManager.uid.isNotBlank()) runCatching {
                         github.zerorooot.nap511.y115.TempCategoryWorker.schedule(this@NapApplication,immediate=true)
                         val queue=github.zerorooot.nap511.y115.MagnetParseQueue(this@NapApplication)
-                        if(queue.items(UserSessionManager.uid).any{it.pending||it.waitingCloud})
+                        if(queue.items(UserSessionManager.uid).any{it.pending||it.needsRefresh})
                             github.zerorooot.nap511.y115.MagnetParseQueue.schedule(this@NapApplication,UserSessionManager.uid)
                         val index=github.zerorooot.nap511.y115.MagnetIndex.get(this@NapApplication)
                         if(index.enabled()) github.zerorooot.nap511.y115.MagnetIndexWorker.schedule(this@NapApplication,

@@ -21,7 +21,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 
-data class LocalMagnetMetadata(val hash:String,val bytes:ByteArray,val files:Int,val size:Long)
+data class LocalMagnetMetadata(val hash:String,val bytes:ByteArray,val files:Int,val size:Long,val name:String?=null)
 
 /** Explicit metadata-only operation. No media downloads, no user-provided tracker URLs,
  * no 115 credentials passed into the native library. A separate upload requires confirmation. */
@@ -74,7 +74,7 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
                     SessionGuard.capture(account).requireValid()
                     MagnetIndex.get(context).recordLtx(account,hash,names)
                 }.onFailure{UnifiedLog.event("magnet_index","ltx_metadata_failed",error=it)}
-                LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize()).also {
+                LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize(),torrent.name()).also {
                     metadataCache.put(key,it.copy(bytes=it.bytes.copyOf()))
                 }
             } catch(e:LinkageError) {

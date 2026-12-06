@@ -53,6 +53,15 @@ class PreviewStore(context: Context) {
         val list = old.filterNot { it.account == item.account && it.cid == item.cid } + merged
         check(prefs.edit().putString("records", gson.toJson(list)).commit()) { "临时目录记录保存失败" }
     }
+    fun rememberTaskName(item:PreviewRecord,name:String?):PreviewRecord=synchronized(lock){
+        val all=read()
+        val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:return@synchronized item
+        val valid=MagnetTitlePolicy.valid(item.hash,name)?:return@synchronized current
+        if(current.magnetName==valid)return@synchronized current
+        val updated=current.copy(magnetName=valid)
+        check(prefs.edit().putString("records",gson.toJson(all.map{if(it==current)updated else it})).commit()){"任务名称保存失败"}
+        updated
+    }
     fun markCompleted(item:PreviewRecord)=synchronized(lock){
         val all=read()
         val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:return@synchronized
@@ -75,7 +84,7 @@ class PreviewStore(context: Context) {
         val all=read()
         val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:error("临时任务记录已不存在")
         val updated=current.copy(parent=parent,classificationVerified=verified,pendingCategoryParent=pending,
-            magnetName=taskName?.takeIf{it.isNotBlank()}?:current.magnetName,submitted=true)
+            magnetName=MagnetTitlePolicy.valid(current.hash,taskName)?:current.magnetName,submitted=true)
         check(prefs.edit().putString("records",gson.toJson(all.filterNot{it.account==item.account&&it.cid==item.cid}+updated)).commit()){"分类记录保存失败"}
         updated
     }
