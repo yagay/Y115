@@ -55,7 +55,7 @@ class MagnetFloatService:Service(){
         monitor=scope.launch{
             while(isActive){
                 delay(3000)
-                if(UserSessionManager.uid!=account||!Settings.canDrawOverlays(this)){stopSelf();break}
+                if(UserSessionManager.uid!=account||!Settings.canDrawOverlays(this@MagnetFloatService)){stopSelf();break}
                 render()
             }
         }
