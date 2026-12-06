@@ -1,0 +1,108 @@
+package github.zerorooot.nap511.y115
+
+import github.zerorooot.nap511.data.model.OfflineTaskType
+import github.zerorooot.nap511.data.repository.FileRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+
+data class MagnetDownloadLocation(val cid:String,val path:String,val status:String,val files:List<String>)
+data class MagnetDownloadLocations(val locations:List<MagnetDownloadLocation>,val unverified:Int,
+    val limited:Boolean,val historyDisabled:Boolean)
+
+/** Read-only evidence lookup for confirmation. Never submit, move, delete or create cloud files. */
+class MagnetDownloadLocationLookup(private val repo:FileRepository,private val store:PreviewStore,
+    private val previews:PreviewRepository){
+    suspend fun find(account:String,hash:String,historyPages:Int):MagnetDownloadLocations{
+        require(hash.matches(Regex("[a-fA-F0-9]{40}")))
+        val session=SessionGuard.capture(account)
+        val locations=linkedMapOf<String,MagnetDownloadLocation>()
+        var unverified=0
+        var limited=false
+        val historyDisabled=historyPages==0
+        val checked=mutableSetOf<String>()
+        suspend fun read(cid:String,record:PreviewRecord?=null,expected:List<MagnetIndex.IndexedFile> = emptyList(),completed:Boolean=false){
+            if(!DirectoryScope.validId(cid)||cid=="0"){unverified++;return}
+            if(cid in checked)return
+            if(checked.size>=12){limited=true;return}
+            checked.add(cid)
+            try{
+                val page=repo.getFiles(cid=cid,limit=200,fcMix=1)
+                session.requireValid()
+                val last=page.path.lastOrNull()
+                if(!page.isSuccess||last==null||last.cid!=cid||
+                    !DirectoryScope.matches(cid,page.cid,last.cid)||last.name.isBlank()||
+                    (record!=null&&last.name!=record.name)){
+                    unverified++;return
+                }
+                val breadcrumb=page.path.filter{it.cid!="0"}.map{it.name}
+                if(breadcrumb.isEmpty()||breadcrumb.any{it.isBlank()}){unverified++;return}
+                val directoryPath="/"+breadcrumb.joinToString("/")
+                val files=mutableListOf<String>()
+                var current=page
+                var offset=0
+                var pages=0
+                val seen=mutableSetOf<List<String>>()
+                val wanted=expected.associateBy{it.fileId}
+                do{
+                    session.requireValid()
+                    val rows=current.fileBeanList
+                    if(!seen.add(rows.map{it.fileId.ifBlank{it.categoryId}})){limited=true;break}
+                    for(file in rows){
+                        if(file.fileId.isBlank()||!DirectoryScope.fileBelongs(cid,file.parentId,file.categoryId))continue
+                        val match=wanted[file.fileId]
+                        if(expected.isEmpty()||match?.pickCode==file.pickCode)files.add(file.name)
+                    }
+                    pages++
+                    offset+=rows.size
+                    if(expected.isEmpty()||files.size>=expected.size||rows.isEmpty()||offset>=current.count)break
+                    if(pages>=3){limited=true;break}
+                    current=repo.getFiles(cid=cid,limit=200,offset=offset,fcMix=1)
+                    session.requireValid()
+                    if(!current.isSuccess||!DirectoryScope.matches(cid,current.cid,current.path.lastOrNull()?.cid)){
+                        limited=true;break
+                    }
+                }while(true)
+                val status=when{
+                    expected.isNotEmpty()&&files.isNotEmpty()->"已核实 ${files.size} 个关联文件"
+                    expected.isNotEmpty()->"目录存在，原关联文件未核实"
+                    completed->"离线任务已完成 · 目录存在"
+                    record!=null&&last.pid!=record.parent->"历史目录位置已变化 · 目录存在"
+                    else->"历史目录存在 · 下载完成状态未核实"
+                }
+                if(expected.isNotEmpty()&&files.size<expected.size)limited=true
+                if(files.size>5||page.count>page.fileBeanList.size||page.fileBeanList.any{it.fileId.isBlank()})limited=true
+                locations[cid]=MagnetDownloadLocation(cid,directoryPath,status,files.distinct().take(5))
+            }catch(e:CancellationException){throw e}catch(e:Exception){
+                unverified++
+                UnifiedLog.event("magnet_location","directory_unverified",error=e)
+            }
+        }
+        val finished=withTimeoutOrNull(15000L){
+            val tracked=with(kotlinx.coroutines.Dispatchers.IO){
+                kotlinx.coroutines.withContext(this){
+                    listOf("played","saved","temp").flatMap{store.index.tracked(account,it,hash)}
+                }
+            }
+            for((cid,rows) in tracked.groupBy{it.folder})read(cid,expected=rows)
+            for(record in store.records(account).filter{it.hash.equals(hash,true)})read(record.cid,record=record)
+            if(!historyDisabled){
+                try{
+                    val tasks=previews.existingTasks(account,hash,maxPages=historyPages)
+                    for(task in tasks.filter{it.type==OfflineTaskType.CompletedList&&it.task.status==2}){
+                        read(task.task.fileId,completed=true)
+                    }
+                    // History inspection is bounded by the user's existing setting.
+                    limited=true
+                }catch(e:CancellationException){throw e}catch(e:Exception){
+                    limited=true
+                    UnifiedLog.event("magnet_location","history_unverified",error=e)
+                }
+            }
+            true
+        }?:false
+        session.requireValid()
+        if(!finished)limited=true
+        UnifiedLog.event("magnet_location","verified_locations",code=locations.size)
+        return MagnetDownloadLocations(locations.values.toList(),unverified,limited,historyDisabled)
+    }
+}

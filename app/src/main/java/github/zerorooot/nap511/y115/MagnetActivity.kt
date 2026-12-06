@@ -73,6 +73,8 @@ class MagnetActivity : ComponentActivity() {
     private var unresolvedLink by mutableStateOf<String?>(null)
     private var lookupSucceeded by mutableStateOf(false)
     private var localConflict by mutableStateOf(false)
+    private var downloadLocations by mutableStateOf<MagnetDownloadLocations?>(null)
+    private var locationHash by mutableStateOf("")
     private var confirmCloud by mutableStateOf<String?>(null)
     private var confirmRetry by mutableStateOf<String?>(null)
     private var retryLink by mutableStateOf<String?>(null)
@@ -249,6 +251,7 @@ class MagnetActivity : ComponentActivity() {
         closeResource();selectedQueueId=null;input="";retryLink=null;unresolvedLink=null
         cachedTorrent=null;localMetadata=null;showMatches=false;matchingTasks=emptyList()
         confirmCloud=null;confirmRetry=null;dhtConsentLink=null
+        downloadLocations=null;locationHash=""
         message="磁力任务列表"
         queueItems=parseQueue.items(account)
     }
@@ -279,7 +282,10 @@ class MagnetActivity : ComponentActivity() {
                     localMetadata=MagnetMetadataResolver(this@MagnetActivity,repo).cached(account,item.hash)
                     if(localMetadata==null){unresolvedLink=item.link;message="本地元数据已过期，请重新解析"}
                 }
-                MagnetQueueState.ACTION->{unresolvedLink=item.link;lookupSucceeded=item.cloudChecked;localConflict=item.localConflict}
+                MagnetQueueState.ACTION->{
+                    unresolvedLink=item.link;lookupSucceeded=item.cloudChecked;localConflict=item.localConflict
+                    refreshDownloadLocations(item.link)
+                }
                 else->Unit
             }
         }
@@ -832,7 +838,48 @@ class MagnetActivity : ComponentActivity() {
         record = null; entries = emptyList(); selected = emptySet(); overrides.clear()
         message = "已将临时目录移入回收站"
     } }
+    private suspend fun refreshDownloadLocations(link:String){
+        val hash=MagnetIdentity.hash(link)
+        if(hash.isBlank())return
+        val uid=account
+        locationHash=hash;downloadLocations=null
+        val result=MagnetDownloadLocationLookup(repo,store,service).find(uid,hash,historyPages)
+        if(account==uid&&UserSessionManager.uid==uid&&locationHash==hash){
+            downloadLocations=result
+        }
+    }
+    private fun openDownloadLocation(cid:String){
+        if(account.isBlank()||UserSessionManager.uid!=account||!DirectoryScope.validId(cid))return
+        startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.MainActivity::class.java)
+            .setAction(Intent.ACTION_VIEW).setData(android.net.Uri.parse("nap511://detail/jump?param="+cid)))
+    }
+    @Composable private fun DownloadLocationCard(link:String){
+        val hash=MagnetIdentity.hash(link)
+        val report=downloadLocations.takeIf{locationHash==hash}
+        Card(Modifier.fillMaxWidth()){
+            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                Text("已有下载位置",style=MaterialTheme.typography.titleMedium)
+                if(report==null){
+                    Text("尚未核实网盘位置",style=MaterialTheme.typography.bodySmall)
+                }else{
+                    if(report.locations.isEmpty())Text("本次未找到可核实的文件位置，不代表网盘没有旧文件。",style=MaterialTheme.typography.bodySmall)
+                    report.locations.forEach{location->
+                        Text(location.path,style=MaterialTheme.typography.bodyMedium)
+                        Text(location.status,style=MaterialTheme.typography.bodySmall)
+                        location.files.forEach{file->Text(file,style=MaterialTheme.typography.bodySmall)}
+                        TextButton(enabled=!busy,onClick={openDownloadLocation(location.cid)}){Text("打开所在文件夹")}
+                        HorizontalDivider()
+                    }
+                    if(report.unverified>0)Text("另有 ${report.unverified} 条历史目录或索引位置无法核实。",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                    if(report.limited)Text("仅展示本次有限查询结果，可能还有其他文件位置。",style=MaterialTheme.typography.bodySmall)
+                    if(report.historyDisabled)Text("云端历史任务检查已关闭。",style=MaterialTheme.typography.bodySmall)
+                }
+                TextButton(enabled=!busy,onClick={runTask{refreshDownloadLocations(link)}}){Text("重新检查已有位置")}
+            }
+        }
+    }
     @Composable private fun ResolveActions() {
+                    unresolvedLink?.let{link->DownloadLocationCard(link)}
                     retryLink?.let{link->
                         OutlinedButton(enabled=!busy,onClick={confirmRetry=link},modifier=Modifier.fillMaxWidth()){Text("忽略旧记录，重新下载")}
                     }
@@ -1148,6 +1195,10 @@ class MagnetActivity : ComponentActivity() {
                 title={Text("完全重新下载？")},
                 text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                     Text("新建独立临时目录；若115拒绝重复任务，仅清除该Hash已结束的离线任务记录。可能再次消耗配额。")
+                    downloadLocations?.takeIf{locationHash==MagnetIdentity.hash(link)}?.let{report->
+                        if(report.locations.isNotEmpty())Text("已核实的位置：\n"+report.locations.take(3).joinToString("\n"){it.path},style=MaterialTheme.typography.bodySmall)
+                        else Text("尚未核实旧文件位置。",style=MaterialTheme.typography.bodySmall)
+                    }
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Checkbox(checked=deleteOld,onCheckedChange={deleteOld=it})
                         Text("删除原来的临时文件")
