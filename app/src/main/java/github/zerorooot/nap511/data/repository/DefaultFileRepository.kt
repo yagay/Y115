@@ -96,9 +96,11 @@ class DefaultFileRepository @Inject constructor(
         val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
         val result=offlineApi.taskList(uid, sign, page, offlineTaskType.stat)
         session.requireValid()
-        if(result.state&&offlineTaskType==OfflineTaskType.CompletedList)withContext(Dispatchers.IO){
+        if(result.state)withContext(Dispatchers.IO){
             session.requireValid()
-            github.zerorooot.nap511.y115.MagnetIndex.recordCompletedTasks(uid,result.tasks)
+            github.zerorooot.nap511.y115.MagnetIndex.cacheCloudTasks(uid,offlineTaskType,result.tasks)
+            if(offlineTaskType==OfflineTaskType.CompletedList)
+                github.zerorooot.nap511.y115.MagnetIndex.recordCompletedTasks(uid,result.tasks)
         }
         return result
     }
