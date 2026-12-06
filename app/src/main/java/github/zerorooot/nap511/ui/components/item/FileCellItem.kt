@@ -70,6 +70,8 @@ fun FileCellItem(
                 thumbUrl = fileBean.photoThumb,
                 cacheKey = fileBean.fileId,
                 pickCode = fileBean.pickCode,
+                parentCid = fileBean.categoryId.ifBlank { fileBean.parentId },
+                fileName = fileBean.name,
                 isTop = pinned,
                 isStar = isStar,
                 isVideo = isVideo,

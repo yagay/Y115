@@ -223,8 +223,8 @@ fun FileThumbnail(
     onLoadSuccess: (() -> Unit)? = null,
     onLoadError: (() -> Unit)? = null,
     pickCode: String = "",
-    allowFrame: Boolean = false,
-    renderedFrame: (() -> android.graphics.Bitmap?)? = null,
+    parentCid: String = "",
+    fileName: String = "",
 ) {
     Box(
         modifier = modifier
@@ -234,9 +234,9 @@ fun FileThumbnail(
         contentAlignment = Alignment.Center
     ) {
         SharedThumbnailImage(
-            item = github.zerorooot.nap511.data.model.VideoBean(pickCode=pickCode,fileId=cacheKey,thumbUrl=thumbUrl),
-            iconRes=iconRes,isVideo=isVideo,allowFrame=allowFrame,
-            contentDescription=contentDescription,renderedFrame=renderedFrame,
+            item = github.zerorooot.nap511.data.model.VideoBean(pickCode=pickCode,fileId=cacheKey,thumbUrl=thumbUrl,parentCid=parentCid,name=fileName),
+            iconRes=iconRes,isVideo=isVideo,
+            contentDescription=contentDescription,
             onLoadSuccess=onLoadSuccess,onLoadError=onLoadError
         )
 

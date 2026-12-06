@@ -3,7 +3,6 @@ package github.zerorooot.nap511.ui.adapter
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.graphics.Bitmap
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -21,7 +20,6 @@ import github.zerorooot.nap511.data.model.VideoBean
 class VideoEpisodeAdapter(
     private var videos:List<VideoBean>,
     private var selectedIndex:Int,
-    private val renderedFrame:(String)->Bitmap?,
     private val onSelected:(Int)->Unit
 ):RecyclerView.Adapter<VideoEpisodeAdapter.Holder>(){
     inner class Holder(view:View):RecyclerView.ViewHolder(view){
@@ -37,7 +35,7 @@ class VideoEpisodeAdapter(
                             thumbUrl=item.thumbUrl.orEmpty(),cacheKey=item.fileId,pickCode=item.pickCode,isVideo=true,
                             isStar=item.isStar,videoDuration=item.time.ifBlank{item.totalSeconds.takeIf{it>0}?.let{ThumbnailPresentation.clock(it)}.orEmpty()},
                             playProgress=ThumbnailPresentation.progress(item.currentDuration.toLong(),item.totalSeconds),
-                            allowFrame=true,renderedFrame={renderedFrame(item.pickCode)})
+                            parentCid=item.parentCid,fileName=item.name)
                     }
                 }
             }

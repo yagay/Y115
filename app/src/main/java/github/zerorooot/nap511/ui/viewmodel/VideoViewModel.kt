@@ -427,8 +427,7 @@ class VideoViewModel @Inject constructor(
 
         val initialVideoInfo = params.videoInfo
         val currentIndex = initialVideoInfo.index
-        if(currentIndex in videoList.indices&&initialVideoInfo.thumbUrl.isNotBlank()&&videoList[currentIndex].pickCode==initialVideoInfo.pickCode)
-            videoList[currentIndex]=videoList[currentIndex].copy(thumbUrl=initialVideoInfo.thumbUrl)
+        // Keep native file-list u field; playback thumb_url is a different source.
         val listSize = videoList.size
         val initialIsStar = videoList.getOrNull(currentIndex)?.isStar ?: false
         val initialKeyword =
@@ -551,8 +550,6 @@ class VideoViewModel @Inject constructor(
             runCatching {
                 val video = playbackResolver.resolve(fileBean, targetIndex, forceTranscode = videoLinkMode)
                 if(generation!=loadGeneration)return@launch
-                if(video.thumbUrl.isNotBlank()&&videoList.getOrNull(targetIndex)?.pickCode==fileBean.pickCode)
-                    videoList[targetIndex]=videoList[targetIndex].copy(thumbUrl=video.thumbUrl)
                 _uiState.update {
                     it.copy(videoInfo = video)
                 }

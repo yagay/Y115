@@ -791,7 +791,7 @@ class MagnetActivity : ComponentActivity() {
             positionAfterAt = cfg.positionAfterAt, automaticSubtitle = cfg.automaticSubtitle, videoRepeatMode = cfg.videoRepeatMode,
             holdSpeedEnabled = cfg.holdSpeedEnabled, seekSeconds = cfg.seekSeconds, controlHideSeconds = cfg.controlHideSeconds, mediaPrefixEnabled=cfg.mediaPrefixEnabled),
             extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
-            queue.map { it.file.toPlaybackItem() }, first.parent,
+            queue.map { it.file.toPlaybackItem(it.parent) }, first.parent,
             previewRecordKey=item?.key,previewAccount=account.takeIf{item!=null})
         session.requireValid()
         item?.let{store.put(it.copy(touched = System.currentTimeMillis()))}
@@ -1090,6 +1090,7 @@ class MagnetActivity : ComponentActivity() {
                                     iconRes=if(video)github.zerorooot.nap511.R.drawable.ic_episode_video else file.fileIco,
                                     modifier=Modifier.width(76.dp).height(48.dp),
                                     thumbUrl=file.photoThumb,cacheKey=file.fileId,pickCode=file.pickCode,
+                                    parentCid=entry.parent,fileName=file.name,
                                     isVideo=video,isStar=file.isStar,
                                     videoDuration=file.playLongString.ifBlank{file.playLong.toLong().takeIf{it>0}?.let{ThumbnailPresentation.clock(it)}.orEmpty()},
                                     playProgress=ThumbnailPresentation.progress(file.currentPlayTime.toLong(),file.playLong.toLong()))

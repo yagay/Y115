@@ -1,11 +1,12 @@
 package github.zerorooot.nap511.y115
 
 import android.content.Context
-import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.util.LruCache
 import coil.imageLoader
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import coil.request.ErrorResult
@@ -27,13 +28,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
-import java.net.UnknownHostException
 
-/** One model and source-selection pipeline for file browser, archive, magnet and episode rows. */
-fun FileBean.toPlaybackItem()=VideoBean(
+/** Preserve the native 115 directory entry (u/current_time/play_long), independent of playback source. */
+fun FileBean.toPlaybackItem(parent:String=categoryId.ifBlank{parentId})=VideoBean(
     pickCode=pickCode,fileId=fileId,name=name,time=playLongString,isStar=isStar,
     thumbUrl=photoThumb.takeIf{it.isNotBlank()},currentDuration=currentPlayTime,
-    totalSeconds=playLong.toLong().coerceAtLeast(0))
+    totalSeconds=playLong.toLong().coerceAtLeast(0),parentCid=parent)
 
 object ThumbnailPresentation {
     fun progress(position:Long,total:Long):Float =
@@ -51,114 +51,109 @@ interface ThumbnailRepositoryEntryPoint {
     fun fileRepository():FileRepository
 }
 
+/** Native 115 thumbnails only. Same URL and file-id Coil cache as the upstream file list.
+ * Never resolves playback URLs, downloads video ranges, decodes frames or requests transcodes.
+ */
 object SharedThumbnailLoader {
-    private val locks=Array(64){Mutex()}
-    private val metadataSlots=Semaphore(2)
-    private val frameSlots=Semaphore(1)
     private val imageSlots=Semaphore(6)
-    private val failedHosts=LruCache<String,Long>(64)
+    private val metadataSlots=Semaphore(2)
+    private val locks=Array(64){Mutex()}
+    private val directoryLocks=Array(16){Mutex()}
+    private data class DirectoryPage(val files:List<FileBean>,val expires:Long)
+    private val directoryPages=LruCache<String,DirectoryPage>(24)
     private val failedItems=LruCache<String,Long>(600)
-    private val refreshedUrls=LruCache<String,String>(600)
-    private fun remote(raw:String?):String?{
-        val normalized=raw.orEmpty().trim().let{if(it.startsWith("//"))"https:"+it else it}
-        val url=normalized.toHttpUrlOrNull()?:return null
-        return if(url.isHttps)url.toString() else url.newBuilder().scheme("https").build().toString()
-    }
-    private fun cooling(cache:LruCache<String,Long>,key:String)=
-        (cache.get(key)?:0L)>SystemClock.elapsedRealtime()
-    private fun cool(cache:LruCache<String,Long>,key:String,ms:Long){cache.put(key,SystemClock.elapsedRealtime()+ms)}
-    private fun unknownHost(error:Throwable):Boolean=generateSequence(error){it.cause}.take(8).any{it is UnknownHostException}
 
-    suspend fun load(context:Context,item:VideoBean,isVideo:Boolean,allowFrame:Boolean,
-        renderedFrame:(()->Bitmap?)?=null):Drawable?{
+    private fun nativeUrl(raw:String?):String?{
+        val value=raw.orEmpty().trim().let{if(it.startsWith("//"))"https:"+it else it}
+        val parsed=value.toHttpUrlOrNull()?:return null
+        // Preserve the original signed URL, host, path, query and HTTP(S) scheme.
+        return value.takeIf{parsed.username.isEmpty()&&parsed.password.isEmpty()}
+    }
+    private fun matches(file:FileBean,item:VideoBean):Boolean =
+        item.fileId.isNotBlank()&&file.fileId==item.fileId&&
+            (item.pickCode.isBlank()||file.pickCode==item.pickCode)
+
+    private suspend fun refreshNative(app:Context,item:VideoBean,session:SessionGuard):String?{
+        if(item.fileId.isBlank()||!DirectoryScope.validId(item.parentCid))return null
+        val namespace=AccountRuntime.namespace
+        val key=namespace+"|"+item.parentCid
+        val lock=directoryLocks[(key.hashCode() and Int.MAX_VALUE)%directoryLocks.size]
+        return lock.withLock {
+            session.requireValid()
+            val repo=EntryPointAccessors.fromApplication(app,ThumbnailRepositoryEntryPoint::class.java).fileRepository()
+            val now=SystemClock.elapsedRealtime()
+            val cached=directoryPages.get(key)?.takeIf{it.expires>now}
+            val files=if(cached!=null)cached.files else {
+                val page=metadataSlots.withPermit{
+                    withTimeoutOrNull(10000L){repo.getFiles(cid=item.parentCid,limit=200,offset=0,fcMix=1)}
+                }
+                session.requireValid()
+                val rows=page?.takeIf{it.isSuccess&&DirectoryScope.matches(item.parentCid,it.cid,it.path.lastOrNull()?.cid)}
+                    ?.fileBeanList.orEmpty()
+                directoryPages.put(key,DirectoryPage(rows,SystemClock.elapsedRealtime()+60000))
+                rows
+            }
+            val found=files.firstOrNull{matches(it,item)&&DirectoryScope.fileBelongs(item.parentCid,it.parentId,it.categoryId)}
+            if(found!=null)return@withLock nativeUrl(found.photoThumb)
+            // For a large directory, search this filename once and verify the exact file identity.
+            if(item.name.isBlank())return@withLock null
+            val result=metadataSlots.withPermit{
+                withTimeoutOrNull(10000L){repo.search(cid=item.parentCid,searchValue=item.name,limit=40)}
+            }
+            session.requireValid()
+            result?.takeIf{it.isSuccess}?.fileBeanList?.firstOrNull{
+                matches(it,item)&&DirectoryScope.fileBelongs(item.parentCid,it.parentId,it.categoryId)
+            }?.photoThumb?.let(::nativeUrl)
+        }
+    }
+
+    suspend fun load(context:Context,item:VideoBean,isVideo:Boolean):Drawable?{
         val app=context.applicationContext
         val session=runCatching{SessionGuard.capture()}.getOrNull()?:return null
-        val namespace=AccountRuntime.namespace
         val identity=item.fileId.ifBlank{item.pickCode}
-        val key=namespace+"|"+identity
+        val key=AccountRuntime.namespace+"|"+identity
         val mutex=locks[(key.hashCode() and Int.MAX_VALUE)%locks.size]
         return mutex.withLock {
             session.requireValid()
             val loader=app.imageLoader
-            val memoryKey=if(identity.isBlank())null else "thumb:"+key
-            // The application already separates Coil disk caches by account.
-            val diskKey=identity.takeIf{it.isNotBlank()}
-            suspend fun image(data:Any,local:Boolean=false):Drawable?{
-                session.requireValid()
-                val host=(data as? String)?.toHttpUrlOrNull()?.host
-                val hostKey=namespace+"|"+host.orEmpty()
-                if(host!=null&&cooling(failedHosts,hostKey))return null
+            val cacheKey=identity.takeIf{it.isNotBlank()}
+            suspend fun image(data:Any,source:String):Drawable?{
                 val result=imageSlots.withPermit{
                     loader.execute(ImageRequest.Builder(app).data(data).size(320,320)
-                        .memoryCacheKey(if(local)null else memoryKey)
-                        .diskCacheKey(if(local)null else diskKey)
+                        .memoryCacheKey(cacheKey).diskCacheKey(cacheKey)
                         .allowHardware(false).crossfade(false).build())
                 }
                 session.requireValid()
                 return when(result){
-                    is SuccessResult->result.drawable
-                    is ErrorResult->{
-                        if(host!=null&&unknownHost(result.throwable))cool(failedHosts,hostKey,120000)
-                        UnifiedLog.event("thumbnail","image_failed",error=result.throwable)
-                        null
-                    }
+                    is SuccessResult->{UnifiedLog.event("thumbnail",source+"_loaded");result.drawable}
+                    is ErrorResult->{UnifiedLog.event("thumbnail",source+"_failed",error=result.throwable);null}
                     else->null
                 }
             }
-            if(isVideo){
-                EpisodeFrameCache.find(app,item)?.let{image(it,true)?.let{return@withLock it}}
-            }
-            val oldCache=withContext(Dispatchers.IO){getCoilCacheUrl(loader,identity)}
-            oldCache?.let{image(File(it),true)?.let{return@withLock it}}
-            val candidates=listOfNotNull(remote(refreshedUrls.get(key)),remote(item.thumbUrl)).distinct()
-            for(url in candidates)image(url)?.let{return@withLock it}
-            if(!isVideo||item.pickCode.isBlank())return@withLock null
-            val retryKey=key+"|"+item.pickCode+"|"+item.thumbUrl.orEmpty()
-            val repo=EntryPointAccessors.fromApplication(app,ThumbnailRepositoryEntryPoint::class.java).fileRepository()
-            if(!cooling(failedItems,retryKey)){
-                cool(failedItems,retryKey,120000)
-                val info=try{
-                    metadataSlots.withPermit{
-                        session.requireValid()
-                        withTimeoutOrNull(10000L){repo.video(item.pickCode)}
-                    }
-                }catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("thumbnail","metadata_failed",error=e);null}
-                session.requireValid()
-                if(info!=null&&(info.pickCode.isBlank()||info.pickCode==item.pickCode)){
-                    val fresh=remote(info.thumbUrl)
-                    if(fresh!=null){
-                        refreshedUrls.put(key,fresh)
-                        if(fresh !in candidates)image(fresh)?.let{return@withLock it}
-                    }
+            if(cacheKey!=null){
+                loader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap?.let{
+                    UnifiedLog.event("thumbnail","native_memory_hit")
+                    return@withLock BitmapDrawable(app.resources,it)
                 }
+                val cached=withContext(Dispatchers.IO){getCoilCacheUrl(loader,cacheKey)}
+                cached?.let{image(File(it),"native_disk")?.let{return@withLock it}}
             }
-            // A rendered frame needs no extra media traffic. Do not capture overlays or other episodes.
-            if(renderedFrame!=null){
-                val frame=withContext(Dispatchers.Main.immediate){renderedFrame()}
-                if(frame!=null){
-                    val saved=try{withContext(Dispatchers.IO){EpisodeFrameCache.save(app,item,frame,session)}}
-                    catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("thumbnail","rendered_save_failed",error=e);null}
-                    finally{frame.recycle()}
-                    if(saved!=null){
-                        UnifiedLog.event("thumbnail","rendered_frame")
-                        image(saved,true)?.let{return@withLock it}
-                    }
-                }
-            }
-            // Ordinary browsing never downloads video ranges; only visible episode rows opt in.
-            if(!allowFrame||!PlaybackPrefix.unmetered(app)||cooling(failedItems,"frame|"+retryKey))return@withLock null
-            cool(failedItems,"frame|"+retryKey,300000)
-            try{
-                val file=frameSlots.withPermit{
-                    session.requireValid()
-                    EpisodeFrameCache.find(app,item)?:run{
-                        val info=PlaybackResolver(repo).resolve(item,0,originalOnly=true)
-                        EpisodeFrameCache.extract(app,item,info.videoUrl,session)
-                    }
-                }
-                session.requireValid()
-                if(file!=null){UnifiedLog.event("thumbnail","range_frame");image(file,true)}else null
-            }catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("thumbnail","frame_failed",error=e);null}
+            val url=nativeUrl(item.thumbUrl)
+            if(url!=null){
+                val host=url.toHttpUrlOrNull()?.host.orEmpty()
+                UnifiedLog.event("thumbnail","native_u_"+LogSafety.site(host)+"_"+(if(url.startsWith("https:",true))"https" else "http"))
+                image(url,"native_u")?.let{return@withLock it}
+            }else UnifiedLog.event("thumbnail","native_u_missing")
+            if(!isVideo||item.parentCid.isBlank())return@withLock null
+            val retryKey=key+"|"+item.thumbUrl.orEmpty()
+            if((failedItems.get(retryKey)?:0L)>SystemClock.elapsedRealtime())return@withLock null
+            failedItems.put(retryKey,SystemClock.elapsedRealtime()+60000)
+            val fresh=try{refreshNative(app,item,session)}
+                catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("thumbnail","native_refresh_failed",error=e);null}
+            session.requireValid()
+            if(fresh==null){UnifiedLog.event("thumbnail","native_refresh_missing");return@withLock null}
+            if(fresh==url){UnifiedLog.event("thumbnail","native_refresh_unchanged");return@withLock null}
+            image(fresh,"native_refresh")
         }
     }
 }

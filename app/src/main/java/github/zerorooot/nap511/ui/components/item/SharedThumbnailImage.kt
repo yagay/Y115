@@ -1,6 +1,5 @@
 package github.zerorooot.nap511.ui.components.item
 
-import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.widget.ImageView
 import androidx.compose.foundation.Image
@@ -21,21 +20,19 @@ import kotlinx.coroutines.CancellationException
 
 /** Same image surface for Compose lists and ComposeView episode holders. Progress changes do not restart loading. */
 @Composable
-fun SharedThumbnailImage(item:VideoBean,iconRes:Int,isVideo:Boolean,allowFrame:Boolean,
-    contentDescription:String,renderedFrame:(()->Bitmap?)?=null,
+fun SharedThumbnailImage(item:VideoBean,iconRes:Int,isVideo:Boolean,
+    contentDescription:String,
     onLoadSuccess:(()->Unit)?=null,onLoadError:(()->Unit)?=null){
     val context=LocalContext.current
     val success by rememberUpdatedState(onLoadSuccess)
     val error by rememberUpdatedState(onLoadError)
-    val capture by rememberUpdatedState(renderedFrame)
     val namespace=AccountRuntime.namespace
-    key(namespace,item.fileId,item.pickCode,item.thumbUrl,isVideo,allowFrame){
+    key(namespace,item.fileId,item.pickCode,item.thumbUrl,item.parentCid,isVideo){
     val image by produceState<Drawable?>(null){
         value=null
         if(item.thumbUrl.isNullOrBlank()&&!isVideo)return@produceState
         val result=try{
-            SharedThumbnailLoader.load(context,item,isVideo,allowFrame,
-                if(capture!=null)({capture?.invoke()})else null)
+            SharedThumbnailLoader.load(context,item,isVideo)
         }catch(e:CancellationException){throw e}catch(e:Exception){
             UnifiedLog.event("thumbnail","load_failed",error=e);null
         }

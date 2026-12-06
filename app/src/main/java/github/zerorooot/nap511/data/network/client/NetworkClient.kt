@@ -32,7 +32,7 @@ object NetworkClient {
         }
         val connectionPool = ConnectionPool(20, 2, TimeUnit.MINUTES)
 
-        OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("api"))
+        OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("thumbnail_http"))
             .dispatcher(dispatcher)
             .connectionPool(connectionPool)
             .connectTimeout(15, TimeUnit.SECONDS)

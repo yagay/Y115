@@ -110,6 +110,7 @@ fun ImageCellItem(
                 if (isVideo) {
                     FileThumbnail(iconRes=image,modifier=Modifier.fillMaxSize(),thumbUrl=fileBean.photoThumb,
                         cacheKey=fileBean.fileId,pickCode=fileBean.pickCode,isVideo=true,
+                        parentCid=fileBean.categoryId.ifBlank{fileBean.parentId},fileName=fileBean.name,
                         isStar=isStar,isTop=isTop,videoDuration=playLong,playProgress=playProgress)
                 } else if (fileBean.photoThumb.isEmpty()) {
                     // 无缩略图：居中显示文件图标
