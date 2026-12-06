@@ -54,6 +54,9 @@ class MagnetActivity : ComponentActivity() {
     private val externalMode by lazy { intent.getBooleanExtra("external", false) }
     private var resumed by mutableStateOf(false)
     private var pendingNewLinks by mutableStateOf(emptyList<String>())
+    private val parseQueue by lazy{MagnetParseQueue(applicationContext)}
+    private var queueItems by mutableStateOf(emptyList<MagnetQueueItem>())
+    private var selectedQueueId by mutableStateOf<String?>(null)
     private var archiveObserved = false
     private var autoInputArmed by mutableStateOf(false)
     private var records by mutableStateOf(emptyList<PreviewRecord>())
@@ -110,7 +113,7 @@ class MagnetActivity : ComponentActivity() {
         videoOnly=options.videoOnly;minMiB=options.minMiB
         expectedSeedHash = savedInstanceState?.getString("expectedSeedHash").orEmpty()
         input = savedInstanceState?.getString("input") ?: intent.getStringArrayListExtra("magnets")?.joinToString("\n").orEmpty()
-        autoInputArmed=savedInstanceState==null&&input.isNotBlank()
+        autoInputArmed=!externalMode&&savedInstanceState==null&&input.isNotBlank()
         if (externalMode) message = "正在初始化磁力解析…"
         setContent { Y115Theme(settings) {
             if (externalMode) {
@@ -136,13 +139,17 @@ class MagnetActivity : ComponentActivity() {
             retention = CloudDirectoryPolicy.retention(state.magnetRetentionDays,store.retention(account))
             // Defer workbench history and archive observation until after quick entry.
             if (!externalMode || savedInstanceState?.getString("recordCid") != null) updateRecords()
+            if(externalMode&&account.isNotBlank()&&UserSessionManager.uid==account){
+                enqueueExternal(input.handleText()+pendingNewLinks)
+                pendingNewLinks=emptyList();input=""
+            }
             message = when {
                 account.isBlank() || UserSessionManager.uid != account -> "请先在主界面登录115"
                 externalMode -> if (autoParse && autoInputArmed) "准备解析磁力…" else "请选择链接并解析"
                 else -> "输入磁力，或恢复之前的临时目录"
             }
             val restored = records.firstOrNull { it.cid == savedInstanceState?.getString("recordCid") }
-            if (restored != null && UserSessionManager.uid == account) {
+            if (!externalMode&&restored != null && UserSessionManager.uid == account) {
                 openRecord(restored)
                 val keys = savedInstanceState?.getStringArrayList("overrideKeys").orEmpty()
                 val values = savedInstanceState?.getBooleanArray("overrideValues") ?: booleanArrayOf()
@@ -190,7 +197,89 @@ class MagnetActivity : ComponentActivity() {
         if(incoming.isEmpty())return
         val existing=input.handleText().map{MagnetIdentity.hash(it)}.toSet()
         val additions=incoming.filter{MagnetIdentity.hash(it) !in existing}
-        if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{MagnetIdentity.hash(it)}.take(100)
+        if(configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
+            lifecycleScope.launch{enqueueExternal(incoming)}
+        }else if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{MagnetIdentity.hash(it)}.take(100)
+    }
+    private suspend fun enqueueExternal(links:List<String>){
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        if(cfg.uid!=account||account.isBlank())return
+        val count=parseQueue.enqueue(account,links,dest,cfg.magnetAutoParse)
+        queueItems=parseQueue.items(account)
+        message=if(count>0)"已加入 $count 条磁力任务" else "磁力任务列表"
+        if(queueItems.any{it.pending}||queueItems.any{it.waitingCloud}){
+            try{MagnetParseQueue.schedule(applicationContext,account)}
+            catch(e:CancellationException){throw e}catch(e:Exception){message="队列已保存，后台调度失败，请重试";UnifiedLog.event("magnet_queue","schedule_failed",error=e)}
+        }
+    }
+    private fun returnToQueue(){
+        closeResource();selectedQueueId=null;input="";retryLink=null;unresolvedLink=null
+        cachedTorrent=null;localMetadata=null;showMatches=false;matchingTasks=emptyList()
+        confirmCloud=null;confirmRetry=null;dhtConsentLink=null
+        message="磁力任务列表"
+        queueItems=parseQueue.items(account)
+    }
+    private fun openQueueItem(item:MagnetQueueItem){
+        if(busy||item.pending)return
+        if(item.state==MagnetQueueState.MANUAL||item.state==MagnetQueueState.FAILED){
+            parseQueue.start(account,item.id);queueItems=parseQueue.items(account)
+            lifecycleScope.launch{try{MagnetParseQueue.schedule(applicationContext,account)}catch(e:CancellationException){throw e}catch(e:Exception){message="后台调度失败，请重试"}}
+            return
+        }
+        returnToQueue()
+        selectedQueueId=item.id;input=item.link;retryLink=item.link;autoInputArmed=false
+        runTask{
+            val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+            cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
+            dest=item.dest;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm;historyPages=cfg.magnetHistoryPages
+            message=item.detail
+            when(item.state){
+                MagnetQueueState.MANAGED->{
+                    val current=store.records(account).firstOrNull{it.cid==item.recordCid&&it.hash==item.hash}
+                    if(current==null||!service.owned(current)){unresolvedLink=item.link;localConflict=true;message="原任务目录已变化，请重新查询"}
+                    else{openRecord(current);load(current)}
+                }
+                MagnetQueueState.INDEXED->if(!openIndexed(item.hash)){unresolvedLink=item.link;message="索引文件已变化，请重新查询"}
+                MagnetQueueState.CLOUD->showExistingCloud(item.cloudTasks.orEmpty())
+                MagnetQueueState.SEED->cachedTorrent=item.seed
+                MagnetQueueState.LOCAL->{
+                    localMetadata=MagnetMetadataResolver(this@MagnetActivity,repo).cached(account,item.hash)
+                    if(localMetadata==null){unresolvedLink=item.link;message="本地元数据已过期，请重新解析"}
+                }
+                MagnetQueueState.ACTION->{unresolvedLink=item.link;lookupSucceeded=item.cloudChecked;localConflict=item.localConflict}
+                else->Unit
+            }
+        }
+    }
+    @Composable private fun QueueList(){
+        val pending=queueItems.count{it.pending}
+        Text("共 "+queueItems.size+" 个任务 · "+pending+" 个解析中或等待")
+        if(queueItems.isEmpty())Text("打开磁力链接后自动加入列表")
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max=620.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            items(queueItems,key={it.id}){item->
+                Card(Modifier.fillMaxWidth(),onClick={openQueueItem(item)},enabled=!item.pending&&!busy){
+                    Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                            Text(item.title,style=MaterialTheme.typography.titleSmall,maxLines=2)
+                            Text(when(item.state){
+                                MagnetQueueState.MANUAL->"待解析 · 点击开始"
+                                MagnetQueueState.QUEUED->"等待解析"
+                                MagnetQueueState.RUNNING->"解析中 · "+item.detail
+                                MagnetQueueState.FAILED->"解析失败 · 点击重试"
+                                else->item.detail
+                            },style=MaterialTheme.typography.bodySmall)
+                            if(item.state==MagnetQueueState.RUNNING)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=4.dp))
+                        }
+                        if(item.state!=MagnetQueueState.RUNNING)TextButton(onClick={parseQueue.remove(account,item.id);queueItems=parseQueue.items(account)}){Text("移除")}
+                    }
+                }
+            }
+        }
+        Row{
+            TextButton(onClick={parseQueue.clearResolved(account);queueItems=parseQueue.items(account)}){Text("清除已完成")}
+            TextButton(onClick={lifecycleScope.launch{enqueueExternal(emptyList())}}){Text("恢复队列")}
+            TextButton(onClick={minimizePopup()}){Text("折叠")}
+        }
     }
     private fun minimizePopup(){
         if(!externalMode||!isTaskRoot){message="当前窗口不能独立折叠";return}
@@ -204,7 +293,7 @@ class MagnetActivity : ComponentActivity() {
         if(!manager.areNotificationsEnabled())return
         runCatching{
             manager.createNotificationChannel(android.app.NotificationChannel(POPUP_CHANNEL,"磁力窗口",android.app.NotificationManager.IMPORTANCE_LOW))
-            val restore=resumeIntent(this).putStringArrayListExtra("magnets",ArrayList(input.handleText().filter{MagnetIdentity.hash(it).isNotBlank()}.take(100)))
+            val restore=resumeIntent(this)
             val pending=android.app.PendingIntent.getActivity(this,POPUP_NOTIFICATION,restore,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
             val notification=androidx.core.app.NotificationCompat.Builder(this,POPUP_CHANNEL)
@@ -281,6 +370,9 @@ class MagnetActivity : ComponentActivity() {
     private fun retryMagnet(item:PreviewRecord):String="magnet:?xt=urn:btih:"+item.hash+
         (item.magnetName?.takeIf{it.isNotBlank()}?.let{"&dn="+java.net.URLEncoder.encode(it,"UTF-8")}.orEmpty())
     private fun openRecord(item: PreviewRecord) {
+        if(externalMode)queueItems.firstOrNull{it.id==selectedQueueId&&it.hash==item.hash}?.let{entry->
+            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,recordCid=item.cid,detail="已取得任务 · 点击查看"));queueItems=parseQueue.items(account)
+        }
         if(retryLink?.let{MagnetIdentity.hash(it)}!=item.hash)retryLink=retryMagnet(item)
         existingResource=null;indexedHash=null
         activeScanIncomplete=false
@@ -681,6 +773,9 @@ class MagnetActivity : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen() {
+        LaunchedEffect(externalMode,configReady,account,resumed){
+            if(externalMode&&configReady&&account.isNotBlank()&&resumed)while(true){queueItems=parseQueue.items(account);delay(1000)}
+        }
         val links = remember(input) { input.handleText().filter { it.startsWith("magnet:", true) }
             .distinctBy { MagnetIdentity.hash(it).ifBlank { it } } }
         LaunchedEffect(input,account,configReady,autoInputArmed,busy,autoParse,resumed,UserSessionManager.uid){
@@ -710,11 +805,13 @@ class MagnetActivity : ComponentActivity() {
             }
         }
         val viewing=record!=null || existingResource!=null || indexedHash!=null
-        Y115Page(if(externalMode) "选择文件" else if(!viewing) "磁力工作台" else if(existingResource!=null||indexedHash!=null) "已有资源 · 只读" else "选择文件",onBack={
-            if(externalMode) finish()
-            else if(viewing && !busy) closeResource()
+        Y115Page(if(externalMode&&selectedQueueId==null) "磁力任务" else if(externalMode) "选择文件" else if(!viewing) "磁力工作台" else if(existingResource!=null||indexedHash!=null) "已有资源 · 只读" else "选择文件",onBack={
+            if(externalMode&&selectedQueueId!=null&&!busy)returnToQueue()
+            else if(externalMode&&selectedQueueId==null)minimizePopup()
+            else if(!externalMode&&viewing && !busy) closeResource()
             else finish()
         },dialog=externalMode,actions={
+            if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={returnToQueue()}){Text("任务列表")}
             if(externalMode)TextButton(onClick={minimizePopup()}){Text("折叠")}
         }) {
             Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -730,7 +827,9 @@ class MagnetActivity : ComponentActivity() {
                     }
                 }
                 if (metadataBusy) TextButton(onClick={job?.cancel()}){Text("取消DHT解析")}
-                if (externalMode && !viewing) {
+                if(externalMode&&selectedQueueId==null&&configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
+                    QueueList()
+                }else if (externalMode && !viewing) {
                     // Keep one chooser surface throughout initialization, lookup and failure.
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
@@ -765,11 +864,12 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (busy) TextButton(onClick = { job?.cancel(); message = "已停止本地等待；已提交的云下载可能继续" }) { Text("停止等待") }
-                        TextButton(onClick = { finish() }) { Text("关闭") }
+                        TextButton(enabled=!busy,onClick = { if(selectedQueueId!=null)returnToQueue()else finish() }) { Text(if(selectedQueueId!=null)"返回任务列表" else "关闭") }
                     }
                 } else if (!viewing) {
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick={startActivity(resumeIntent(this@MagnetActivity))}){Text("打开磁力任务队列")}
                     OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;retryLink=null;confirmRetry=null;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
                     if(cloudLayout.classifyTemp)TextButton(enabled=!busy&&account.isNotBlank(),onClick={runTask{
@@ -892,8 +992,8 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Row {
                         TextButton(enabled = (externalMode && links.size == 1) || !busy, onClick = {
-                            if (externalMode && links.size == 1) finish() else closeResource()
-                        }) { Text(if (externalMode && links.size == 1) "关闭" else if (externalMode) "切换磁力" else "返回记录") }
+                            if (externalMode) { if(!busy)returnToQueue() } else closeResource()
+                        }) { Text(if (externalMode) "返回任务列表" else "返回记录") }
                         if(playedPending>0)TextButton(enabled=!busy,onClick={archivePlayed()}){Text("待归档 ($playedPending)")}
                         if(record!=null) TextButton(enabled = !busy, onClick = { showCleanup = true }) { Text("清理临时目录") }
                         if (busy) TextButton(onClick = { job?.cancel(); message = "已停止本地等待；云下载可能继续" }) { Text("停止等待") }

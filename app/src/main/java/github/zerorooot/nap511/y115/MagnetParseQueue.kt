@@ -1,0 +1,198 @@
+package github.zerorooot.nap511.y115
+
+import android.content.Context
+import androidx.work.*
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import github.zerorooot.nap511.data.model.TorrentFileBean
+import github.zerorooot.nap511.data.model.OfflineTaskType
+import github.zerorooot.nap511.data.network.client.UserSessionManager
+import github.zerorooot.nap511.data.repository.FileRepository
+import github.zerorooot.nap511.data.repository.SettingsRepository
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
+import androidx.hilt.work.HiltWorker
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import androidx.concurrent.futures.await
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+enum class MagnetQueueState { MANUAL, QUEUED, RUNNING, MANAGED, INDEXED, CLOUD, SEED, LOCAL, ACTION, FAILED }
+data class MagnetQueueItem(
+    val id:String,val link:String,val hash:String,val title:String,
+    val dest:String,val state:MagnetQueueState,val detail:String="",
+    val recordCid:String?=null,val cloudTasks:List<PreviewTaskState>?=null,
+    val seed:TorrentFileBean?=null,val cloudChecked:Boolean=false,val localConflict:Boolean=false
+){
+    val pending get()=state==MagnetQueueState.QUEUED||state==MagnetQueueState.RUNNING
+    val waitingCloud get()=state==MagnetQueueState.MANAGED&&detail=="等待云端文件"||
+        state==MagnetQueueState.CLOUD&&cloudTasks.orEmpty().any{it.type==OfflineTaskType.DownloadingList}
+}
+
+/** Private durable queue. A task is keyed by account + normalized info hash, not by Activity. */
+class MagnetParseQueue(context:Context){
+    private val prefs=context.applicationContext.getSharedPreferences("y115_magnet_parse_queue",Context.MODE_PRIVATE)
+    private val gson=Gson()
+    private fun read(account:String):List<MagnetQueueItem> = try{
+        gson.fromJson<List<MagnetQueueItem>>(prefs.getString("queue_"+account,"[]"),object:TypeToken<List<MagnetQueueItem>>(){}.type)?:emptyList()
+    }catch(_:Exception){emptyList()}
+    private fun write(account:String,items:List<MagnetQueueItem>){
+        check(prefs.edit().putString("queue_"+account,gson.toJson(items)).commit()){"磁力队列保存失败"}
+    }
+    fun items(account:String):List<MagnetQueueItem> = synchronized(lock){read(account)}
+    fun enqueue(account:String,links:List<String>,dest:String,auto:Boolean):Int=synchronized(lock){
+        require(account.isNotBlank())
+        val items=read(account).toMutableList()
+        val known=items.map{it.hash}.toMutableSet()
+        var count=0
+        for(link in links){
+            val hash=MagnetIdentity.hash(link)
+            if(hash.isBlank()||hash in known||items.size>=100)continue
+            known.add(hash)
+            items.add(MagnetQueueItem(UUID.randomUUID().toString(),link,hash,
+                MagnetIdentity.displayName(link)?.take(160)?:("磁力 "+hash.take(12)),dest,
+                if(auto)MagnetQueueState.QUEUED else MagnetQueueState.MANUAL))
+            count++
+        }
+        if(count>0)write(account,items)
+        count
+    }
+    fun update(account:String,item:MagnetQueueItem)=synchronized(lock){
+        val items=read(account)
+        if(items.any{it.id==item.id})write(account,items.map{if(it.id==item.id)item else it})
+    }
+    fun start(account:String,id:String)=synchronized(lock){
+        val items=read(account)
+        write(account,items.map{if(it.id==id&&!it.pending)it.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null)else it})
+    }
+    fun remove(account:String,id:String)=synchronized(lock){
+        write(account,read(account).filterNot{it.id==id&&it.state!=MagnetQueueState.RUNNING})
+    }
+    fun clearResolved(account:String)=synchronized(lock){
+        write(account,read(account).filter{it.pending||it.waitingCloud||it.state in listOf(MagnetQueueState.MANUAL,MagnetQueueState.ACTION,MagnetQueueState.FAILED)})
+    }
+    fun claim(account:String):MagnetQueueItem?=synchronized(lock){
+        val items=read(account)
+        val item=items.firstOrNull{it.pending}?:return@synchronized null
+        val active=item.copy(state=MagnetQueueState.RUNNING,detail="查询已有资源")
+        write(account,items.map{if(it.id==active.id)active else it})
+        active
+    }
+    companion object{
+        private val lock=Any()
+        private fun constraints()=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        suspend fun schedule(context:Context,account:String){
+            if(account.isBlank())return
+            val manager=WorkManager.getInstance(context.applicationContext)
+            val request=OneTimeWorkRequestBuilder<MagnetParseWorker>().setInputData(workDataOf("account" to account))
+                .setConstraints(constraints()).setBackoffCriteria(BackoffPolicy.LINEAR,15,TimeUnit.SECONDS).build()
+            manager.enqueueUniqueWork("y115-magnet-parse-"+account,ExistingWorkPolicy.APPEND_OR_REPLACE,request).result.await()
+            manager.enqueueUniquePeriodicWork("y115-magnet-parse-refresh-"+account,ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<MagnetParseWorker>(15,TimeUnit.MINUTES)
+                    .setInputData(workDataOf("account" to account,"refresh_only" to true)).setConstraints(constraints()).build()).result.await()
+        }
+    }
+}
+
+/** The worker does not require any Activity to be resumed. Explicit user settings still gate cloud submissions. */
+@HiltWorker
+class MagnetParseWorker @AssistedInject constructor(
+    @Assisted context:Context,@Assisted params:WorkerParameters,
+    private val repo:FileRepository,private val settings:SettingsRepository
+):CoroutineWorker(context,params){
+    private val queue=MagnetParseQueue(applicationContext)
+    private val store=PreviewStore(applicationContext)
+    override suspend fun doWork():Result=mutex.withLock{
+        val account=inputData.getString("account").orEmpty()
+        if(account.isBlank())return@withLock Result.success()
+        if(!AccountRuntime.awaitReady())return@withLock Result.retry()
+        if(UserSessionManager.uid!=account)return@withLock Result.success()
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        if(cfg.uid!=account||cfg.cookie.isBlank())return@withLock Result.success()
+        val service=PreviewRepository(repo,store).apply{layout=cfg.cloudLayout()}
+        val start=android.os.SystemClock.elapsedRealtime()
+        try{
+            if(!inputData.getBoolean("refresh_only",false)){
+                while(android.os.SystemClock.elapsedRealtime()-start<6*60*1000L){
+                    SessionGuard.capture(account).requireValid()
+                    val item=queue.claim(account)?:break
+                    try{
+                        val result=resolve(account,item,service)
+                        SessionGuard.capture(account).requireValid()
+                        queue.update(account,result)
+                    }catch(e:CancellationException){throw e}
+                    catch(e:Exception){
+                        UnifiedLog.event("magnet_queue","parse_failed",error=e)
+                        queue.update(account,item.copy(state=MagnetQueueState.FAILED,detail="解析失败，请重试"))
+                    }
+                }
+                if(queue.items(account).any{it.pending})return@withLock Result.retry()
+            }
+            for(item in queue.items(account).filter{it.waitingCloud}.take(20)){
+                if(android.os.SystemClock.elapsedRealtime()-start>7*60*1000L)break
+                try{
+                    val record=store.activeRecords(account).firstOrNull{it.hash==item.hash&&it.cid==item.recordCid}
+                    if(record!=null){
+                        queue.update(account,managed(item,record,service))
+                    }else if(item.state==MagnetQueueState.CLOUD){
+                        val matches=service.existingTasks(account,item.hash,maxPages=maxOf(1,cfg.magnetHistoryPages))
+                        if(matches.isNotEmpty())queue.update(account,cloud(item,matches))
+                    }
+                }catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_queue","refresh_failed",error=e)}
+            }
+            Result.success()
+        }catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_queue","worker_failed",error=e);Result.retry()}
+    }
+    private suspend fun managed(item:MagnetQueueItem,record:PreviewRecord,service:PreviewRepository):MagnetQueueItem{
+        val scan=service.scan(record,stopWhen={it.file.pickCode.isNotBlank()&&MagnetFilter.isVideo(it.file.name,it.file.isVideo==1)})
+        val state=if(scan.files.isEmpty())service.taskState(record)else null
+        val detail=when{
+            scan.files.isNotEmpty()->"已取得文件 · 点击查看"
+            state?.type==OfflineTaskType.FailedList->"云下载失败 · 点击查看"
+            state?.type==OfflineTaskType.CompletedList->"云任务完成，尚无可读取文件"
+            else->"等待云端文件"
+        }
+        return item.copy(state=MagnetQueueState.MANAGED,recordCid=record.cid,detail=detail,
+            title=record.magnetName?.takeIf{it.isNotBlank()}?.take(160)?:item.title)
+    }
+    private fun cloud(item:MagnetQueueItem,tasks:List<PreviewTaskState>)=item.copy(state=MagnetQueueState.CLOUD,
+        cloudTasks=tasks.take(10),title=tasks.firstOrNull()?.task?.name?.takeIf{it.isNotBlank()}?.take(160)?:item.title,
+        detail=if(tasks.any{it.type==OfflineTaskType.CompletedList})"已有云资源 · 点击查看" else "已有云任务 · 等待完成")
+    private suspend fun resolve(account:String,item:MagnetQueueItem,service:PreviewRepository):MagnetQueueItem{
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        check(cfg.uid==account){"账号已切换"}
+        service.layout=cfg.cloudLayout()
+        val fresh=store.activeRecords(account).firstOrNull{it.hash==item.hash&&it.freshDownload&&it.submitted}
+        if(fresh!=null&&service.owned(fresh))return managed(item,fresh,service)
+        if(service.scanIndexed(account,item.hash).isNotEmpty())return item.copy(state=MagnetQueueState.INDEXED,detail="已有文件 · 点击查看")
+        suspend fun submit():MagnetQueueItem{
+            queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="提交云下载"))
+            return when(val result=service.prepareAutomatic(account,item.link,item.dest,maxPages=cfg.magnetHistoryPages,
+                onProgress={page,total->queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="检查历史任务 "+page+"/"+total.coerceAtLeast(page)))},
+                beforeMutation={
+                    val now=settings.settingUiStateFlow.first{it.isLoaded}
+                    check(now.uid==account&&now.magnetAutoConfirm&&now.magnetCloudFirst&&now.cloudLayout()==cfg.cloudLayout()&&now.magnetHistoryPages==cfg.magnetHistoryPages){"自动下载设置已改变"}
+                    SessionGuard.capture(account).requireValid()
+                })){
+                is AutoCloudResult.Managed->managed(item,result.record,service)
+                is AutoCloudResult.Existing->cloud(item,result.tasks)
+                is AutoCloudResult.NeedsConfirmation->item.copy(state=MagnetQueueState.ACTION,detail="需要确认 · 点击处理",localConflict=true)
+            }
+        }
+        if(MagnetRoutePolicy.directCloud(cfg.magnetCloudFirst,cfg.magnetAutoConfirm))return submit()
+        return when(val result=MagnetLookup(applicationContext,repo,store,service).find(account,item.link,item.dest,cfg.magnetCloudFirst,cfg.magnetHistoryPages)){
+            is MagnetLookupResult.Managed->managed(item,result.record,service)
+            is MagnetLookupResult.Cloud->cloud(item,result.tasks)
+            is MagnetLookupResult.Seed->item.copy(state=MagnetQueueState.SEED,seed=result.bean,detail="种子清单已解析 · 点击查看",
+                title=result.bean.torrentName.takeIf{it.isNotBlank()}?.take(160)?:item.title)
+            is MagnetLookupResult.Local->item.copy(state=MagnetQueueState.LOCAL,detail="已取得种子元数据 · 点击查看")
+            is MagnetLookupResult.Unresolved->item.copy(state=MagnetQueueState.ACTION,
+                detail=if(result.cloudChecked&&!result.localConflict)"等待选择解析方式 / 云下载" else "需要确认或重试",
+                cloudChecked=result.cloudChecked,localConflict=result.localConflict)
+        }
+    }
+    companion object{private val mutex=Mutex()}
+}
