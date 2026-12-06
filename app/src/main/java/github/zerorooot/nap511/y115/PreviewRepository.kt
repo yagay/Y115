@@ -246,6 +246,19 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         if(previous.isNotEmpty()&&!MagnetRoutePolicy.mayReplaceHistory(force,allMissing,true,pending))
             return@withLock AutoCloudResult.NeedsConfirmation("旧目录无法确认，可检查网盘或明确重新下载")
+        // A previous explicit submission may have succeeded despite a lost response. Recover only its exact new destination.
+        if(force){
+            val pendingFresh=store.records(account).filter{it.hash==hash&&it.freshDownload&&!it.submitted&&it.superseded}
+            for(match in matches.filter{it.type!=OfflineTaskType.FailedList}){
+                val candidate=pendingFresh.firstOrNull{it.cid==match.task.wpPathId||it.cid==match.task.fileId}?:continue
+                if(owned(candidate)){
+                    val recovered=candidate.copy(submitted=true,superseded=false,touched=System.currentTimeMillis())
+                    store.replaceActive(recovered)
+                    UnifiedLog.event("magnet","redownload_pending_recovered")
+                    return@withLock AutoCloudResult.Managed(recovered,false)
+                }
+            }
+        }
         if(force&&matches.any{it.type==OfflineTaskType.DownloadingList})
             return@withLock AutoCloudResult.NeedsConfirmation("同一磁力正在云端下载，请等任务结束后再重新下载；不会取消正在下载的任务")
         UnifiedLog.event("magnet",if(force)"history_manual_replace" else if(previous.isNotEmpty())"history_auto_replace" else "auto_cloud_history_policy_satisfied")

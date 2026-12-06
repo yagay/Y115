@@ -478,7 +478,10 @@ class MagnetActivity : ComponentActivity() {
         if(hash.isBlank())return false
         // An explicit new download must not be shadowed by old archived/indexed copies.
         val fresh=store.activeRecords(account).firstOrNull{it.hash==hash&&it.freshDownload&&it.submitted}
-        if(fresh!=null&&service.owned(fresh))return false
+        if(fresh!=null){
+            val owned=try{service.owned(fresh)}catch(e:CancellationException){throw e}catch(_:Exception){false}
+            if(owned)return false
+        }
         val files=service.scanIndexed(account,hash)
         if(files.isEmpty())return false
         val same=indexedHash==hash
@@ -568,6 +571,7 @@ class MagnetActivity : ComponentActivity() {
         retryLink=link
         val owned=try{service.owned(item)}catch(e:CancellationException){throw e}catch(_:Exception){false}
         if(!owned){
+            if(openIndexed(item.hash))return@runTask
             unresolvedLink=link;localConflict=true;message="历史目录已移动或无法确认；可重新检查或重新下载"
             return@runTask
         }
