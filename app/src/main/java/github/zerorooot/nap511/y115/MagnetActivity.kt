@@ -436,7 +436,9 @@ class MagnetActivity : ComponentActivity() {
         if(account.isBlank())return
         parseQueue.items(account).firstOrNull{it.hash==hash&&(!externalMode||it.id==selectedQueueId)}?.let{entry->
             val named=entry.named(cloudName,seedName,storedName,files)
-            parseQueue.update(account,if(detail!=null)named.copy(detail=detail)else named,expected=entry)
+            val task=cloudState?.takeIf{it.task.infoHash.equals(hash,true)&&it.type==OfflineTaskType.DownloadingList}
+            val percent=task?.task?.percentDone?.takeIf{it.isFinite()&&it>=0}?.coerceIn(0.0,100.0)?.toInt()
+            parseQueue.update(account,if(detail!=null)named.copy(detail=detail,progressPercent=percent)else named,expected=entry)
         }
     }
     private fun updateQueueDetail(item:PreviewRecord,detail:String){
@@ -497,6 +499,7 @@ class MagnetActivity : ComponentActivity() {
         }
         val task = cloudState
         updateQueueDetail(record?:item,when{
+            task?.type==OfflineTaskType.DownloadingList->if(entries.any{it.file.pickCode.isNotBlank()})"云下载中 · 已取得文件" else "云下载中"
             entries.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}->"已取得文件 · 点击查看"
             task?.type==OfflineTaskType.FailedList->"云下载失败 · 点击查看"
             task?.type==OfflineTaskType.CompletedList->"云任务完成，等待文件同步"

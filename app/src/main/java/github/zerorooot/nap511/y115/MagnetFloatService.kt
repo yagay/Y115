@@ -39,7 +39,8 @@ class MagnetFloatService:Service(){
     private var panelOpeningDetail=false
     private var lastPanelBounds:List<Int>?=null
     private var account=""
-    private var lastCounts:Pair<Int,Int>?=null
+    private var lastNotificationText:String?=null
+    private var idleHide:Job?=null
     private var observer:Job?=null
     private var visibility:Job?=null
     private var monitor:Job?=null
@@ -56,6 +57,8 @@ class MagnetFloatService:Service(){
             else startForeground(NOTIFICATION,note)
         }catch(e:Exception){UnifiedLog.event("magnet_float","foreground_failed",error=e);showFallback(this);stopSelf();return START_NOT_STICKY}
         running=true
+        getSystemService(NotificationManager::class.java).cancel(FALLBACK)
+        idleHide?.cancel();idleHide=null
         observer?.cancel()
         observer=scope.launch{MagnetParseQueue.changes.collect{render()}}
         visibility?.cancel()
@@ -93,12 +96,21 @@ class MagnetFloatService:Service(){
         val items=queue.items(account)
         if(items.isEmpty()){stopSelf();return}
         if(!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return}
-        val pending=items.count{it.pending||it.waitingCloud}
-        val counts=items.size to pending
-        if(lastCounts!=counts){
-            lastCounts=counts
+        val pending=items.count{it.active}
+        val progress=progressLabel(items)
+        val notificationText="${items.size}:$pending:$progress"
+        if(lastNotificationText!=notificationText){
+            lastNotificationText=notificationText
             runCatching{getSystemService(NotificationManager::class.java).notify(NOTIFICATION,notification(this,items,true))}
         }
+        if(pending==0&&!expanded&&activityMode.value!=2){
+            if(idleHide?.isActive!=true)idleHide=scope.launch{
+                delay(8000)
+                if(!expanded&&activityMode.value!=2&&queue.items(account).none{it.active}){
+                    showFallback(this@MagnetFloatService);stopSelf()
+                }
+            }
+        }else{idleHide?.cancel();idleHide=null}
         val locked=getSystemService(KeyguardManager::class.java).isKeyguardLocked
         if(locked||PreviewUse.videoBusy()||activityMode.value==1){
             expanded=false;removePanel();removeBubble();return
@@ -111,12 +123,13 @@ class MagnetFloatService:Service(){
         if(bubble==null)createBubble()
         if(expanded&&activityMode.value==0&&!panelOpeningDetail&&panel==null){createPanel();updatePanel(items)}
         bubble?.apply{
-            text="Y"+(if(items.size>99)"99+" else items.size.toString())
-            contentDescription="Y115 磁力任务，共 "+items.size+" 个，"+pending+" 个处理中，"+if(expanded||activityMode.value==2)"点击收回" else "点击展开"
+            text=if(pending>0)"$pending/${items.size}\n$progress" else "Y"+(if(items.size>99)"99+" else items.size.toString())
+            textSize=if(pending>0)11f else 15f
+            contentDescription="Y115 磁力任务，共 "+items.size+" 个，"+pending+" 个处理中，"+progress+"，点击展开或收回，长按关闭"
             background=GradientDrawable().apply{
                 shape=GradientDrawable.OVAL
                 setColor(if(pending>0)Color.rgb(41,105,201)else Color.rgb(38,116,92))
-                setStroke(dp(2),Color.WHITE)
+                setStroke(dp(2),if(pending>0)0xFFB7D6FF.toInt() else Color.WHITE)
             }
         }
     }
@@ -135,6 +148,8 @@ class MagnetFloatService:Service(){
         }
         val view=TextView(this).apply{
             gravity=Gravity.CENTER;textSize=15f;setTextColor(Color.WHITE)
+            setLineSpacing(0f,1f);maxLines=2;includeFontPadding=false
+            setOnLongClickListener{closeFloatingIcon();true}
             typeface=android.graphics.Typeface.DEFAULT_BOLD
             elevation=dp(6).toFloat();isClickable=true
             setOnClickListener{
@@ -147,14 +162,16 @@ class MagnetFloatService:Service(){
                 }
             }
         }
-        var startX=0;var startY=0;var downX=0f;var downY=0f;var dragging=false
+        var startX=0;var startY=0;var downX=0f;var downY=0f;var dragging=false;var longPressed=false
+        val longPress=Runnable{if(!dragging&&view.isAttachedToWindow){longPressed=true;view.performLongClick()}}
         val slop=ViewConfiguration.get(this).scaledTouchSlop
         view.setOnTouchListener{v,event->
             when(event.actionMasked){
-                MotionEvent.ACTION_DOWN->{startX=lp.x;startY=lp.y;downX=event.rawX;downY=event.rawY;dragging=false;true}
+                MotionEvent.ACTION_DOWN->{startX=lp.x;startY=lp.y;downX=event.rawX;downY=event.rawY;dragging=false;longPressed=false;view.postDelayed(longPress,ViewConfiguration.getLongPressTimeout().toLong());true}
                 MotionEvent.ACTION_MOVE->{
                     val dx=event.rawX-downX;val dy=event.rawY-downY
-                    if(abs(dx)>slop||abs(dy)>slop)dragging=true
+                    if(longPressed)return@setOnTouchListener true
+                    if(abs(dx)>slop||abs(dy)>slop){dragging=true;view.removeCallbacks(longPress)}
                     if(dragging){
                         if(expanded){expanded=false;removePanel()}
                         val edge=bounds()
@@ -165,6 +182,8 @@ class MagnetFloatService:Service(){
                     true
                 }
                 MotionEvent.ACTION_UP->{
+                    view.removeCallbacks(longPress)
+                    if(longPressed)return@setOnTouchListener true
                     if(dragging){
                         val edge=bounds()
                         lp.x=if(lp.x<edge.first/2)0 else edge.first
@@ -173,12 +192,17 @@ class MagnetFloatService:Service(){
                     }else v.performClick()
                     true
                 }
-                MotionEvent.ACTION_CANCEL->true
+                MotionEvent.ACTION_CANCEL->{view.removeCallbacks(longPress);true}
                 else->false
             }
         }
         try{wm.addView(view,lp);bubble=view;params=lp}
         catch(e:Exception){UnifiedLog.event("magnet_float","overlay_failed",error=e);showFallback(this);stopSelf()}
+    }
+    private fun closeFloatingIcon(){
+        expanded=false;panelOpeningDetail=false;expandAfterDetail=false
+        removePanel();removeBubble()
+        hide(this)
     }
     // A separate bounded TYPE_APPLICATION_OVERLAY window. No Activity or full-screen scrim.
     private fun surface(color:Int,radius:Int=18)=GradientDrawable().apply{
@@ -199,7 +223,7 @@ class MagnetFloatService:Service(){
         MagnetQueueState.QUEUED->"等待解析"
         MagnetQueueState.RUNNING->"解析中 · "+item.detail
         MagnetQueueState.FAILED->"解析失败 · 点击重试"
-        else->item.detail
+        else->item.detail+(item.downloadPercent?.let{" · $it%"}.orEmpty())
     }
     private fun scheduleQueue(){
         val uid=account
@@ -254,7 +278,11 @@ class MagnetFloatService:Service(){
                     maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
                     setTextColor(if(item.state==MagnetQueueState.FAILED)0xFFE36B64.toInt() else if(item.pending||item.waitingCloud)0xFF518BE2.toInt() else if(dark)0xFF9AA0A6.toInt() else 0xFF666A70.toInt())
                 })
-                if(item.state==MagnetQueueState.RUNNING)addView(ProgressBar(this@MagnetFloatService,null,android.R.attr.progressBarStyleHorizontal).apply{isIndeterminate=true},LinearLayout.LayoutParams(-1,dp(3)))
+                if(item.state==MagnetQueueState.RUNNING||item.waitingCloud)addView(ProgressBar(this@MagnetFloatService,null,android.R.attr.progressBarStyleHorizontal).apply{
+                    val percent=item.downloadPercent
+                    isIndeterminate=percent==null
+                    if(percent!=null){max=100;progress=percent}
+                },LinearLayout.LayoutParams(-1,dp(3)))
                 isClickable=!item.pending
                 if(!item.pending)setOnClickListener{openItem(item.id)}
             }
@@ -329,7 +357,7 @@ class MagnetFloatService:Service(){
     private fun updatePanel(items:List<MagnetQueueItem>){
         if(panel==null)return
         val count=items.count{it.pending||it.waitingCloud}
-        panelSummary?.text="共 "+items.size+" 个 · "+count+" 个处理中"
+        panelSummary?.text="共 "+items.size+" 个 · "+count+" 个处理中"+if(count>0)" · "+progressLabel(items) else ""
         listAdapter?.submit(items)
         positionPanel()
     }
@@ -344,6 +372,7 @@ class MagnetFloatService:Service(){
     override fun onDestroy(){
         running=false
         scope.cancel();removePanel();removeBubble()
+        showFallback(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -352,6 +381,33 @@ class MagnetFloatService:Service(){
         private const val NOTIFICATION=71046
         private const val FALLBACK=71047
         @Volatile private var running=false
+        private var lastAutoAttempt=0L
+        private val autoLock=Any()
+        private fun hiddenPrefs(context:Context)=context.applicationContext.getSharedPreferences("y115_magnet_float",Context.MODE_PRIVATE)
+        private fun hiddenKey(account:String)="hidden_active_"+account
+        private fun progressLabel(items:List<MagnetQueueItem>):String{
+            val runningTask=items.firstOrNull{it.state==MagnetQueueState.RUNNING}
+            if(runningTask!=null)return if(runningTask.detail.contains("提交"))"提交" else "解析"
+            val download=items.firstOrNull{it.waitingCloud}
+            if(download!=null)return download.downloadPercent?.let{"$it%"}?:if(download.detail.contains("同步"))"同步" else "云端"
+            return if(items.any{it.pending})"等待" else "完成"
+        }
+        /** A manual close suppresses only the currently active task IDs, not new work. */
+        fun onQueueChanged(context:Context,account:String,items:List<MagnetQueueItem>){
+            if(account.isBlank()||UserSessionManager.uid!=account)return
+            val ids=items.filter{it.active}.map{it.id}.toSet()
+            val prefs=hiddenPrefs(context)
+            val old=prefs.getStringSet(hiddenKey(account),emptySet()).orEmpty().toSet()
+            val hidden=old.intersect(ids)
+            if(hidden!=old)prefs.edit().putStringSet(hiddenKey(account),hidden).apply()
+            if(running)return
+            showFallback(context)
+            if(ids.any{it !in hidden}&&hasPermission(context)){
+                val now=android.os.SystemClock.elapsedRealtime()
+                val attempt=synchronized(autoLock){if(lastAutoAttempt!=0L&&now-lastAutoAttempt<5000L)false else{lastAutoAttempt=now;true}}
+                if(attempt)startService(context)
+            }
+        }
         // 0: other apps, 1: ordinary workbench, 2: detail opened from overlay.
         private val activityMode=MutableStateFlow(0)
         val collapseRequests=MutableStateFlow(0L)
@@ -362,15 +418,23 @@ class MagnetFloatService:Service(){
         fun refreshFallback(context:Context){if(!running)showFallback(context)}
         fun permissionIntent(context:Context)=Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+context.packageName))
         fun hasPermission(context:Context)=Settings.canDrawOverlays(context)
-        fun show(context:Context){
-            if(UserSessionManager.uid.isBlank()||MagnetParseQueue(context).items(UserSessionManager.uid).isEmpty())return
+        private fun startService(context:Context){
             if(!hasPermission(context)){showFallback(context);return}
-            try{
-                ContextCompat.startForegroundService(context,Intent(context,MagnetFloatService::class.java))
-                context.getSystemService(NotificationManager::class.java).cancel(FALLBACK)
-            }catch(e:Exception){UnifiedLog.event("magnet_float","start_failed",error=e);showFallback(context)}
+            try{ContextCompat.startForegroundService(context,Intent(context,MagnetFloatService::class.java))}
+            catch(e:Exception){UnifiedLog.event("magnet_float","start_failed",error=e);showFallback(context)}
+        }
+        fun show(context:Context){
+            val account=UserSessionManager.uid
+            if(account.isBlank()||MagnetParseQueue(context).items(account).isEmpty())return
+            hiddenPrefs(context).edit().remove(hiddenKey(account)).apply()
+            startService(context)
         }
         fun hide(context:Context){
+            val account=UserSessionManager.uid
+            if(account.isNotBlank()){
+                val active=MagnetParseQueue(context).items(account).filter{it.active}.map{it.id}.toSet()
+                hiddenPrefs(context).edit().putStringSet(hiddenKey(account),active).apply()
+            }
             context.stopService(Intent(context,MagnetFloatService::class.java))
             showFallback(context)
         }
@@ -382,7 +446,7 @@ class MagnetFloatService:Service(){
             val pending=items.count{it.pending||it.waitingCloud}
             return NotificationCompat.Builder(context,CHANNEL).setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(if(floating)"Y115 磁力悬浮图标" else "Y115 磁力任务")
-                .setContentText("共 "+items.size+" 个任务 · "+pending+" 个处理中 · 点击查看")
+                .setContentText("共 "+items.size+" 个任务 · "+pending+" 个处理中 · "+progressLabel(items)+" · 点击查看")
                 .setContentIntent(intent).setOnlyAlertOnce(true).setOngoing(floating)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
         }

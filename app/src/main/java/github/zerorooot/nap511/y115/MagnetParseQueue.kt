@@ -27,13 +27,15 @@ data class MagnetQueueItem(
     val dest:String,val state:MagnetQueueState,val detail:String="",
     val recordCid:String?=null,val cloudTasks:List<PreviewTaskState>?=null,
     val seed:TorrentFileBean?=null,val cloudChecked:Boolean=false,val localConflict:Boolean=false,
-    val titleRank:Int=0,val lastRefresh:Long=0,val refreshChecks:Int=0
+    val titleRank:Int=0,val lastRefresh:Long=0,val refreshChecks:Int=0,val progressPercent:Int?=null
 ){
     val pending get()=state==MagnetQueueState.QUEUED||state==MagnetQueueState.RUNNING
     val waitingCloud get()=(state==MagnetQueueState.MANAGED||state==MagnetQueueState.CLOUD)&&
         (detail=="等待云端文件"||detail.contains("尚无可读取文件")||detail.contains("等待完成")||
             detail.contains("等待文件同步")||detail.contains("下载中")||
             state==MagnetQueueState.CLOUD&&cloudTasks.orEmpty().any{it.type==OfflineTaskType.DownloadingList})
+    val active get()=pending||waitingCloud
+    val downloadPercent:Int? get()=if(waitingCloud)progressPercent?.coerceIn(0,100)?:cloudTasks.orEmpty().firstOrNull{it.type==OfflineTaskType.DownloadingList}?.task?.percentDone?.takeIf{it.isFinite()&&it>=0}?.coerceIn(0.0,100.0)?.toInt() else null
     val titleEvidence get()=MagnetTitle(title,if(titleRank>0)titleRank else if(MagnetTitlePolicy.valid(hash,title)!=null)MagnetTitlePolicy.LINK else 0)
     val needsRefresh get()=waitingCloud||state in listOf(MagnetQueueState.MANAGED,MagnetQueueState.INDEXED,MagnetQueueState.CLOUD)&&
         titleEvidence.rank<MagnetTitlePolicy.CLOUD&&refreshChecks<4
@@ -57,7 +59,7 @@ class MagnetParseQueue(context:Context){
         check(prefs.edit().putString("queue_"+account,gson.toJson(items)).commit()){"磁力队列保存失败"}
         changes.value=changes.value+1
         // Keep the notification entry usable even when no overlay service is running.
-        if(UserSessionManager.uid==account)runCatching{MagnetFloatService.refreshFallback(app)}
+        if(UserSessionManager.uid==account)runCatching{MagnetFloatService.onQueueChanged(app,account,items)}
     }
     private fun nameCache(account:String):LinkedHashMap<String,MagnetTitle> = try{
         gson.fromJson<LinkedHashMap<String,MagnetTitle>>(prefs.getString("names_"+account,"{}"),object:TypeToken<LinkedHashMap<String,MagnetTitle>>(){}.type)?:linkedMapOf()
@@ -105,7 +107,7 @@ class MagnetParseQueue(context:Context){
     }
     fun start(account:String,id:String)=synchronized(lock){
         val items=read(account)
-        write(account,items.map{if(it.id==id&&!it.pending)it.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null,cloudChecked=false,localConflict=false,lastRefresh=0,refreshChecks=0)else it})
+        write(account,items.map{if(it.id==id&&!it.pending)it.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null,cloudChecked=false,localConflict=false,lastRefresh=0,refreshChecks=0,progressPercent=null)else it})
     }
     fun remove(account:String,id:String)=synchronized(lock){
         write(account,read(account).filterNot{it.id==id&&it.state!=MagnetQueueState.RUNNING})
@@ -214,7 +216,7 @@ class MagnetParseWorker @AssistedInject constructor(
     }
     private suspend fun managed(item:MagnetQueueItem,record:PreviewRecord,service:PreviewRepository):MagnetQueueItem{
         val scan=service.scan(record,stopWhen={it.file.pickCode.isNotBlank()&&MagnetFilter.isVideo(it.file.name,it.file.isVideo==1)})
-        val state=if(scan.files.none{it.file.pickCode.isNotBlank()}||item.titleEvidence.rank<MagnetTitlePolicy.CLOUD||item.waitingCloud)
+        val state=if(item.pending||scan.files.none{it.file.pickCode.isNotBlank()}||item.titleEvidence.rank<MagnetTitlePolicy.CLOUD||item.waitingCloud)
             try{service.taskState(record)}catch(e:CancellationException){throw e}catch(_:Exception){null}else null
         val readable=scan.files.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}
         // Sometimes the cloud returns a distinct output directory. Only read it through exact task verification.
@@ -229,12 +231,14 @@ class MagnetParseWorker @AssistedInject constructor(
                 .named(cloud=state.task.name,storedName=record.magnetName,files=indexed)
         }
         val detail=when{
+            state?.type==OfflineTaskType.DownloadingList->if(readable)"云下载中 · 已取得文件" else "云下载中"
             readable->"已取得文件 · 点击查看"
             state?.type==OfflineTaskType.FailedList->"云下载失败 · 点击查看"
             state?.type==OfflineTaskType.CompletedList->"云任务完成，等待文件同步"
             else->"等待云端文件"
         }
-        return item.copy(state=MagnetQueueState.MANAGED,recordCid=record.cid,cloudTasks=null,detail=detail)
+        return item.copy(state=MagnetQueueState.MANAGED,recordCid=record.cid,cloudTasks=null,detail=detail,
+            progressPercent=state?.takeIf{it.type==OfflineTaskType.DownloadingList}?.task?.percentDone?.takeIf{it.isFinite()&&it>=0}?.coerceIn(0.0,100.0)?.toInt())
             .named(cloud=state?.task?.name,storedName=record.magnetName,files=scan.files)
     }
     private suspend fun cloud(item:MagnetQueueItem,tasks:List<PreviewTaskState>,service:PreviewRepository):MagnetQueueItem{
@@ -242,7 +246,7 @@ class MagnetParseWorker @AssistedInject constructor(
         val files=if(candidate==null)emptyList()else try{service.scanExisting(itemAccount(),candidate).files}
             catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
         val readable=files.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}
-        return item.copy(state=MagnetQueueState.CLOUD,recordCid=null,cloudTasks=tasks.take(10),
+        return item.copy(state=MagnetQueueState.CLOUD,recordCid=null,cloudTasks=tasks.take(10),progressPercent=null,
             detail=when{
                 readable->"已有云资源 · 点击查看"
                 tasks.any{it.type==OfflineTaskType.CompletedList}->"云任务完成，等待文件同步"
