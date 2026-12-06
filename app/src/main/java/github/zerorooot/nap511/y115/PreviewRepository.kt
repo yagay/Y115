@@ -310,14 +310,15 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         UnifiedLog.event("magnet_batch","eligible_new",code=fresh.size)
         var rateLimited=false
-        for((_,group) in fresh.groupBy{layout.tempCategory(it.link,it.title)}){
+        val indexedLtx=store.index.ltxHashes(account)
+        for((groupCategory,group) in fresh.groupBy{item->if(!layout.classifyTemp)null else store.manualCategory(account,"",item.hash)?:if(item.hash in indexedLtx)TempCategoryPolicy.LTX else layout.tempCategory(item.link,item.title)}){
             if(group.isEmpty())continue
             if(rateLimited){group.forEach{result[it.id]=blocked(it,MagnetActionReason.HISTORY_QUERY,"接口限流，未提交")};continue}
             val groupStart=android.os.SystemClock.elapsedRealtime()
             try{
                 beforeMutation()
                 session.requireValid()
-                val parent=cloud.temporary(account,layout,group.first().link,group.first().title).cid
+                val parent=if(groupCategory==null)cloud.resolve(account,layout,CloudFolder.TEMP).cid else cloud.tempCategory(account,layout,groupCategory).cid
                 val name="Y115-batch-"+UUID.randomUUID().toString().take(12)
                 val folder=repo.createFolder(parent,name)
                 session.requireValid()
@@ -456,10 +457,12 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         beforeMutation()
         session.requireValid()
         val magnetName=resolvedName?.takeIf{it.isNotBlank()} ?: MagnetIdentity.displayName(magnet)
-        val parent=cloud.temporary(account,layout,magnet,magnetName).cid
-        UnifiedLog.event("magnet",when(layout.tempCategory(magnet,magnetName)){
+        val initialCategory=if(!layout.classifyTemp)null else store.manualCategory(account,"",hash)?:if(hash in store.index.ltxHashes(account))TempCategoryPolicy.LTX else layout.tempCategory(magnet,magnetName)
+        val parent=if(initialCategory==null)cloud.resolve(account,layout,CloudFolder.TEMP).cid else cloud.tempCategory(account,layout,initialCategory).cid
+        UnifiedLog.event("magnet",when(initialCategory){
             TempCategoryPolicy.LTX->"temp_category_ltx"
             TempCategoryPolicy.OTHER->"temp_category_other"
+            TempCategoryPolicy.UNKNOWN->"temp_category_pending"
             else->"temp_category_disabled"
         })
         val name = "Y115-preview-${UUID.randomUUID().toString().take(12)}"
@@ -538,7 +541,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(!containsFolder(session,actual,current.cid,current.name))return@withLock current
         val listing=scan?.takeUnless{it.truncated}
         // The explicit open may supply file evidence; never recursively rescan here.
-        val category=if(HistoryCategoryPolicy.positive(current,task,current.hash in store.index.ltxHashes(current.account))||scan?.files?.any{it.path.contains("LTX",true)}==true)TempCategoryPolicy.LTX else TempCategoryPolicy.completedCategory(task.name,listing?.files?.map{it.path}.orEmpty(),listing?.truncated==false)
+        val category=store.manualCategory(current.account,current.cid,current.hash)?:if(HistoryCategoryPolicy.positive(current,task,current.hash in store.index.ltxHashes(current.account))||scan?.files?.any{it.path.contains("LTX",true)}==true)TempCategoryPolicy.LTX else TempCategoryPolicy.completedCategory(task.name,listing?.files?.map{it.path}.orEmpty(),listing?.truncated==false)
             ?:return@withLock current
         val target=cloud.tempCategory(current.account,layout,category)
         session.requireValid()
@@ -586,7 +589,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val actual=last.pid
         check(actual==temp.cid||ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){"仅支持临时目录下的任务文件夹"}
         val record=store.activeRecords(account).firstOrNull{it.cid==cid&&it.name==name}
-        val selected=category?:run{
+        val selected=category?:store.manualCategory(account,cid,record?.hash)?:run{
             val hash=record?.hash.orEmpty()
             val title=record?.magnetName?.let{MagnetTitlePolicy.valid(hash,it)}
             val localPositive=record!=null&&(record.observedLtx||hash in store.index.ltxHashes(account))
@@ -600,7 +603,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             if(names.any{it.contains("LTX",true)}){
                 if(record!=null)store.observeLtx(record)
                 TempCategoryPolicy.LTX
-            }else if(title!=null)TempCategoryPolicy.OTHER
+            }else if(title!=null&&listing.count>0&&listing.count<=names.size&&listing.fileBeanList.none{it.fileId.isBlank()})TempCategoryPolicy.OTHER
             else if(!name.startsWith("Y115-preview-",true)&&name.contains("LTX",true))TempCategoryPolicy.LTX
             else if(names.isNotEmpty()&&listing.count>0&&listing.count<=names.size&&listing.fileBeanList.none{it.fileId.isBlank()})TempCategoryPolicy.OTHER
             else error("当前文件夹未取得完整分类证据，请手动选择 LTX 或其他")
@@ -625,6 +628,14 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target.cid)
             }
         }else if(record!=null)store.categoryUpdate(record,actual,true,record.magnetName,null)
+        if(category!=null&&category!=TempCategoryPolicy.UNKNOWN){
+            val hashes=buildSet<String>{
+                record?.hash?.let{add(it)}
+                store.batchReceipts(account).filter{it.resourceId==cid}.forEach{add(it.hash)}
+                store.index.tracked(account,"temp").filter{it.source==cid||it.folder==cid}.map{it.hash}.distinct().singleOrNull()?.let{add(it)}
+            }
+            store.setManualCategory(account,cid,hashes.singleOrNull(),category)
+        }
         UnifiedLog.event("magnet","manual_category_done")
         selected
     }
