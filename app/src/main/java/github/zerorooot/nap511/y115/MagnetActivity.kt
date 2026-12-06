@@ -169,8 +169,8 @@ class MagnetActivity : ComponentActivity() {
             if(intent.getBooleanExtra("categoryRepair",false)&&account.isNotBlank()&&cloudLayout.classifyTemp){
                 runTask{
                     message="正在递归扫描其他分类"
-                    categoryRepairPlan=service.previewCategoryRepair(account,allowMove={settings.settingUiStateFlow.value.uid==account&&settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!PreviewUse.videoBusy()&&!TransferGuard.active(this@MagnetActivity,account)})
-                    message="扫描完成，请确认移动计划"
+                    categoryRepairPlan=service.previewCategoryRepair(account,allowMove={settings.settingUiStateFlow.value.uid==account&&settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!PreviewUse.videoBusy()&&!TransferGuard.active(this@MagnetActivity,account)},onProgress={message=it})
+                    message += "；请确认移动计划"
                 }
             }
             val restored = records.firstOrNull { it.cid == savedInstanceState?.getString("recordCid") }
@@ -1112,8 +1112,8 @@ class MagnetActivity : ComponentActivity() {
                         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
                         cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
                         message="正在递归扫描其他分类"
-                        categoryRepairPlan=service.previewCategoryRepair(account,allowMove={settings.settingUiStateFlow.value.uid==account&&settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!PreviewUse.videoBusy()&&!TransferGuard.active(this@MagnetActivity,account)})
-                        message="扫描完成，请确认移动计划"
+                        categoryRepairPlan=service.previewCategoryRepair(account,allowMove={settings.settingUiStateFlow.value.uid==account&&settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!PreviewUse.videoBusy()&&!TransferGuard.active(this@MagnetActivity,account)},onProgress={message=it})
+                        message += "；请确认移动计划"
                     }}){Text("重新分类 / 预览")}
                     if(cloudLayout.classifyTemp)Row(verticalAlignment=Alignment.CenterVertically){
                         Switch(checked=autoRepairEnabled,enabled=!busy&&account.isNotBlank(),onCheckedChange={enabled->
