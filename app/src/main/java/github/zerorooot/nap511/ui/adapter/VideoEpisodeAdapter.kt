@@ -16,7 +16,7 @@ import androidx.recyclerview.widget.DiffUtil
 import github.zerorooot.nap511.R
 import github.zerorooot.nap511.data.model.VideoBean
 
-/** Visible episode rows reuse cloud-list thumbnail cache, then request only missing metadata. */
+/** Episode rows use the exact upstream FileThumbnail and file-id cache. */
 class VideoEpisodeAdapter(
     private var videos:List<VideoBean>,
     private var selectedIndex:Int,
@@ -32,10 +32,9 @@ class VideoEpisodeAdapter(
                 Nap511Theme(darkTheme=true){
                     if(attached.value)bound.value?.let{item->
                         FileThumbnail(iconRes=R.drawable.ic_episode_video,modifier=Modifier.fillMaxSize(),
-                            thumbUrl=item.thumbUrl.orEmpty(),cacheKey=item.fileId,pickCode=item.pickCode,isVideo=true,
+                            thumbUrl=item.thumbUrl.orEmpty(),cacheKey=item.fileId,isVideo=true,
                             isStar=item.isStar,videoDuration=item.time.ifBlank{item.totalSeconds.takeIf{it>0}?.let{ThumbnailPresentation.clock(it)}.orEmpty()},
-                            playProgress=ThumbnailPresentation.progress(item.currentDuration.toLong(),item.totalSeconds),
-                            parentCid=item.parentCid,fileName=item.name)
+                            playProgress=ThumbnailPresentation.progress(item.currentDuration.toLong(),item.totalSeconds))
                     }
                 }
             }

@@ -50,7 +50,9 @@ fun FileCellItem(
     val isVideo = fileBean.isVideo == 1
     val isAudio = fileBean.fileIco == R.drawable.mp3
     val playLong = fileBean.playLongString
-    val playProgress = github.zerorooot.nap511.y115.ThumbnailPresentation.progress(fileBean.currentPlayTime.toLong(),fileBean.playLong.toLong())
+    val playProgress = if (fileBean.playLong > 0 && fileBean.currentPlayTime > 0) {
+        (fileBean.currentPlayTime.toFloat() / fileBean.playLong.toFloat()).coerceIn(0f, 1f)
+    } else 0f
 
     BaseCellCard(
         modifier = modifier,
@@ -69,9 +71,6 @@ fun FileCellItem(
                 iconRes = image,
                 thumbUrl = fileBean.photoThumb,
                 cacheKey = fileBean.fileId,
-                pickCode = fileBean.pickCode,
-                parentCid = fileBean.categoryId.ifBlank { fileBean.parentId },
-                fileName = fileBean.name,
                 isTop = pinned,
                 isStar = isStar,
                 isVideo = isVideo,
@@ -85,7 +84,7 @@ fun FileCellItem(
                     XLog.d("FileCellItem [图片加载成功] name=${fileBean.name}")
                 },
                 onLoadError = {
-                    if (!isVideo) name = EXPIRED_IMAGE_TIP
+                    name = EXPIRED_IMAGE_TIP
                     XLog.w("FileCellItem [图片加载失败/过期] name=${fileBean.name}")
                 }
             )
