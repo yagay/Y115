@@ -4,6 +4,7 @@ import github.zerorooot.nap511.data.model.*
 import github.zerorooot.nap511.data.network.client.UserSessionManager
 import github.zerorooot.nap511.data.repository.FileRepository
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -637,6 +638,128 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     data class CategoryRepair(val cid:String,val name:String,val parent:String,val evidence:String,
         val target:String=TempCategoryPolicy.LTX,val key:String="",val hash:String="")
+    /** Local-first repair. Preview never enumerates cloud directories unless explicitly requested. */
+    suspend fun previewPreciseCategoryRepair(account:String,useLocal:Boolean=true,historyPages:Int=0,inspectUnknown:Boolean=false,
+        allowMove:suspend ()->Boolean={true},onProgress:(String)->Unit={}):List<CategoryRepair> =
+        kotlinx.coroutines.withContext(DirectoryBudget(100)){
+            submitLock.withLock{
+                if(!layout.classifyTemp||!allowMove())return@withLock emptyList()
+                val session=SessionGuard.capture(account)
+                val records=store.activeRecords(account).filter{it.submitted&&it.name.startsWith("Y115-preview-")&&
+                    store.manualCategory(account,it.cid,it.hash)==null}
+                val indexed=if(useLocal)store.index.ltxHashes(account)else emptySet()
+                val tasks=mutableMapOf<String,OfflineTask>()
+                val budget=MagnetRoutePolicy.historyPageLimit(historyPages)
+                if(budget>0){
+                    val sign=repo.getOfflineSign().sign
+                    check(sign.isNotBlank()){"无法读取历史任务"}
+                    val byCid=records.associateBy{it.cid}
+                    for(page in 1..budget){
+                        if(!allowMove())return@withLock emptyList()
+                        val response=repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
+                        session.requireValid()
+                        check(response.state){"读取历史任务失败"}
+                        val done=MagnetRoutePolicy.pageFinished(page,response.page,response.pageCount,response.tasks.size)
+                        for(task in response.tasks){
+                            val record=listOf(task.fileId,task.wpPathId).distinct().mapNotNull{byCid[it]}
+                                .filter{HistoryCategoryPolicy.matches(it,task)}.singleOrNull()?:continue
+                            tasks[record.cid]=task
+                        }
+                        onProgress("历史查询：$page / $budget")
+                        if(done)break
+                    }
+                }
+                val root=store.cloudDirectory(account,"0",layout.root)
+                val temp=root?.let{store.cloudDirectory(account,it,layout.temp)}
+                val ltx=temp?.let{store.cloudDirectory(account,it,TempCategoryPolicy.LTX)}
+                val result=mutableListOf<CategoryRepair>()
+                var inspected=0
+                for(record in records){
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if(!allowMove())break
+                    val task=tasks[record.cid]
+                    if(!record.completedProof&&task==null)continue
+                    if(record.parent==ltx&&record.classificationVerified&&record.pendingCategoryParent==null)continue
+                    var positive=(useLocal&&HistoryCategoryPolicy.positive(record,null,record.hash in indexed))||task?.name?.contains("LTX",true)==true
+                    if(!positive&&inspectUnknown&&inspected<30&&store.categoryScanStamp(record)!=HistoryCategoryPolicy.stamp(record,task)){
+                        inspected++
+                        val page=repo.getFiles(cid=record.cid,limit=200,fcMix=1)
+                        session.requireValid()
+                        if(page.isSuccess&&DirectoryScope.matches(record.cid,page.cid,page.path.lastOrNull()?.cid)){
+                            positive=page.fileBeanList.any{it.name.contains("LTX",true)}
+                            if(positive){store.observeLtx(record);store.index.recordLtx(account,record.hash,page.fileBeanList.map{it.name})}
+                            else if(page.count>0&&page.count<=page.fileBeanList.size&&page.fileBeanList.none{it.fileId.isBlank()})
+                                store.rememberCategoryScan(record,HistoryCategoryPolicy.stamp(record,task))
+                        }
+                    }
+                    if(!positive)continue
+                    if(task!=null){store.rememberTaskName(record,task.name);store.markCompleted(record)}
+                    result.add(CategoryRepair(record.cid,record.name,record.parent,task?.name?:record.magnetName?:record.name,
+                        TempCategoryPolicy.LTX,record.key,record.hash))
+                }
+                onProgress("待核实移动 ${result.size} 个 · 内容检查 $inspected 个")
+                result
+            }
+        }
+
+    /** Verify exact CID breadcrumbs before and after each batch; no parent listing or recursive scan. */
+    suspend fun applyPreciseCategoryRepair(account:String,plan:List<CategoryRepair>,allowMove:suspend ()->Boolean={true},
+        onProgress:(String)->Unit={}):Int=kotlinx.coroutines.withContext(DirectoryBudget(100)){
+        submitLock.withLock{
+            if(plan.isEmpty()||!layout.classifyTemp||!allowMove()||PreviewUse.busy())return@withLock 0
+            val session=SessionGuard.capture(account)
+            val target=cloud.tempCategory(account,layout,TempCategoryPolicy.LTX).cid
+            var moved=0
+            var checked=0
+            val records=store.activeRecords(account).associateBy{it.cid}
+            for(group in plan.distinctBy{it.cid}.take(30).chunked(10)){
+                if(!allowMove()||PreviewUse.busy())break
+                val ready=mutableListOf<Pair<PreviewRecord,String>>()
+                for(entry in group){
+                    if(!allowMove())break
+                    val record=records[entry.cid]?:continue
+                    if(!record.completedProof||record.key!=entry.key||record.hash!=entry.hash||record.name!=entry.name||
+                        store.manualCategory(account,record.cid,record.hash)!=null)continue
+                    val page=repo.getFiles(cid=record.cid,limit=1,fcMix=1)
+                    session.requireValid()
+                    checked++
+                    val last=page.path.lastOrNull()?:continue
+                    if(!page.isSuccess||!DirectoryScope.matches(record.cid,page.cid,last.cid)||last.name!=record.name)continue
+                    val temp=page.path.firstOrNull{e->e.name==layout.temp&&page.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}?:continue
+                    val actual=last.pid
+                    if(actual!=temp.cid&&page.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})continue
+                    if(actual==target){
+                        store.categoryUpdate(record,target,true,record.magnetName,null)
+                        continue
+                    }
+                    if(actual!=record.parent&&actual!=record.pendingCategoryParent)continue
+                    ready.add(record to actual)
+                }
+                if(ready.isEmpty()||!allowMove()||PreviewUse.busy())continue
+                for((record,parent) in ready)store.categoryUpdate(record,parent,false,record.magnetName,target)
+                val body=mutableMapOf("pid" to target)
+                ready.forEachIndexed{idx,pair->body["fid[$idx]"]=pair.first.cid}
+                session.requireValid()
+                try{repo.move(body)}catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","precise_category_move_unconfirmed",error=e)}
+                session.requireValid()
+                for((record,parent) in ready){
+                    if(!allowMove())break
+                    val after=repo.getFiles(cid=record.cid,limit=1,fcMix=1)
+                    session.requireValid()
+                    val last=after.path.lastOrNull()
+                    if(after.isSuccess&&DirectoryScope.matches(record.cid,after.cid,last?.cid)&&last?.pid==target&&last?.name==record.name){
+                        store.categoryUpdate(record,target,true,record.magnetName,null)
+                        moved++
+                    }
+                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(parent)
+                }
+                github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
+                onProgress("已核实 $checked 个 · 已移动 $moved 个")
+            }
+            moved
+        }
+    }
     /** History first. Read each parent once, never infer ownership from a filename. */
     suspend fun previewCategoryRepair(account:String,allowMove:suspend ()->Boolean={true},
         onProgress:(String)->Unit={},knownOnly:Boolean=true,historyPages:Int=3,maxRecords:Int=30,
