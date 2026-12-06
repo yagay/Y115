@@ -86,6 +86,10 @@ fun LazyListScope.downloadAria2PreferenceItems(
             onSaveConfig(ConfigKeyUtil.Y115_MAGNET_PARALLEL,github.zerorooot.nap511.y115.MagnetParallelPolicy.limit(it))
         }}
     ) }
+    item { SwitchPreferenceItem(title="自动批量云下载",summary="仅自动确认开启时生效；同类任务共用批次目录，按115返回的资源ID读取。批量资源暂不自动归档或清理。",
+        checked=uiState.magnetBatch,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_BATCH,it)}) }
+    item { EditTextPreferenceItem(title="每批最大任务数",summary="当前 ${uiState.magnetBatchSize} 个；默认10，按分类拆分",value=uiState.magnetBatchSize.toString(),
+        label="1–20 个（客户端限制）",isNumber=true,onValueSave={value->value.toIntOrNull()?.let{onSaveConfig(ConfigKeyUtil.Y115_MAGNET_BATCH_SIZE,github.zerorooot.nap511.y115.MagnetBatchPolicy.limit(it))}}) }
     item { SwitchPreferenceItem(title="优先云下载后过滤",summary="没有已有资源时优先进入115云下载流程；关闭则优先查找可在提交前过滤的种子",
         checked=uiState.magnetCloudFirst,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST,it)}) }
     item { SwitchPreferenceItem(title="自动确认云下载",summary="开启后可跳过确认弹窗并消耗离线配额；按下方页数检查，查询异常时停止",

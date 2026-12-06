@@ -1,7 +1,7 @@
 package github.zerorooot.nap511.y115
 
 enum class MagnetActionReason {
-    HISTORY_LOCATION, HISTORY_QUERY, NO_RESOURCE, HISTORY_DISABLED, ARCHIVE_RECOVERY, ACTIVE_CLOUD, UNKNOWN
+    HISTORY_LOCATION, HISTORY_QUERY, NO_RESOURCE, HISTORY_DISABLED, ARCHIVE_RECOVERY, ACTIVE_CLOUD, BATCH_REJECTED, BATCH_UNCONFIRMED, UNKNOWN
 }
 
 enum class MagnetStatusTone { NORMAL, SUCCESS, WORKING, WARNING, ERROR }
@@ -22,6 +22,8 @@ object MagnetQueuePresentation {
         MagnetActionReason.HISTORY_DISABLED->"历史检查已关闭 · 等待确认"
         MagnetActionReason.ARCHIVE_RECOVERY->"发现归档关联 · 点击核实"
         MagnetActionReason.ACTIVE_CLOUD->"同一磁力正在云下载 · 点击查看"
+        MagnetActionReason.BATCH_REJECTED->"批量提交未成功 · 点击处理"
+        MagnetActionReason.BATCH_UNCONFIRMED->"批量提交待核实 · 点击处理"
         MagnetActionReason.UNKNOWN->"需要确认 · 点击处理"
     }
     fun reason(item:MagnetQueueItem):MagnetActionReason =

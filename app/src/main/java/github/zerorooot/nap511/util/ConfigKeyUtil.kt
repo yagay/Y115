@@ -72,6 +72,8 @@ class ConfigKeyUtil {
         const val Y115_MAGNET_AUTO_CONFIRM = "y115MagnetAutoConfirm"
         const val Y115_MAGNET_HISTORY_PAGES = "y115MagnetHistoryPages"
         const val Y115_MAGNET_PARALLEL = "y115MagnetParallel"
+        const val Y115_MAGNET_BATCH = "y115MagnetBatch"
+        const val Y115_MAGNET_BATCH_SIZE = "y115MagnetBatchSize"
         const val Y115_DIR_ROOT = "magnetRootName"
         const val Y115_DIR_TEMP = "magnetTempName"
         const val Y115_CLASSIFY_TEMP = "y115ClassifyTemp"

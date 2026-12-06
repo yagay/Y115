@@ -35,7 +35,9 @@ data class OfflineUrlSubmitResponse(
     @SerializedName("error_msg") val errorMsg:String?=null,
     val error:String?=null,
     val message:String?=null,
-    val result:List<OfflineUrlSubmitResponse>?=null
+    val result:List<OfflineUrlSubmitResponse>?=null,
+    @SerializedName("info_hash") val infoHash:String?=null,
+    val url:String?=null
 ){
     fun failureMessage():String=listOfNotNull(errorCode,errorMsg,error,message)
         .filter{it.isNotBlank()}.distinct().joinToString(" ").ifBlank{"服务器未提供失败原因"}

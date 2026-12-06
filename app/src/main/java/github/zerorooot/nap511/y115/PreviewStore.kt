@@ -127,6 +127,26 @@ class PreviewStore(context: Context) {
     fun clearPlayed(account:String,ids:Set<String>)=synchronized(lock){
         check(prefs.edit().putString("played_pending_$account",gson.toJson(pendingPlayed(account).filterNot{it.fileId in ids})).commit()){"无法更新归档记录"}
     }
+    // Separate from PreviewRecord: a batch root must never enter whole-folder archive or cleanup.
+    fun batchReceipts(account:String):List<BatchDownloadReceipt> = synchronized(lock){
+        gson.fromJson<List<BatchDownloadReceipt>>(prefs.getString("batch_receipts_"+account,"[]"),
+            object:TypeToken<List<BatchDownloadReceipt>>(){}.type)?:emptyList()
+    }
+    fun batchReceipt(account:String,hash:String)=batchReceipts(account).lastOrNull{it.hash.equals(hash,true)}
+    fun putBatchReceipts(account:String,receipts:List<BatchDownloadReceipt>)=synchronized(lock){
+        val old=batchReceipts(account)
+        val keys=receipts.map{it.hash to it.root}.toSet()
+        check(prefs.edit().putString("batch_receipts_"+account,gson.toJson(old.filterNot{(it.hash to it.root) in keys}+receipts)).commit()){"批量提交凭据保存失败"}
+    }
+    fun bindBatchResource(account:String,receipt:BatchDownloadReceipt,id:String)=synchronized(lock){
+        val all=batchReceipts(account)
+        val current=all.lastOrNull{it.hash==receipt.hash&&it.root==receipt.root}?:return@synchronized false
+        if(!MagnetBatchPolicy.distinctResource(current.root,id)||
+            current.resourceId?.let{it!=id}==true||
+            all.any{it.hash!=current.hash&&it.resourceId==id}||all.any{it.root==id})return@synchronized false
+        putBatchReceipts(account,listOf(current.copy(resourceId=id,outcome=BatchSubmitOutcome.ACCEPTED)))
+        true
+    }
     fun retention(account: String) = prefs.getInt("retention_$account", 0).coerceIn(0, 30)
     fun setRetention(account: String, days: Int) { prefs.edit().putInt("retention_$account", days.coerceIn(0, 30)).apply() }
     companion object { private val lock = Any() }

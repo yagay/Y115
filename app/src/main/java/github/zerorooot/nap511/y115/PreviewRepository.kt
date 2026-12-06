@@ -210,6 +210,99 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         session.requireValid()
         return MagnetRoutePolicy.confirmedMissing(page.state,page.errNo,page.error)
     }
+    /** One fresh traversal per group of hashes, with exact task/page evidence. */
+    suspend fun batchHistory(account:String,hashes:Set<String>,maxPages:Int,includeFailed:Boolean=false):Map<String,List<PreviewTaskState>>{
+        val session=SessionGuard.capture(account)
+        val limit=MagnetRoutePolicy.historyPageLimit(maxPages)
+        if(limit==0)return emptyMap()
+        val sign=repo.getOfflineSign().sign
+        check(sign.isNotBlank()){"无法获取115签名"}
+        val matches=linkedMapOf<String,MutableList<PreviewTaskState>>()
+        val types=listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList)+
+            if(includeFailed)listOf(OfflineTaskType.FailedList)else emptyList()
+        for(type in types){
+            val seen=mutableSetOf<List<String>>()
+            for(page in 1..limit){
+                session.requireValid()
+                val result=repo.getOfflineTaskList(account,sign,page,type)
+                session.requireValid()
+                check(result.state){"读取离线任务失败"}
+                val last=MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size)
+                if(result.tasks.isNotEmpty())check(seen.add(result.tasks.map{it.infoHash+":"+it.fileId+":"+it.wpPathId+":"+it.addTime}.sorted())){"历史任务分页重复"}
+                for(task in result.tasks){
+                    val hash=task.infoHash.lowercase(java.util.Locale.ROOT)
+                    if(hash in hashes)matches.getOrPut(hash){mutableListOf()}.add(PreviewTaskState(task,type,page))
+                }
+                UnifiedLog.event("magnet_batch","history_page",code=page)
+                if(last||matches.keys.containsAll(hashes))break
+            }
+            if(matches.keys.containsAll(hashes))break
+        }
+        return matches
+    }
+
+    suspend fun submitAutomaticBatch(account:String,items:List<MagnetQueueItem>,historyPages:Int,beforeMutation:suspend ()->Unit):Map<String,MagnetQueueItem> = submitLock.withLock{
+        val session=SessionGuard.capture(account)
+        val result=linkedMapOf<String,MagnetQueueItem>()
+        fun blocked(item:MagnetQueueItem,reason:MagnetActionReason,detail:String)=item.copy(state=MagnetQueueState.ACTION,
+            detail=detail,localConflict=true,actionReason=reason)
+        val eligible=items.distinctBy{it.hash}.filter{item->
+            val safe=store.records(account).none{it.hash==item.hash}&&store.batchReceipt(account,item.hash)==null
+            if(!safe)result[item.id]=blocked(item,MagnetActionReason.HISTORY_LOCATION,"已有历史记录，请核实")
+            safe
+        }
+        if(eligible.isEmpty())return@withLock result
+        val matches=try{batchHistory(account,eligible.map{it.hash}.toSet(),historyPages)}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
+            UnifiedLog.event("magnet_batch","history_unconfirmed",error=e)
+            eligible.forEach{result[it.id]=blocked(it,MagnetActionReason.HISTORY_QUERY,"历史查询未完成")}
+            return@withLock result
+        }
+        val fresh=eligible.filter{item->
+            val tasks=matches[item.hash].orEmpty()
+            if(tasks.isNotEmpty())result[item.id]=item.copy(state=MagnetQueueState.CLOUD,cloudTasks=tasks,
+                detail="已有云任务 · 等待完成",actionReason=null,localConflict=false)
+            tasks.isEmpty()
+        }
+        for((_,group) in fresh.groupBy{layout.tempCategory(it.link,it.title)}){
+            if(group.isEmpty())continue
+            try{
+                beforeMutation()
+                session.requireValid()
+                val parent=cloud.temporary(account,layout,group.first().link,group.first().title).cid
+                val name="Y115-batch-"+UUID.randomUUID().toString().take(12)
+                val folder=repo.createFolder(parent,name)
+                session.requireValid()
+                check(folder.state&&DirectoryScope.childFolder(parent,folder.cid,parent)&&containsFolder(session,parent,folder.cid,name)){"批次目录验证失败"}
+                val receipts=group.map{BatchDownloadReceipt(it.hash,folder.cid,System.currentTimeMillis())}
+                val response=repo.addManagedOfflineBatch(account,group.map{it.link},folder.cid){
+                    beforeMutation()
+                    session.requireValid()
+                    store.putBatchReceipts(account,receipts)
+                }
+                session.requireValid()
+                val outcomes=MagnetBatchPolicy.outcomes(group.map{it.hash}.toSet(),response)
+                store.putBatchReceipts(account,receipts.map{it.copy(outcome=outcomes[it.hash]?:BatchSubmitOutcome.UNKNOWN)})
+                for(item in group){
+                    val outcome=outcomes[item.hash]
+                    result[item.id]=when(outcome){
+                        BatchSubmitOutcome.REJECTED->blocked(item,MagnetActionReason.BATCH_REJECTED,"批量提交被拒绝")
+                        else->item.copy(state=MagnetQueueState.CLOUD,cloudTasks=emptyList(),detail="批量提交 · 等待云端确认 / 等待完成",
+                            localConflict=false,actionReason=null,lastRefresh=0,refreshChecks=0)
+                    }
+                }
+                UnifiedLog.event("magnet_batch","submitted",code=group.size)
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
+                UnifiedLog.event("magnet_batch","submit_unconfirmed",error=e)
+                group.forEach{item->
+                    result[item.id]=if(store.batchReceipt(account,item.hash)!=null)
+                        item.copy(state=MagnetQueueState.CLOUD,cloudTasks=emptyList(),detail="提交结果未知 · 等待云端确认 / 等待完成",lastRefresh=0,refreshChecks=0)
+                    else blocked(item,MagnetActionReason.BATCH_REJECTED,"批量提交未执行")
+                }
+            }
+        }
+        result
+    }
     /** Check all existing records and tasks before changing the active pointer. */
     suspend fun prepareAutomatic(account:String,magnet:String,dest:String,
         maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,
@@ -218,6 +311,14 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()){"无效磁力"}
+        val batch=store.batchReceipt(account,hash)
+        if(batch!=null&&batch.outcome!=BatchSubmitOutcome.REJECTED){
+            val tasks=batchHistory(account,setOf(hash),maxOf(1,maxPages),includeFailed=true)[hash].orEmpty()
+            if(tasks.any{it.type!=OfflineTaskType.FailedList})return@withLock AutoCloudResult.Existing(tasks.filter{it.type!=OfflineTaskType.FailedList})
+            if(tasks.any{it.type==OfflineTaskType.FailedList}&&force){
+                store.putBatchReceipts(account,listOf(batch.copy(outcome=BatchSubmitOutcome.REJECTED)))
+            }else return@withLock AutoCloudResult.NeedsConfirmation("批量提交记录尚未核实，不会重复提交",MagnetActionReason.BATCH_UNCONFIRMED)
+        }
         val previous=store.activeRecords(account).filter{it.hash==hash}
         val cleanupKeys=if(force&&deleteOld)store.records(account).filter{it.hash==hash&&it.submitted}.map{it.key}.distinct()else emptyList()
         var allMissing=previous.isNotEmpty()
@@ -286,6 +387,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(store.playedRoot(account)?.cid!=dest){"请勿把临时下载目标设置为已播放文件夹"}
         val hash=MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()){"暂仅支持含有效 BTIH 的磁力链接"}
+        check(store.batchReceipt(account,hash)?.outcome.let{it==null||it==BatchSubmitOutcome.REJECTED}){"批量任务尚未核实，禁止重复提交"}
         val previous=store.activeRecords(account).filter{it.hash==hash}
         if(previous.isNotEmpty()&&!replace){
             val item=previous.firstOrNull{it.parent==dest}?:previous.first()
@@ -722,7 +824,23 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val current=page.tasks.firstOrNull{it.infoHash.equals(task.infoHash,true)&&it.status==2&&it.fileId==task.fileId}
             ?:error("已有任务位置或目录已变更，请重新查询")
         UnifiedLog.event("magnet","existing_task_revalidated",code=item.sourcePage)
-        val scan=scanDirectory(account,current.fileId,null,null)
+        val receipts=store.batchReceipts(account)
+        val receipt=receipts.lastOrNull{it.hash.equals(current.infoHash,true)&&it.root==current.wpPathId}
+        check(receipts.none{it.root==current.fileId}){"服务器返回共用批次目录，无法确认单任务文件归属"}
+        val scan=if(receipt!=null){
+            check(MagnetBatchPolicy.distinctResource(receipt.root,current.fileId)){"批量资源ID无效"}
+            val children=directEntries(session,receipt.root)
+            val child=children.singleOrNull{entry->
+                if(entry.fileId.isNotBlank())entry.fileId==current.fileId&&DirectoryScope.fileBelongs(receipt.root,entry.parentId,entry.categoryId)
+                else entry.categoryId==current.fileId&&DirectoryScope.childFolder(receipt.root,entry.categoryId,entry.parentId)
+            }?:error("无法核实该批次的独立资源ID")
+            check(store.bindBatchResource(account,receipt,current.fileId)){"批量资源与其他任务冲突"}
+            if(child.fileId.isNotBlank())PreviewScan(listOf(PreviewEntry(child,receipt.root,child.name)),false)
+            else scanDirectory(account,current.fileId,receipt.root,null)
+        }else{
+            check(receipts.none{it.root==current.wpPathId}){"批次资源没有对应Hash凭据"}
+            scanDirectory(account,current.fileId,null,null)
+        }
         session.requireValid()
         updateIndex{store.index.recordLtx(account,current.infoHash, listOf(current.name)+scan.files.map{it.file.name})}
         return scan
