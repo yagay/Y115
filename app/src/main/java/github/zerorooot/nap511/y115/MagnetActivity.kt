@@ -8,6 +8,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -292,11 +294,24 @@ class MagnetActivity : ComponentActivity() {
     }
     @Composable private fun ColumnScope.QueueList(){
         val pending=queueItems.count{it.active}
-        Text("共 "+queueItems.size+" 个任务 · "+pending+" 个解析中或等待")
+        var filter by remember(account){mutableStateOf(MagnetQueueFilter.read(this@MagnetActivity,account))}
+        val shown=remember(queueItems,filter){queueItems.filter(filter::matches)}
+        val counts=remember(queueItems){MagnetQueueFilter.counts(queueItems)}
+        Text("显示 "+shown.size+"/"+queueItems.size+" 个任务 · "+pending+" 个解析中或等待")
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            MagnetQueueFilter.entries.forEach{option->
+                FilterChip(selected=option==filter,onClick={
+                    filter=option
+                    MagnetQueueFilter.save(this@MagnetActivity,account,option)
+                },label={Text(option.label+" ("+(counts[option]?:0)+")")})
+            }
+        }
         if(queueItems.isEmpty())Text("打开磁力链接后自动加入列表")
+        else if(shown.isEmpty())Text("当前筛选没有任务",style=MaterialTheme.typography.bodySmall)
+        key(filter){
         LazyColumn(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
             // Newest additions at the top; the persisted FIFO processing order is unchanged.
-            items(queueItems.asReversed(),key={it.id}){item->
+            items(shown.asReversed(),key={it.id}){item->
                 Card(onClick={openQueueItem(item)},modifier=Modifier.fillMaxWidth(),enabled=!item.pending&&!busy){
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
@@ -314,6 +329,7 @@ class MagnetActivity : ComponentActivity() {
                     }
                 }
             }
+        }
         }
         Row{
             TextButton(onClick={parseQueue.clearResolved(account);queueItems=parseQueue.items(account)}){Text("清除已完成")}

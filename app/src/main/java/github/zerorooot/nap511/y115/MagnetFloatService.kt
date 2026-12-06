@@ -35,6 +35,9 @@ class MagnetFloatService:Service(){
     private var listView:ListView?=null
     private var listAdapter:QueueAdapter?=null
     private var panelSummary:TextView?=null
+    private var filterButtons:Map<MagnetQueueFilter,TextView> = emptyMap()
+    private var panelEmpty:TextView?=null
+    private var renderedFilter:MagnetQueueFilter?=null
     private var expanded=false
     private var bubbleTouchActive=false
     private var panelOpeningDetail=false
@@ -275,15 +278,15 @@ class MagnetFloatService:Service(){
     }
     private inner class QueueAdapter:BaseAdapter(){
         private var rows=emptyList<MagnetQueueItem>()
-        fun submit(items:List<MagnetQueueItem>){
+        fun submit(items:List<MagnetQueueItem>,resetScroll:Boolean=false){
             val next=items.asReversed()
-            if(rows==next)return
+            if(rows==next&&!resetScroll)return
             val list=listView
             val first=list?.firstVisiblePosition?:0
             val anchor=rows.getOrNull(first)?.id
             val offset=list?.getChildAt(0)?.top?:0
             rows=next;notifyDataSetChanged()
-            if(first>0&&anchor!=null){
+            if(!resetScroll&&first>0&&anchor!=null){
                 val index=rows.indexOfFirst{it.id==anchor}
                 if(index>=0)list?.setSelectionFromTop(index,offset)
             }else list?.setSelection(0)
@@ -348,13 +351,39 @@ class MagnetFloatService:Service(){
         root.addView(header)
         panelSummary=label("",11f).apply{setPadding(dp(6),0,dp(6),dp(4))}
         root.addView(panelSummary)
+        // Inline, horizontally scrollable filters stay inside the panel window:
+        // selecting a status cannot trigger its outside-touch dismissal.
+        val filters=LinearLayout(this).apply{
+            orientation=LinearLayout.HORIZONTAL
+            gravity=Gravity.CENTER_VERTICAL
+        }
+        filterButtons=MagnetQueueFilter.entries.associateWith{filter->
+            smallButton(filter.label){
+                MagnetQueueFilter.save(this@MagnetFloatService,account,filter)
+                render()
+            }.apply{
+                maxLines=1
+                contentDescription="筛选 "+filter.label
+                val params=LinearLayout.LayoutParams(-2,dp(34)).apply{marginEnd=dp(4)}
+                filters.addView(this,params)
+            }
+        }
+        root.addView(HorizontalScrollView(this).apply{
+            isHorizontalScrollBarEnabled=false
+            addView(filters)
+        },LinearLayout.LayoutParams(-1,dp(38)))
         val adapter=QueueAdapter()
         val list=ListView(this).apply{
             this.adapter=adapter;divider=android.graphics.drawable.ColorDrawable(0x22666666);dividerHeight=dp(1)
             isVerticalScrollBarEnabled=true;cacheColorHint=Color.TRANSPARENT
             setOnItemClickListener{_,_,index,_->openItem(adapter.getItem(index).id)}
         }
-        root.addView(list,LinearLayout.LayoutParams(-1,0,1f))
+        val listArea=FrameLayout(this).apply{
+            addView(list,FrameLayout.LayoutParams(-1,-1))
+            panelEmpty=label("当前筛选没有任务",12f).apply{gravity=Gravity.CENTER;visibility=View.GONE}
+            addView(panelEmpty,FrameLayout.LayoutParams(-1,-1))
+        }
+        root.addView(listArea,LinearLayout.LayoutParams(-1,0,1f))
         val footer=LinearLayout(this).apply{
             gravity=Gravity.END
             addView(smallButton("刷新"){queue.resetRefresh(account);scheduleQueue()})
@@ -400,13 +429,26 @@ class MagnetFloatService:Service(){
     private fun updatePanel(items:List<MagnetQueueItem>){
         if(panel==null)return
         val count=items.count{it.pending||it.waitingCloud}
-        panelSummary?.text="共 "+items.size+" 个 · "+count+" 个处理中"+if(count>0)" · "+progressLabel(items) else ""
-        listAdapter?.submit(items)
+        val selected=MagnetQueueFilter.read(this,account)
+        val shown=items.filter(selected::matches)
+        val counts=MagnetQueueFilter.counts(items)
+        panelSummary?.text="显示 "+shown.size+"/"+items.size+" 个 · "+count+" 个处理中"+if(count>0)" · "+progressLabel(items) else ""
+        filterButtons.forEach{(filter,button)->
+            val active=filter==selected
+            button.text=filter.label+" ("+(counts[filter]?:0)+")"
+            button.isSelected=active
+            button.setTextColor(if(active)Color.WHITE else if(dark)0xFFE8EAED.toInt() else 0xFF202124.toInt())
+            button.background=surface(if(active)0xFF2969C9.toInt() else if(dark)0xFF36383D.toInt() else 0xFFECEEF1.toInt(),10)
+        }
+        panelEmpty?.visibility=if(shown.isEmpty())View.VISIBLE else View.GONE
+        listAdapter?.submit(shown,renderedFilter!=selected)
+        renderedFilter=selected
         positionPanel()
     }
     private fun removePanel(){
         panel?.let{runCatching{wm.removeViewImmediate(it)}}
         panel=null;panelParams=null;panelSummary=null;listView=null;listAdapter=null;lastPanelBounds=null
+        filterButtons=emptyMap();panelEmpty=null;renderedFilter=null
     }
     private fun removeBubble(){
         bubbleTouchActive=false
