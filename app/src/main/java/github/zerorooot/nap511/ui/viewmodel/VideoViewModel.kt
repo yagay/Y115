@@ -394,7 +394,8 @@ class VideoViewModel @Inject constructor(
                         videoList[index]=old.copy(thumbUrl=fresh?:old.thumbUrl,totalSeconds=duration)
                         github.zerorooot.nap511.y115.UnifiedLog.event("episode",if(info.thumbUrl.isBlank())"metadata_no_cover" else "metadata_cover_found")
                     }
-                }finally{episodeCoverSemaphore.release()}
+                }catch(e:CancellationException){throw e}catch(e:Exception){github.zerorooot.nap511.y115.UnifiedLog.event("episode","metadata_failed",error=e)}
+                finally{episodeCoverSemaphore.release()}
                 }
                 if(foundNewCover)return@launch
                 // A returned URL is not evidence of an accessible image. On failure, use a bounded media range.
@@ -413,9 +414,33 @@ class VideoViewModel @Inject constructor(
                         github.zerorooot.nap511.y115.UnifiedLog.event("episode","frame_cover_saved")
                     }else github.zerorooot.nap511.y115.UnifiedLog.event("episode","frame_cover_unavailable")
                 }finally{episodeFrameSemaphore.release()}
-            }catch(e:CancellationException){throw e}catch(e:Exception){github.zerorooot.nap511.y115.UnifiedLog.event("episode","metadata_failed",error=e)}
+            }catch(e:CancellationException){throw e}catch(e:Exception){github.zerorooot.nap511.y115.UnifiedLog.event("episode","frame_cover_failed",error=e)}
             finally{episodeCoverJobs.remove(pick)}
         }
+    }
+
+    fun saveRenderedEpisodeCover(pick:String,bitmap:android.graphics.Bitmap):Boolean{
+        val entry=videoList.firstOrNull{it.pickCode==pick}?:return false
+        val context=getApplication<Application>()
+        val session=runCatching{github.zerorooot.nap511.y115.SessionGuard.capture()}.getOrNull()?:return false
+        if(github.zerorooot.nap511.y115.EpisodeFrameCache.find(context,entry)!=null)return false
+        viewModelScope.launch {
+            try{
+                val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                    github.zerorooot.nap511.y115.EpisodeFrameCache.save(context,entry,bitmap,session)
+                }
+                session.requireValid()
+                val index=videoList.indexOfFirst{it.pickCode==pick&&it.fileId==entry.fileId}
+                if(saved!=null&&index>=0){
+                    videoList[index]=videoList[index].copy(localCover=saved.absolutePath)
+                    github.zerorooot.nap511.y115.UnifiedLog.event("episode","rendered_cover_saved")
+                }else requestEpisodeCover(pick,true)
+            }catch(e:CancellationException){throw e}catch(e:Exception){
+                github.zerorooot.nap511.y115.UnifiedLog.event("episode","rendered_cover_failed",error=e)
+                requestEpisodeCover(pick,true)
+            }finally{bitmap.recycle()}
+        }
+        return true
     }
 
     fun updateEpisodeProgress(position:Long,duration:Long){
