@@ -2,6 +2,17 @@ package github.zerorooot.nap511.y115
 import org.junit.Assert.*
 import org.junit.Test
 class MagnetRoutePolicyTest {
+    @Test fun replacementCleanupTargetsOnlyOldConfirmedFolders(){
+        fun allowed(oldHash:String="hash",oldCid:String="11",superseded:Boolean=true,submitted:Boolean=true,confirmed:Boolean=true)=
+            MagnetRoutePolicy.mayDeleteReplaced("hash","22",oldHash,oldCid,superseded,submitted,confirmed)
+        assertTrue(allowed())
+        assertFalse(allowed(oldHash="other"))
+        assertFalse(allowed(oldCid="22"))
+        assertFalse(allowed(oldCid="0"))
+        assertFalse(allowed(superseded=false))
+        assertFalse(allowed(submitted=false))
+        assertFalse(allowed(confirmed=false))
+    }
     @Test fun duplicateTaskErrorsAreSpecific(){
         assertTrue(MagnetRoutePolicy.duplicateTaskError("任务添加失败，10008"))
         assertTrue(MagnetRoutePolicy.duplicateTaskError("任务已存在"))

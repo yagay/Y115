@@ -300,7 +300,7 @@ class MagnetActivity : ComponentActivity() {
         activeScanIncomplete=scan.truncated
         entries = scan.files
         applySelection()
-        if(fastFirst && (!cloudLayout.classifyTemp||item.classificationVerified) && entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() &&
+        if(fastFirst && item.oldCleanupKeys.orEmpty().isEmpty() && (!cloudLayout.classifyTemp||item.classificationVerified) && entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() &&
                 MagnetFilter.isVideo(it.file.name,it.file.isVideo==1) }) {
             message="已发现可播放的选中文件，可立即尝试播放；完整清单与任务状态将在后续刷新"
             return
@@ -331,6 +331,16 @@ class MagnetActivity : ComponentActivity() {
                 }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { cloudState = null }
         }
+        var recycled=0
+        if(cloudState?.type==OfflineTaskType.CompletedList&&item.oldCleanupKeys.orEmpty().isNotEmpty()){
+            try{
+                recycled=service.cleanupReplaced(record?:item,allowDelete={
+                    settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!TransferGuard.active(this@MagnetActivity,account)&&!PreviewUse.videoBusy()
+                })
+                record=store.latest(record?:item)?:record
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){UnifiedLog.event("magnet","redownload_old_cleanup_failed",error=e)}
+        }
         val task = cloudState
         val status = when (task?.type) {
             OfflineTaskType.CompletedList -> "云下载完成"
@@ -339,7 +349,9 @@ class MagnetActivity : ComponentActivity() {
             null -> "云任务状态尚未确认"
         }
         message = "$status · 已发现 ${entries.size} 个文件" +
-            if (activeScanIncomplete) "（清单不完整，可刷新）" else ""
+            (if (activeScanIncomplete) "（清单不完整，可刷新）" else "")+
+            (if(recycled>0)" · 已将 $recycled 个旧临时目录移入回收站" else "")+
+            (if(record?.oldCleanupKeys.orEmpty().isNotEmpty())" · 旧文件待核实清理" else "")
     }
     private fun fetchMetadata(link:String) = runTask {
         check(account.isNotBlank() && UserSessionManager.uid==account) { "请先登录115" }
@@ -524,12 +536,12 @@ class MagnetActivity : ComponentActivity() {
         check(unresolvedLink==link && MagnetRoutePolicy.maySubmit(lookupSucceeded,localConflict)){"请先完成已有资源查询"}
         submitRecovered(link,automatic,false)
     }
-    private suspend fun submitRecovered(link:String,automatic:Boolean,force:Boolean){
+    private suspend fun submitRecovered(link:String,automatic:Boolean,force:Boolean,deleteOld:Boolean=false){
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         val budget=cfg.magnetHistoryPages
         historyPages=budget;cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
         if(!force&&openIndexed(MagnetIdentity.hash(link)))return
-        val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,
+        val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,deleteOld=deleteOld,
             resolvedName=cachedTorrent?.takeIf{it.infoHash.equals(MagnetIdentity.hash(link),true)}?.torrentName,onProgress={page,total->
             message="检查云任务 第 $page 页 / "+(if(total>0)minOf(total,budget)else budget)
         },beforeMutation={
@@ -537,7 +549,7 @@ class MagnetActivity : ComponentActivity() {
             check(latest.cloudLayout()==cloudLayout&&latest.magnetHistoryPages==budget){"目录或历史检查设置已变更，请重新查询"}
             check(!automatic||latest.magnetAutoConfirm){"自动确认已关闭"}
             check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未提交"}
-            message="提交云下载；不会删除原有网盘文件"
+            message=if(deleteOld)"提交云下载；新任务完成后核实并清理旧临时文件" else "提交云下载；不会删除原有网盘文件"
         })
         when(result){
             is AutoCloudResult.Existing->showExistingCloud(result.tasks)
@@ -545,9 +557,9 @@ class MagnetActivity : ComponentActivity() {
             is AutoCloudResult.Managed->{unresolvedLink=null;waitForFiles(result.record)}
         }
     }
-    private fun retryDownload(link:String)=runTask{
+    private fun retryDownload(link:String,deleteOld:Boolean)=runTask{
         retryLink=link
-        submitRecovered(link,false,true)
+        submitRecovered(link,false,true,deleteOld)
     }
     private suspend fun waitForFiles(item:PreviewRecord){
         openRecord(item); updateRecords()
@@ -912,11 +924,21 @@ class MagnetActivity : ComponentActivity() {
                 forgetRecord=null
             }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
-        confirmRetry?.let{link->AlertDialog(onDismissRequest={confirmRetry=null},
-            title={Text("完全重新下载？")},
-            text={Text("将忽略本地旧资源并新建独立目录。如果115拒绝重复任务，只清除该Hash已完成或失败的离线任务记录，再重新提交；保留原有网盘文件，不取消正在下载的任务。可能再次消耗配额。")},
-            confirmButton={TextButton(onClick={confirmRetry=null;retryDownload(link)}){Text("重新下载")}},
-            dismissButton={TextButton(onClick={confirmRetry=null}){Text("取消")}})}
+        confirmRetry?.let{link->
+            var deleteOld by remember(link){mutableStateOf(false)}
+            AlertDialog(onDismissRequest={confirmRetry=null},
+                title={Text("完全重新下载？")},
+                text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text("新建独立临时目录；若115拒绝重复任务，仅清除该Hash已结束的离线任务记录。可能再次消耗配额。")
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(checked=deleteOld,onCheckedChange={deleteOld=it})
+                        Text("删除原来的临时文件")
+                    }
+                    Text("勾选后，新下载完成且核对文件无误才将同一磁力的旧临时目录移入回收站。已播放归档、手动保存及无法确认的文件不删除。",style=MaterialTheme.typography.bodySmall)
+                }},
+                confirmButton={TextButton(onClick={confirmRetry=null;retryDownload(link,deleteOld)}){Text("重新下载")}},
+                dismissButton={TextButton(onClick={confirmRetry=null}){Text("取消")}})
+        }
         confirmCloud?.let{link->AlertDialog(onDismissRequest={confirmCloud=null},
             title={Text("新建115云下载任务？")},
             text={Text((if(historyPages==0)"已关闭云端历史检查，可能重复下载。" else "提交前每类最多检查 $historyPages 页，更早任务可能未被发现。")+"可能消耗离线配额。普通磁力需等云端出现视频文件才能尝试播放；不会自动删除原有资源。")},

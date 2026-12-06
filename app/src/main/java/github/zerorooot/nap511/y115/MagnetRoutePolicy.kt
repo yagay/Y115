@@ -21,6 +21,10 @@ object MagnetRoutePolicy {
         !state&&errNo!=0&&error.trim().trimEnd('。','！','!') in setOf("文件不存在","文件夹不存在","目录不存在","该文件不存在","该文件夹不存在","该目录不存在")
     fun duplicateTaskError(message:String):Boolean = Regex("(^|[^0-9])10008([^0-9]|$)").containsMatchIn(message)||
         listOf("任务已存在","任务已经存在","任务重复","重复任务").any{message.contains(it)}
+    /** Cleanup is confined to the exact older folder IDs explicitly selected at retry time. */
+    fun mayDeleteReplaced(newHash:String,newCid:String,oldHash:String,oldCid:String,oldSuperseded:Boolean,oldSubmitted:Boolean,confirmed:Boolean):Boolean =
+        newHash.isNotBlank()&&newHash.equals(oldHash,true)&&newCid!=oldCid&&newCid!="0"&&oldCid!="0"&&
+        DirectoryScope.validId(newCid)&&DirectoryScope.validId(oldCid)&&oldSuperseded&&oldSubmitted&&confirmed
     fun directCloud(cloudFirst:Boolean,autoConfirm:Boolean)=cloudFirst&&autoConfirm
     // User-selected budget per cloud task category. Zero explicitly skips historical discovery.
     const val DEFAULT_HISTORY_PAGES=3

@@ -22,9 +22,12 @@ class TempCategoryWorker @AssistedInject constructor(
         if(!AccountRuntime.awaitReady())return Result.retry()
         val state=settings.settingUiStateFlow.first{it.isLoaded}
         val account=state.uid
-        if(account.isBlank()||state.cookie.isBlank()||!state.magnetClassifyTemp||UserSessionManager.uid!=account)return Result.success()
+        if(account.isBlank()||state.cookie.isBlank()||UserSessionManager.uid!=account)return Result.success()
         val store=PreviewStore(applicationContext)
-        if(store.records(account).none{!it.classificationVerified})return Result.success()
+        val records=store.records(account)
+        val hasCleanup=records.any{!it.superseded&&it.oldCleanupKeys.orEmpty().isNotEmpty()}
+        val hasCategory=state.magnetClassifyTemp&&records.any{!it.classificationVerified}
+        if(!hasCleanup&&!hasCategory)return Result.success()
         suspend fun safe():Boolean{
             val current=settings.settingUiStateFlow.value
             return current.uid==account&&UserSessionManager.uid==account&&current.cloudLayout()==state.cloudLayout()&&
@@ -32,7 +35,9 @@ class TempCategoryWorker @AssistedInject constructor(
         }
         if(!safe())return if(runAttemptCount<3)Result.retry()else Result.success()
         return try{
-            PreviewRepository(repo,store).apply{layout=state.cloudLayout()}.reconcileCategories(account,allowMove={safe()})
+            val service=PreviewRepository(repo,store).apply{layout=state.cloudLayout()}
+            if(hasCleanup)service.cleanupReplacedForAccount(account,allowDelete={safe()})
+            if(hasCategory)service.reconcileCategories(account,allowMove={safe()})
             Result.success()
         }catch(e:CancellationException){throw e}
         catch(e:Exception){UnifiedLog.event("magnet","temp_category_worker_failed",error=e);if(runAttemptCount<3)Result.retry()else Result.success()}

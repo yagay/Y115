@@ -211,11 +211,12 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun prepareAutomatic(account:String,magnet:String,dest:String,
         maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,
         onProgress:(Int,Int)->Unit={_,_->},force:Boolean=false,
-        resolvedName:String?=null,beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
+        resolvedName:String?=null,deleteOld:Boolean=false,beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()){"无效磁力"}
         val previous=store.activeRecords(account).filter{it.hash==hash}
+        val cleanupKeys=if(force&&deleteOld)store.records(account).filter{it.hash==hash&&it.submitted}.map{it.key}.distinct()else emptyList()
         var allMissing=previous.isNotEmpty()
         if(!force)for(item in previous){
             try{
@@ -252,7 +253,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             for(match in matches.filter{it.type!=OfflineTaskType.FailedList}){
                 val candidate=pendingFresh.firstOrNull{it.cid==match.task.wpPathId||it.cid==match.task.fileId}?:continue
                 if(owned(candidate)){
-                    val recovered=candidate.copy(submitted=true,superseded=false,touched=System.currentTimeMillis())
+                    val recovered=candidate.copy(submitted=true,superseded=false,touched=System.currentTimeMillis(),oldCleanupKeys=cleanupKeys.filterNot{it==candidate.key})
                     store.replaceActive(recovered)
                     UnifiedLog.event("magnet","redownload_pending_recovered")
                     return@withLock AutoCloudResult.Managed(recovered,false)
@@ -265,13 +266,18 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val knownName=resolvedName?.takeIf{it.isNotBlank()}
             ?: matches.mapNotNull{it.task.name.takeIf{n->n.isNotBlank()}}.distinct().singleOrNull()
             ?: previous.firstNotNullOfOrNull{it.magnetName?.takeIf{n->n.isNotBlank()}}
-        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty(),resolvedName=knownName,redownload=force,onProgress=onProgress)
+        if(cleanupKeys.isNotEmpty())for(match in matches.filter{it.type==OfflineTaskType.CompletedList&&it.task.status==2}){
+            for(old in store.records(account).filter{it.key in cleanupKeys&&(it.cid==match.task.wpPathId||it.cid==match.task.fileId)}){
+                if(owned(old))store.markCompleted(old)
+            }
+        }
+        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty(),resolvedName=knownName,redownload=force,onProgress=onProgress,oldCleanupKeys=cleanupKeys)
         AutoCloudResult.Managed(record,true)
     }
     suspend fun prepare(account:String,magnet:String,dest:String):PreviewRecord=submitLock.withLock{
         prepareLocked(account,magnet,dest)
     }
-    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null,redownload:Boolean=false,onProgress:(Int,Int)->Unit={_,_->}):PreviewRecord {
+    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null,redownload:Boolean=false,onProgress:(Int,Int)->Unit={_,_->},oldCleanupKeys:List<String> = emptyList()):PreviewRecord {
         val session=SessionGuard.capture(account)
         require(DirectoryScope.validId(dest)){"无效目标目录"}
         check(store.playedRoot(account)?.cid!=dest){"请勿把临时下载目标设置为已播放文件夹"}
@@ -298,7 +304,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(folder.state && DirectoryScope.childFolder(parent,folder.cid,parent)) { "无法创建独立临时目录" }
         val time = System.currentTimeMillis()
         val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, parent, name, time, time,magnetName=magnetName,
-            superseded=replace,freshDownload=redownload)
+            superseded=replace,freshDownload=redownload,oldCleanupKeys=oldCleanupKeys)
         // Journal the destination, but keep the previous active record until the new task is accepted.
         store.put(record)
         beforeMutation()
@@ -784,6 +790,71 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(latest.completedProof)return true
         val state = taskState(latest,listOf(OfflineTaskType.CompletedList),20)
         return state?.task?.status == 2
+    }
+    /** Explicit retry cleanup: only after the new task is complete and has a real readable file list.
+     * No archive, manual-save, arbitrary hash match, or currently downloading folder is a target.
+     */
+    suspend fun cleanupReplaced(item:PreviewRecord,allowDelete:suspend ()->Boolean={true}):Int=submitLock.withLock{
+        val current=store.latest(item)?:return@withLock 0
+        val keys=current.oldCleanupKeys.orEmpty()
+        if(keys.isEmpty()||current.superseded||!current.freshDownload||!current.submitted||
+            !allowDelete()||PreviewUse.videoBusy())return@withLock 0
+        val session=SessionGuard.capture(current.account)
+        if(!owned(current)||!finished(current))return@withLock 0
+        val newScan=scan(current)
+        if(newScan.truncated||newScan.files.none{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()})return@withLock 0
+        val temp=existingManagedFolder(current.account,CloudFolder.TEMP)?:return@withLock 0
+        val copies=newScan.files.groupBy{it.path}
+        val newIds=newScan.files.map{it.file.fileId}.toSet()
+        var deleted=0
+        for(key in keys){
+            if(!allowDelete()||PreviewUse.videoBusy())break
+            val old=store.records(current.account).firstOrNull{it.key==key}
+            if(old==null){store.finishOldCleanup(current,key);continue}
+            if(!MagnetRoutePolicy.mayDeleteReplaced(current.hash,current.cid,old.hash,old.cid,old.superseded,old.submitted,true))continue
+            if(store.pendingPlayed(current.account).any{it.recordKey==old.key})continue
+            try{
+                if(!owned(old)){
+                    if(confirmedMissing(old)){store.remove(old);store.finishOldCleanup(current,key)}
+                    continue
+                }
+                if(!finished(old))continue
+                val page=repo.getFiles(cid=old.cid,limit=1,fcMix=1)
+                session.requireValid()
+                val last=page.path.lastOrNull()
+                if(last==null||!page.isSuccess||!DirectoryScope.matches(old.cid,page.cid,last.cid)||
+                    last.name!=old.name||last.pid!=old.parent||page.path.none{it.cid==temp}||
+                    page.path.any{it.cid==current.cid})continue
+                val oldScan=scan(old)
+                // An added/unmatched file is not a proven duplicate. Leave that folder untouched.
+                if(oldScan.truncated||oldScan.files.any{entry->
+                    entry.file.fileId in newIds||copies[entry.path].orEmpty().none{copy->
+                        copy.file.size==entry.file.size&&copy.file.fileId!=entry.file.fileId&&
+                            (entry.file.sha1.isBlank()||copy.file.sha1.isBlank()||entry.file.sha1.equals(copy.file.sha1,true))
+                    }
+                }){UnifiedLog.event("magnet","redownload_old_files_unmatched");continue}
+                if(!allowDelete()||PreviewUse.videoBusy()||!owned(old)||!owned(current)||
+                    store.pendingPlayed(current.account).any{it.recordKey==old.key})continue
+                session.requireValid()
+                val result=repo.delete(old.parent,old.cid)
+                session.requireValid()
+                if(result.state){
+                    store.remove(old);store.finishOldCleanup(current,key);deleted++
+                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(old.parent)
+                    UnifiedLog.event("magnet","redownload_old_folder_recycled")
+                }else UnifiedLog.event("magnet","redownload_old_folder_delete_failed")
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){UnifiedLog.event("magnet","redownload_old_cleanup_failed",error=e)}
+        }
+        deleted
+    }
+    suspend fun cleanupReplacedForAccount(account:String,allowDelete:suspend ()->Boolean={true}):Int{
+        var count=0
+        for(item in store.activeRecords(account).filter{it.oldCleanupKeys.orEmpty().isNotEmpty()}){
+            if(!allowDelete())break
+            count+=cleanupReplaced(item,allowDelete)
+        }
+        return count
     }
     suspend fun cleanupEmpty(record:PreviewRecord):Boolean=submitLock.withLock{
         if(PreviewUse.busy()||store.pendingPlayed(record.account).any{it.recordKey==record.key})return@withLock false
