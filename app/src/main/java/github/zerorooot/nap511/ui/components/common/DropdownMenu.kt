@@ -68,6 +68,7 @@ enum class MenuItemAction(
     RENAME_FILE("重新命名", Icons.Outlined.Edit),
     FILE_INFO("文件信息", Icons.Outlined.Info),
     OFFLINE_CID("设为离线", Icons.Outlined.DownloadForOffline),
+    CLASSIFY_FOLDER("分类", Icons.Outlined.AutoFixHigh),
     UNZIP_FILE("解压文件", Icons.Outlined.FolderZip),
     FORCE_OPEN("强行打开", Icons.AutoMirrored.Outlined.OpenInNew),
     ARIA2_DOWNLOAD("下载文件", Icons.Outlined.Download),
@@ -197,11 +198,13 @@ fun FileMoreMenu(
 fun FolderMoreMenu(
     isPinned: Boolean = false,
     isStar: Boolean = false,
+    canClassify: Boolean = false,
     onClick: (MenuItemAction, Int) -> Unit
 ) {
-    val listOf = listOf(
+    val listOf = listOfNotNull(
         MenuItemAction.CUT_FILE,
         MenuItemAction.RENAME_FILE,
+        if (canClassify) MenuItemAction.CLASSIFY_FOLDER else null,
         MenuItemAction.OFFLINE_CID,
         MenuItemAction.FILE_INFO,
         if (isPinned) MenuItemAction.UN_TOP_FILE else MenuItemAction.TOP_FILE,
