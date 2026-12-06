@@ -9,6 +9,9 @@ import github.zerorooot.nap511.y115.DirectoryRequestGuard
 import kotlinx.coroutines.CancellationException
 import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.content.Intent
 import android.content.res.Configuration
 import android.provider.Settings
@@ -416,6 +419,57 @@ fun FileScreen(
             }},confirmButton={TextButton(enabled=!categoryBusy,onClick={categoryFolder=null}){Text("取消")}})
     }
 
+    var magnetInfoFile by remember(settingUiState.uid){mutableStateOf<FileBean?>(null)}
+    var magnetInfoRows by remember(settingUiState.uid){mutableStateOf<List<PreviewStore.ReverseMagnet>>(emptyList())}
+    var magnetInfoBusy by remember(settingUiState.uid){mutableStateOf(false)}
+    var magnetInfoMessage by remember(settingUiState.uid){mutableStateOf("")}
+    fun showMagnetInfo(bean:FileBean,history:Boolean=false){
+        if(magnetInfoBusy)return
+        val cfg=fileViewModel.settingUiStateFlow.value
+        if(cfg.uid.isBlank())return
+        magnetInfoFile=bean
+        if(!history)magnetInfoRows=emptyList()
+        magnetInfoMessage=""
+        magnetInfoBusy=true
+        scope.launch{
+            try{
+                val id=if(bean.isFolder)bean.categoryId else bean.fileId
+                val rows=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                    val store=PreviewStore(context)
+                    if(history)PreviewRepository(fileViewModel.fileRepository,store).findReverseMagnetHistory(
+                        cfg.uid,id,bean.isFolder,bean.pickCode,maxPages=3)
+                    else store.reverseMagnets(cfg.uid,id,bean.isFolder,bean.pickCode)
+                }
+                if(fileViewModel.settingUiStateFlow.value.uid==cfg.uid){
+                    magnetInfoRows=rows
+                    magnetInfoMessage=if(rows.isEmpty())if(history)"最近3页未找到对应磁力" else "本地没有对应磁力记录" else ""
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){magnetInfoMessage=e.message?:"磁力查询失败"}
+            finally{magnetInfoBusy=false}
+        }
+    }
+    magnetInfoFile?.let{bean->
+        AlertDialog(onDismissRequest={if(!magnetInfoBusy)magnetInfoFile=null},title={Text("磁力信息")},
+            text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){
+                Text(bean.name)
+                if(magnetInfoBusy)Text("正在查询…")
+                if(magnetInfoMessage.isNotBlank())Text(magnetInfoMessage)
+                if(magnetInfoRows.size>1)Text("发现多个关联磁力，请分别核对。")
+                for(row in magnetInfoRows){
+                    Text(row.name?:"未保存原始名称")
+                    Text("Hash: "+row.hash,style=MaterialTheme.typography.bodySmall)
+                    Text("分类："+(row.category?:"待确认"),style=MaterialTheme.typography.bodySmall)
+                    TextButton(onClick={row.link.copy(context);toastProvider.showToast("已复制磁力链接")}){
+                        Text(if(row.original)"复制原始磁力" else "复制 Hash 磁力")
+                    }
+                }
+                Text("本地历史关联不代表文件仍然可用。",style=MaterialTheme.typography.bodySmall)
+                TextButton(enabled=!magnetInfoBusy,onClick={showMagnetInfo(bean,true)}){Text("查询云下载历史（最多3页）")}
+                if(canClassify(bean))TextButton(enabled=!magnetInfoBusy,onClick={magnetInfoFile=null;classifyFolder(bean)}){Text("自动分类")}
+            }},confirmButton={TextButton(enabled=!magnetInfoBusy,onClick={magnetInfoFile=null}){Text("关闭")}})
+    }
+
     fun myAppBarOnClick(action: AppBarAction) {
         when (action) {
             TopBarAction.BACK -> {
@@ -624,6 +678,7 @@ fun FileScreen(
             onForceOpen = { showForceOpenDialogBean = it },
             canClassify = ::canClassify,
             onClassify = { classifyFolder(it) },
+            onMagnetInfo = { showMagnetInfo(it) },
             onLoadImage = { fileBean ->
                 fileViewModel.getImage(fileBean)
             })
