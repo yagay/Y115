@@ -148,6 +148,21 @@ class PreviewStore(context: Context) {
         putBatchReceipts(account,listOf(current.copy(resourceId=id,outcome=BatchSubmitOutcome.ACCEPTED)))
         true
     }
+    // User overrides are distinct from positive filename evidence and survive moves.
+    fun manualCategory(account:String,cid:String,hash:String?=null):String?=synchronized(lock){
+        val byFolder=prefs.getString("manual_category_cid_${account}_$cid",null)
+        byFolder?:hash?.takeIf{it.matches(Regex("[0-9a-fA-F]{40}"))}?.let{
+            prefs.getString("manual_category_hash_${account}_${it.lowercase(java.util.Locale.ROOT)}",null)
+        }
+    }
+    fun setManualCategory(account:String,cid:String,hash:String?,category:String)=synchronized(lock){
+        require(category==TempCategoryPolicy.LTX||category==TempCategoryPolicy.OTHER)
+        val editor=prefs.edit().putString("manual_category_cid_${account}_$cid",category)
+        hash?.takeIf{it.matches(Regex("[0-9a-fA-F]{40}"))}?.let{
+            editor.putString("manual_category_hash_${account}_${it.lowercase(java.util.Locale.ROOT)}",category)
+        }
+        check(editor.commit()){"手动分类保存失败"}
+    }
     fun categoryScanStamp(item:PreviewRecord):String?=prefs.getString("category_scan_"+item.account+"_"+item.key,null)
     fun rememberCategoryScan(item:PreviewRecord,stamp:String){prefs.edit().putString("category_scan_"+item.account+"_"+item.key,stamp).apply()}
     fun autoCategoryRepair(account:String)=prefs.getBoolean("category_repair_auto_$account",false)
