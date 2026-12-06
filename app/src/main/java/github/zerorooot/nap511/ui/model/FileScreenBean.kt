@@ -309,7 +309,9 @@ data class FileItemActions(
     val onSetOfflineCid: (FileBean) -> Unit,
     val onAria2Download: (FileBean) -> Unit,
     val onForceOpen: (FileBean) -> Unit,
-    val onLoadImage: ((FileBean) -> Unit)? = null
+    val onLoadImage: ((FileBean) -> Unit)? = null,
+    val canClassify: (FileBean) -> Boolean = { false },
+    val onClassify: (FileBean) -> Unit = {}
 )
 
 /**
