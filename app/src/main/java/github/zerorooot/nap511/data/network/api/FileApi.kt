@@ -45,6 +45,21 @@ interface FileApi {
         @Query("fc_mix") fcMix: Int = 0,
     ): FilesBean
 
+    // Alternate native directory listing, used only for missing thumbnail metadata.
+    @GET("https://aps.115.com/natsort/files.php")
+    suspend fun nativeThumbnailDirectory(
+        @Query("cid") cid:String,
+        @Query("limit") limit:Int=200,
+        @Query("offset") offset:Int=0,
+        @Query("aid") aid:Int=1,
+        @Query("show_dir") showDir:Int=1,
+        @Query("o") order:String="file_name",
+        @Query("asc") asc:Int=1,
+        @Query("natsort") naturalSort:Int=1,
+        @Query("fc_mix") fcMix:Int=1,
+        @Query("format") format:String="json"
+    ):JsonObject
+
     @GET("category/get")
     suspend fun getFileInfo(@Query("cid") cid: String): FileInfo
 

@@ -222,7 +222,10 @@ fun FileThumbnail(
     contentDescription: String = "Thumbnail",
     onLoadSuccess: (() -> Unit)? = null,
     onLoadError: (() -> Unit)? = null,
+    pickCode: String = "",
+    parentCid: String = "",
 ) {
+    val nativeThumb = rememberNativeThumbnail(thumbUrl,cacheKey,pickCode,parentCid,isVideo)
     Box(
         modifier = modifier
             .size(52.dp)
@@ -230,7 +233,7 @@ fun FileThumbnail(
             .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)),
         contentAlignment = Alignment.Center
     ) {
-        if (thumbUrl.isEmpty()) {
+        if (nativeThumb.isEmpty()) {
             Image(
                 painter = painterResource(iconRes),
                 contentDescription = contentDescription,
@@ -240,7 +243,7 @@ fun FileThumbnail(
         } else {
             val context = LocalContext.current
             val imageLoader = context.imageLoader
-            val imageData = getCoilCacheUrl(imageLoader, cacheKey) ?: thumbUrl
+            val imageData = getCoilCacheUrl(imageLoader, cacheKey) ?: nativeThumb
 
             AsyncImage(
                 model = ImageRequest.Builder(context)

@@ -65,11 +65,13 @@ fun ImageCellItem(
     val image = fileBean.fileIco
     var name by rememberFileDisplayName(fileBean)
     val hdUrl = imageBean?.url
-    val isHdLoaded = isImageHdPreview && !hdUrl.isNullOrEmpty()
+    val isHdLoaded = fileBean.isVideo != 1 && isImageHdPreview && !hdUrl.isNullOrEmpty()
     val cacheKey = fileBean.fileId.ifEmpty { fileBean.pickCode.ifEmpty { name } }
     val isStar = fileBean.isStar
     val isTop = fileBean.isPinned
     val isVideo = fileBean.isVideo == 1
+    val nativeThumb = rememberNativeThumbnail(fileBean.photoThumb,fileBean.fileId,fileBean.pickCode,
+        fileBean.categoryId.ifBlank { fileBean.parentId },isVideo)
     val playLong = fileBean.playLongString
     val playProgress = if (fileBean.playLong > 0 && fileBean.currentPlayTime > 0) {
         (fileBean.currentPlayTime.toFloat() / fileBean.playLong.toFloat()).coerceIn(0f, 1f)
@@ -77,7 +79,7 @@ fun ImageCellItem(
 
     // 开启高清模式且 photoThumb 非空且未缓存过 ImageBean 时发起请求；
     // 将 fileBean.photoThumb 纳入 Key，确保此前请求失败（imageBean 仍为 null）并在下拉刷新获取新缩略图后能重新触发请求
-    if (isImageHdPreview && fileBean.photoThumb.isNotEmpty() && imageBean == null) {
+    if (!isVideo && isImageHdPreview && fileBean.photoThumb.isNotEmpty() && imageBean == null) {
         LaunchedEffect(fileBean.pickCode, fileBean.photoThumb) {
             itemActions.onLoadImage?.invoke(fileBean)
         }
@@ -109,7 +111,7 @@ fun ImageCellItem(
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)),
                 contentAlignment = Alignment.Center
             ) {
-                if (fileBean.photoThumb.isEmpty()) {
+                if (nativeThumb.isEmpty()) {
                     // 无缩略图：居中显示文件图标
                     Image(
                         painter = painterResource(image),
@@ -122,7 +124,7 @@ fun ImageCellItem(
                 } else {
                     val context = LocalContext.current
                     val coilCacheKey = if (isHdLoaded) fileBean.pickCode else fileBean.fileId
-                    val targetUrl = if (isHdLoaded) hdUrl else fileBean.photoThumb
+                    val targetUrl = if (isHdLoaded) hdUrl else nativeThumb
 
                     val imageRequestBuilder = ImageRequest.Builder(context)
                         .data(targetUrl)
@@ -163,7 +165,7 @@ fun ImageCellItem(
                             }
                         },
                         onError = { errorState ->
-                            name = EXPIRED_IMAGE_TIP
+                            if (!isVideo) name = EXPIRED_IMAGE_TIP
                             XLog.e(
                                 "ImageCellItem [图片加载失败] name=${fileBean.name}, isLoaded=$isHdLoaded, url=$targetUrl, error=${errorState.result.throwable.message}"
                             )

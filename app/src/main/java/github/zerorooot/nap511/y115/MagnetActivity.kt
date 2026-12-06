@@ -1090,6 +1090,7 @@ class MagnetActivity : ComponentActivity() {
                                     iconRes=if(video)github.zerorooot.nap511.R.drawable.ic_episode_video else file.fileIco,
                                     modifier=Modifier.width(76.dp).height(48.dp),
                                     thumbUrl=file.photoThumb,cacheKey=file.fileId,
+                                    pickCode=file.pickCode,parentCid=entry.parent,
                                     isVideo=video,isStar=file.isStar,
                                     videoDuration=file.playLongString.ifBlank{file.playLong.toLong().takeIf{it>0}?.let{ThumbnailPresentation.clock(it)}.orEmpty()},
                                     playProgress=ThumbnailPresentation.progress(file.currentPlayTime.toLong(),file.playLong.toLong()))
