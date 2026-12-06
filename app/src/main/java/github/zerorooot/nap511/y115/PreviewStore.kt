@@ -156,24 +156,28 @@ class PreviewStore(context: Context) {
         val records=records(account)
         val receipts=batchReceipts(account).filter{it.outcome!=BatchSubmitOutcome.REJECTED}
         val historical=index.reverseTasks(account,id)
+        val cached=index.cloudHistory(account,resource=id,completedOnly=true).filter{it.task.status==2&&receipts.none{r->r.root==id}}
         val queue=MagnetParseQueue(app)
         val items=queue.items(account)
         val hashes=buildSet<String>{
             addAll(index.reverseHashes(account,id,isFolder,pickCode))
             historical.forEach{add(it.hash)}
+            cached.forEach{add(it.task.infoHash.lowercase(java.util.Locale.ROOT))}
             if(isFolder)records.filter{it.cid==id&&it.submitted}.forEach{add(it.hash)}
             receipts.filter{it.resourceId==id||isFolder&&it.root==id}.forEach{add(it.hash)}
         }.filter{it.matches(Regex("[0-9a-f]{40}"))}.sorted()
         return hashes.map{hash->
             val record=records.firstOrNull{it.hash==hash&&it.magnetName!=null}
             val item=items.firstOrNull{it.hash==hash&&MagnetIdentity.hash(it.link)==hash}
+            val cachedTask=cached.firstOrNull{it.task.infoHash.equals(hash,true)}?.task?:index.cloudHistory(account,hash=hash).firstOrNull()?.task
             val title=MagnetTitlePolicy.choose(hash,queue.cachedTitle(account,hash),
-                cloud=historical.firstOrNull{it.hash==hash}?.name,
+                cloud=cachedTask?.name?:historical.firstOrNull{it.hash==hash}?.name,
                 link=record?.magnetName?:item?.let{MagnetIdentity.displayName(it.link)})
             val name=title.name.takeIf{title.rank>MagnetTitlePolicy.FALLBACK}
             val category=manualCategory(account,id,hash)?:if(index.hasLtx(account,hash)||
                 records.any{it.hash==hash&&it.observedLtx}||name?.contains("LTX",true)==true)TempCategoryPolicy.LTX else null
-            ReverseMagnet(hash,name,item?.link?:"magnet:?xt=urn:btih:$hash",item!=null,category)
+            val original=item?.link?:cachedTask?.url?.takeIf{MagnetIdentity.hash(it)==hash}
+            ReverseMagnet(hash,name,original?:"magnet:?xt=urn:btih:$hash",original!=null,category)
         }
     }
     // User overrides are distinct from positive filename evidence and survive moves.
