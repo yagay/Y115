@@ -523,25 +523,20 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(state.type!=OfflineTaskType.CompletedList||task.status!=2||!task.infoHash.equals(current.hash,true)||
             (task.wpPathId!=current.cid&&task.fileId!=current.cid)||!current.name.startsWith("Y115-preview-"))return@withLock current
         val session=SessionGuard.capture(current.account)
-        val temp=existingManagedFolder(current.account,CloudFolder.TEMP)?:return@withLock current
-        // Verify the actual folder and its current ancestor. Do not adopt manually moved files.
-        val page=repo.getFiles(cid=current.cid,limit=1,fcMix=1)
+        // Read one page of the exact completed directory; the breadcrumb proves ancestry.
+        val page=repo.getFiles(cid=current.cid,limit=200,fcMix=1)
         session.requireValid()
         val last=page.path.lastOrNull()
         if(last==null||!page.isSuccess||!DirectoryScope.matches(current.cid,page.cid,last.cid)||last.name!=current.name)return@withLock current
         val actual=last.pid
         if(actual!=current.parent&&actual!=current.pendingCategoryParent)return@withLock current
-        if(actual!=temp){
-            val parentPage=repo.getFiles(cid=actual,limit=1,fcMix=1)
-            session.requireValid()
-            val parent=parentPage.path.lastOrNull()
-            if(parent==null||!parentPage.isSuccess||!DirectoryScope.matches(actual,parentPage.cid,parent.cid)||
-                parent.pid!=temp||parent.name !in TempCategoryPolicy.categories)return@withLock current
-        }
-        if(!containsFolder(session,actual,current.cid,current.name))return@withLock current
-        val listing=scan?.takeUnless{it.truncated}
-        // The explicit open may supply file evidence; never recursively rescan here.
-        val category=store.manualCategory(current.account,current.cid,current.hash)?:if(HistoryCategoryPolicy.positive(current,task,current.hash in store.index.ltxHashes(current.account))||scan?.files?.any{it.path.contains("LTX",true)}==true)TempCategoryPolicy.LTX else TempCategoryPolicy.completedCategory(task.name,listing?.files?.map{it.path}.orEmpty(),listing?.truncated==false)
+        val temp=page.path.firstOrNull{entry->entry.name==layout.temp&&page.path.any{root->root.cid==entry.pid&&root.name==layout.root&&root.pid=="0"}}?:return@withLock current
+        if(actual!=temp.cid&&page.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return@withLock current
+        val names=page.fileBeanList.map{it.name}+scan?.files.orEmpty().map{it.path}
+        val complete=scan?.truncated==false||(page.count>0&&page.count<=page.fileBeanList.size&&page.fileBeanList.none{it.fileId.isBlank()})
+        val positive=HistoryCategoryPolicy.positive(current,task,current.hash in store.index.ltxHashes(current.account))||names.any{it.contains("LTX",true)}
+        if(positive)store.index.recordLtx(current.account,current.hash,listOf(task.name)+names+listOfNotNull(current.magnetName))
+        val category=store.manualCategory(current.account,current.cid,current.hash)?:if(positive)TempCategoryPolicy.LTX else TempCategoryPolicy.completedCategory(task.name,names,complete)
             ?:return@withLock current
         val target=cloud.tempCategory(current.account,layout,category)
         session.requireValid()
@@ -550,7 +545,6 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             UnifiedLog.event("magnet","temp_category_verified_"+if(category==TempCategoryPolicy.LTX)"ltx" else "other")
             return@withLock store.categoryUpdate(current,actual,true,task.name,null)
         }
-        if(directEntries(session,target.cid).any{it.name.equals(current.name,true)})return@withLock current
         if(!allowMove()||PreviewUse.videoBusy())return@withLock current
         // Journal target before issuing the move, so an interrupted response can be recovered by CID.
         store.categoryUpdate(current,current.parent,false,task.name,target.cid)
@@ -589,6 +583,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val actual=last.pid
         check(actual==temp.cid||ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){"仅支持临时目录下的任务文件夹"}
         val record=store.activeRecords(account).firstOrNull{it.cid==cid&&it.name==name}
+        val batchMembers=store.batchReceipts(account).filter{it.root==cid&&it.outcome!=BatchSubmitOutcome.REJECTED}
+        check(batchMembers.size<=1){"共用批次目录包含多个磁力，请勿整体分类"}
         val selected=category?:store.manualCategory(account,cid,record?.hash)?:run{
             val hash=record?.hash.orEmpty()
             val title=record?.magnetName?.let{MagnetTitlePolicy.valid(hash,it)}
