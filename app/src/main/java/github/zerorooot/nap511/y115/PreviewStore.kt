@@ -6,7 +6,7 @@ import com.google.gson.reflect.TypeToken
 import java.util.concurrent.atomic.AtomicInteger
 
 data class PreviewRecord(val account: String, val key: String, val hash: String, val cid: String,
-    val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false,val superseded:Boolean=false,val magnetName:String?=null)
+    val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false,val superseded:Boolean=false,val magnetName:String?=null,val classificationVerified:Boolean=false,val pendingCategoryParent:String?=null)
 
 data class PlayedPending(val recordKey:String,val fileId:String,val pickCode:String)
 data class PlayedRoot(val cid:String,val name:String,val parent:String?=null)
@@ -44,8 +44,23 @@ class PreviewStore(context: Context) {
         check(prefs.edit().putString("records",gson.toJson(list)).commit()){"历史记录替换失败"}
     }
     fun put(item: PreviewRecord) = synchronized(lock) {
-        val list = read().filterNot { it.account == item.account && it.cid == item.cid } + item
+        val old=read()
+        val current=old.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}
+        // A playback/refresh touch must never overwrite a verified cloud folder relocation.
+        val merged=current?.let{item.copy(parent=it.parent,magnetName=it.magnetName?:item.magnetName,
+            classificationVerified=it.classificationVerified,pendingCategoryParent=it.pendingCategoryParent,
+            submitted=it.submitted||item.submitted,superseded=it.superseded)}?:item
+        val list = old.filterNot { it.account == item.account && it.cid == item.cid } + merged
         check(prefs.edit().putString("records", gson.toJson(list)).commit()) { "临时目录记录保存失败" }
+    }
+    fun latest(item:PreviewRecord):PreviewRecord?=records(item.account).firstOrNull{it.key==item.key&&it.cid==item.cid}
+    fun categoryUpdate(item:PreviewRecord,parent:String,verified:Boolean,taskName:String?,pending:String?):PreviewRecord=synchronized(lock){
+        val all=read()
+        val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:error("临时任务记录已不存在")
+        val updated=current.copy(parent=parent,classificationVerified=verified,pendingCategoryParent=pending,
+            magnetName=taskName?.takeIf{it.isNotBlank()}?:current.magnetName,submitted=true)
+        check(prefs.edit().putString("records",gson.toJson(all.filterNot{it.account==item.account&&it.cid==item.cid}+updated)).commit()){"分类记录保存失败"}
+        updated
     }
     fun remove(item: PreviewRecord) = synchronized(lock) {
         prefs.edit().putString("records", gson.toJson(read().filterNot { it.account == item.account && it.cid == item.cid })).commit()

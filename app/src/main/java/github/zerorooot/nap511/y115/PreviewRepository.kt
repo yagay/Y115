@@ -295,6 +295,97 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(result.first) { result.second }
         return record.copy(submitted = true).also(store::put)
     }
+    /** Reclassify only completed, app-owned tasks. Move the whole directory to preserve all file IDs. */
+    suspend fun reconcileCompletedCategory(item:PreviewRecord,state:PreviewTaskState,scan:PreviewScan?=null,
+        allowMove:suspend ()->Boolean={true}):PreviewRecord=submitLock.withLock{
+        val current=store.latest(item)?:return@withLock item
+        if(!layout.classifyTemp||current.classificationVerified||!allowMove()||PreviewUse.videoBusy())return@withLock current
+        val task=state.task
+        if(state.type!=OfflineTaskType.CompletedList||task.status!=2||!task.infoHash.equals(current.hash,true)||
+            (task.wpPathId!=current.cid&&task.fileId!=current.cid)||!current.name.startsWith("Y115-preview-"))return@withLock current
+        val session=SessionGuard.capture(current.account)
+        val temp=existingManagedFolder(current.account,CloudFolder.TEMP)?:return@withLock current
+        // Verify the actual folder and its current ancestor. Do not adopt manually moved files.
+        val page=repo.getFiles(cid=current.cid,limit=1,fcMix=1)
+        session.requireValid()
+        val last=page.path.lastOrNull()
+        if(!page.isSuccess||!DirectoryScope.matches(current.cid,page.cid,last?.cid)||last?.name!=current.name)return@withLock current
+        val actual=last.pid
+        if(actual!=current.parent&&actual!=current.pendingCategoryParent)return@withLock current
+        if(actual!=temp){
+            val parentPage=repo.getFiles(cid=actual,limit=1,fcMix=1)
+            session.requireValid()
+            val parent=parentPage.path.lastOrNull()
+            if(!parentPage.isSuccess||!DirectoryScope.matches(actual,parentPage.cid,parent?.cid)||
+                parent?.pid!=temp||parent.name !in TempCategoryPolicy.categories)return@withLock current
+        }
+        if(!containsFolder(session,actual,current.cid,current.name))return@withLock current
+        val listing=if(task.name.contains("LTX",ignoreCase=true))null else
+            scan?.takeUnless{it.truncated}?:scanDirectory(current.account,current.cid,actual,null)
+        val category=TempCategoryPolicy.completedCategory(task.name,listing?.files?.map{it.path}.orEmpty(),listing?.truncated==false)
+            ?:return@withLock current
+        val target=cloud.tempCategory(current.account,layout,category)
+        session.requireValid()
+        if(!allowMove()||PreviewUse.videoBusy())return@withLock current
+        if(target.cid==actual){
+            UnifiedLog.event("magnet","temp_category_verified_"+if(category==TempCategoryPolicy.LTX)"ltx" else "other")
+            return@withLock store.categoryUpdate(current,actual,true,task.name,null)
+        }
+        if(directEntries(session,target.cid).any{it.name.equals(current.name,true)})return@withLock current
+        if(!allowMove()||PreviewUse.videoBusy())return@withLock current
+        // Journal target before issuing the move, so an interrupted response can be recovered by CID.
+        store.categoryUpdate(current,current.parent,false,task.name,target.cid)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
+            session.requireValid()
+            val result=repo.move(mapOf("pid" to target.cid,"fid[0]" to current.cid))
+            session.requireValid()
+            if(!result.state)UnifiedLog.event("magnet","temp_category_move_response_unconfirmed")
+            val verified=repo.getFiles(cid=current.cid,limit=1,fcMix=1)
+            session.requireValid()
+            val path=verified.path.lastOrNull()
+            if(!verified.isSuccess||!DirectoryScope.matches(current.cid,verified.cid,path?.cid)||
+                path?.name!=current.name||path.pid!=target.cid){
+                UnifiedLog.event("magnet","temp_category_move_unconfirmed")
+                return@withContext store.latest(current)?:current
+            }
+            val updated=store.categoryUpdate(current,target.cid,true,task.name,null)
+            github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(actual)
+            github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target.cid)
+            UnifiedLog.event("magnet","temp_category_moved_"+if(category==TempCategoryPolicy.LTX)"ltx" else "other")
+            updated
+        }
+    }
+    /** Batch history lookup once per page, not one full history scan per temporary folder. */
+    suspend fun reconcileCategories(account:String,maxPages:Int=20,allowMove:suspend ()->Boolean={true}):Int{
+        if(!layout.classifyTemp||!allowMove())return 0
+        val pending=store.records(account).filter{!it.classificationVerified}.associateBy{it.cid}.toMutableMap()
+        if(pending.isEmpty())return 0
+        val session=SessionGuard.capture(account)
+        val sign=repo.getOfflineSign().sign
+        session.requireValid()
+        if(sign.isBlank())return 0
+        var corrected=0
+        val seen=mutableSetOf<List<String>>()
+        for(page in 1..maxPages.coerceIn(1,20)){
+            if(pending.isEmpty()||!allowMove())break
+            val result=repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
+            session.requireValid()
+            if(!result.state||result.tasks.isEmpty())break
+            if(!seen.add(result.tasks.map{it.infoHash+":"+it.wpPathId+":"+it.fileId}))break
+            for(task in result.tasks){
+                if(!allowMove())return corrected
+                val item=listOf(task.wpPathId,task.fileId).firstNotNullOfOrNull{cid->pending[cid]?.takeIf{it.hash.equals(task.infoHash,true)}}?:continue
+                try{
+                    val updated=reconcileCompletedCategory(item,PreviewTaskState(task,OfflineTaskType.CompletedList,page),allowMove=allowMove)
+                    if(updated.classificationVerified){pending.remove(item.cid);corrected++}
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){UnifiedLog.event("magnet","temp_category_recheck_failed",error=e)}
+            }
+            if(MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size))break
+        }
+        UnifiedLog.event("magnet","temp_category_recheck_count",code=corrected)
+        return corrected
+    }
     suspend fun scan(record: PreviewRecord, stopWhen:((PreviewEntry)->Boolean)?=null): PreviewScan {
         check(DirectoryScope.childFolder(record.parent,record.cid,record.parent)) { "临时目录无效" }
         val epoch=MagnetIndex.epoch()

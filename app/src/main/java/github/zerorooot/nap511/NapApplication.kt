@@ -109,6 +109,7 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
                 } finally {runtime.ready.value=true
                     github.zerorooot.nap511.y115.UnifiedLog.event("account",if(runtime.startupError.value)"startup_error" else "ready")
                     if(!runtime.startupError.value && UserSessionManager.uid.isNotBlank()) runCatching {
+                        github.zerorooot.nap511.y115.TempCategoryWorker.schedule(this@NapApplication,immediate=true)
                         val index=github.zerorooot.nap511.y115.MagnetIndex.get(this@NapApplication)
                         if(index.enabled()) github.zerorooot.nap511.y115.MagnetIndexWorker.schedule(this@NapApplication,
                             immediate=System.currentTimeMillis()-index.lastAttempt(UserSessionManager.uid)>6L*60*60*1000)

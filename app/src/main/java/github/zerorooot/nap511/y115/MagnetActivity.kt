@@ -221,6 +221,7 @@ class MagnetActivity : ComponentActivity() {
     override fun onDestroy() {
         if(externalMode&&isFinishing){MagnetPopupSession.set(this,false);cancelPopupNotification()}
         PreviewUse.screenClosed()
+        TempCategoryWorker.schedule(applicationContext,immediate=true)
         super.onDestroy()
     }
     private fun observeArchive() {
@@ -288,7 +289,9 @@ class MagnetActivity : ComponentActivity() {
         cloudState = null; lastTaskCheck = 0L
         fileSearch = ""; selectedOnly = false
     }
-    private suspend fun load(item: PreviewRecord, fastFirst:Boolean=false) {
+    private suspend fun load(original: PreviewRecord, fastFirst:Boolean=false) {
+        val item=store.latest(original)?:original
+        if(record?.key==item.key)record=item
         val scan = service.scan(item,stopWhen=if(fastFirst) { entry ->
             val f=entry.file
             f.pickCode.isNotBlank() && MagnetFilter.isVideo(f.name,f.isVideo==1) &&
@@ -297,7 +300,7 @@ class MagnetActivity : ComponentActivity() {
         activeScanIncomplete=scan.truncated
         entries = scan.files
         applySelection()
-        if(fastFirst && entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() &&
+        if(fastFirst && (!cloudLayout.classifyTemp||item.classificationVerified) && entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() &&
                 MagnetFilter.isVideo(it.file.name,it.file.isVideo==1) }) {
             message="已发现可播放的选中文件，可立即尝试播放；完整清单与任务状态将在后续刷新"
             return
@@ -316,6 +319,15 @@ class MagnetActivity : ComponentActivity() {
                 }
                 if (!item.submitted && cloudState != null) {
                     record = item.copy(submitted = true, touched = System.currentTimeMillis()).also(store::put)
+                }
+                val completed=cloudState
+                if(completed?.type==OfflineTaskType.CompletedList&&cloudLayout.classifyTemp){
+                    try{
+                        record=service.reconcileCompletedCategory(item,completed,PreviewScan(entries,activeScanIncomplete),allowMove={
+                            settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!TransferGuard.active(this@MagnetActivity,account)&&!PreviewUse.videoBusy()
+                        })
+                    }catch(e:CancellationException){throw e}
+                    catch(e:Exception){UnifiedLog.event("magnet","temp_category_recheck_failed",error=e)}
                 }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { cloudState = null }
         }
@@ -743,6 +755,13 @@ class MagnetActivity : ComponentActivity() {
                     item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;retryLink=null;confirmRetry=null;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
+                    if(cloudLayout.classifyTemp)TextButton(enabled=!busy&&account.isNotBlank(),onClick={runTask{
+                        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+                        cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
+                        message="正在复核已完成的临时下载"
+                        val count=service.reconcileCategories(account,allowMove={settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!PreviewUse.videoBusy()&&!TransferGuard.active(this@MagnetActivity,account)})
+                        message="已复核分类 $count 个临时任务；未完成或无法确认的任务保留原位"
+                    }}){Text("整理临时下载分类")}
                     Text("临时下载：/${cloudLayout.root}/${cloudLayout.temp}"+(if(cloudLayout.classifyTemp)"（LTX / 其他）" else "")+" · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
                      Text("自动解析："+(if(autoParse)"开启" else "关闭")+" · 自动确认云下载："+(if(autoConfirm)"开启（可能消耗离线配额）" else "关闭"),style=MaterialTheme.typography.bodySmall)
                     Text(if(historyPages==0)"云端历史任务检查：关闭（可能重复下载）" else "云端历史任务检查：每类最多 $historyPages 页",style=MaterialTheme.typography.bodySmall)
