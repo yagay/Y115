@@ -23,7 +23,7 @@ fun MagnetIndexSettings(){
     val index=remember(context){MagnetIndex.get(context)}
     var enabled by remember{mutableStateOf(index.enabled())}
     var javDbBridge by remember { mutableStateOf(index.javDbBridgeEnabled()) }
-    var parallelism by remember{mutableIntStateOf(index.scanParallelism())}
+    var incremental by remember{mutableStateOf(index.incrementalEnabled())}
     var count by remember{mutableIntStateOf(0)}
     var historyCount by remember{mutableIntStateOf(0)}
     var note by remember{mutableStateOf("")}
@@ -46,10 +46,10 @@ fun MagnetIndexSettings(){
         val values=withContext(Dispatchers.IO){index.migrateCompletedPreviews(account);Triple(index.verifiedCount(account),index.lastOutcome(account),index.historyCount(account))}
         count=values.first;last=values.second;historyCount=values.third
     }
-    suspend fun enqueue(manualRebuild:Boolean=false){
+    suspend fun enqueue(manualRebuild:Boolean=false,historyOnly:Boolean=false){
         submitting=true;note=""
         try{
-            withContext(Dispatchers.IO){MagnetIndexWorker.schedule(context,true,manualRebuild)?.result?.await()}
+            withContext(Dispatchers.IO){MagnetIndexWorker.schedule(context,true,manualRebuild,historyOnly)?.result?.await()}
         }catch(e:CancellationException){throw e}
         catch(e:Exception){note="无法启动重建任务："+LogSafety.errorType(e)}
         finally{submitting=false}
@@ -72,13 +72,12 @@ fun MagnetIndexSettings(){
                 index.setJavDbBridgeEnabled(it)
             })
         }
-        Text("只共享经核实的磁力 Hash 与状态，不共享账号凭证。实时核实状态24小时过期；已确认的历史记录永久保存。后台复核目录并读取一页完成任务；手动重建按历史任务页数恢复。",style=MaterialTheme.typography.bodySmall)
+        Text("永久历史标记不需要目录扫描。默认后台只读取一页完成任务；实时索引24小时过期。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("索引并发任务：$parallelism",Modifier.weight(1f))
-            TextButton(enabled=!busy&&parallelism>1,onClick={parallelism--;index.setScanParallelism(parallelism)}){Text("−")}
-            TextButton(enabled=!busy&&parallelism<IndexScanPolicy.MAX_PARALLELISM,onClick={parallelism++;index.setScanParallelism(parallelism)}){Text("+")}
+            Text("增量核实目录（可选）",Modifier.weight(1f))
+            Switch(incremental,{incremental=it;index.setIncrementalEnabled(it)},enabled=enabled)
         }
-        Text("不同目录并发读取；同目录顺序分页，遇到限流自动降为单任务。",style=MaterialTheme.typography.bodySmall)
+        Text("开启后每次最多核实5个变化任务；后台24次目录请求上限，手动核实100次，遇405/429/503暂停。",style=MaterialTheme.typography.bodySmall)
         Text("当前已核实："+(if(running&&taskProgress!=null&&taskProgress.stage.isNotBlank())taskProgress.verified else count)+" 条磁力",
             style=MaterialTheme.typography.titleSmall)
         Text("永久历史索引：$historyCount 条磁力",style=MaterialTheme.typography.titleSmall)
@@ -116,8 +115,9 @@ fun MagnetIndexSettings(){
             if(last==null&&manual.any{it.state==WorkInfo.State.FAILED})Text("重建失败，请检查网络及账号后重试",color=MaterialTheme.colorScheme.error)
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(false)}}){Text("复核索引")}
-            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(true)}}){Text("重建磁力索引")}
+            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(false)}}){Text("同步最新历史")}
+            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(historyOnly=true)}}){Text("恢复历史")}
+            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(true)}}){Text("核实目录 / 继续")}
             if(manualActive!=null)TextButton(onClick={scope.launch{withContext(Dispatchers.IO){MagnetIndexWorker.cancelRebuild(context).result.await()};note="手动重建已取消"}}){Text("取消重建")}
         }
         if(note.isNotBlank())Text(note,style=MaterialTheme.typography.bodySmall)

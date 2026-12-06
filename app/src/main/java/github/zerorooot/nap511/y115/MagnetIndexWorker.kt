@@ -22,7 +22,8 @@ class MagnetIndexWorker @AssistedInject constructor(
     override suspend fun doWork():Result=withContext(Dispatchers.IO){
         val index=MagnetIndex.get(applicationContext)
         val manualRebuild=inputData.getBoolean("manual_rebuild",false)
-        val action=if(manualRebuild)"重建" else "复核"
+        val historyOnly=inputData.getBoolean("history_only",false)
+        val action=if(manualRebuild)"目录核实" else "历史同步"
         var account=""
         var latest=MagnetIndexProgress("正在初始化账号")
         suspend fun publish(progress:MagnetIndexProgress){
@@ -46,10 +47,13 @@ class MagnetIndexWorker @AssistedInject constructor(
             }
             val service=PreviewRepository(repo,PreviewStore(applicationContext)).apply{layout=state.cloudLayout()}
             index.markAttempted(account)
-            val historyBudget=IndexScanPolicy.historyBudget(manualRebuild,state.magnetHistoryPages)
+            val historyBudget=IndexScanPolicy.historyBudget(manualRebuild||historyOnly,state.magnetHistoryPages)
             index.migrateCompletedPreviews(account)
-            val report=service.rebuildMagnetIndex(account,historyBudget,index.scanParallelism(),
-                completionPages=if(manualRebuild)historyBudget else 1){publish(it)}
+            val report=withContext(DirectoryBudget(if(manualRebuild)100 else 24)){
+                if(manualRebuild)service.rebuildMagnetIndex(account,historyBudget,1,completionPages=historyBudget){publish(it)}
+                else service.syncMagnetHistory(account,if(historyOnly)historyBudget else 1,
+                    incremental=!historyOnly&&index.incrementalEnabled()){publish(it)}
+            }
             if(report.complete)index.markRebuilt(account)
             val final=MagnetIndexProgress(if(report.complete)action+"完成" else action+"结束（部分待核实）",
                 checked=report.checked,unresolved=report.unresolved,errors=report.errors,
@@ -62,6 +66,7 @@ class MagnetIndexWorker @AssistedInject constructor(
             finish(latest.copy(stage=action+"失败",reason=when{
                 !index.enabled()->"联动已关闭"
                 account.isNotBlank()&&UserSessionManager.uid!=account->"账号已切换"
+                DirectoryRequestGuard.stop(e)->"目录接口暂停或本次预算用完；已保存进度，稍后继续"
                 e is java.io.IOException->"网络请求失败，请检查网络后重试"
                 else->"索引或云端读取失败："+LogSafety.errorType(e)
             }),true)
@@ -71,11 +76,11 @@ class MagnetIndexWorker @AssistedInject constructor(
         const val PERIODIC="y115-magnet-index-periodic"
         const val IMMEDIATE="y115-magnet-index-rebuild"
         private fun constraints()=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-        fun schedule(context:Context,immediate:Boolean=false,manualRebuild:Boolean=false):Operation?{
+        fun schedule(context:Context,immediate:Boolean=false,manualRebuild:Boolean=false,historyOnly:Boolean=false):Operation?{
             if(!MagnetIndex.get(context).enabled())return null
             val manager=WorkManager.getInstance(context)
             manager.enqueueUniquePeriodicWork(PERIODIC,ExistingPeriodicWorkPolicy.KEEP,PeriodicWorkRequestBuilder<MagnetIndexWorker>(6,TimeUnit.HOURS).setInitialDelay(6,TimeUnit.HOURS).setConstraints(constraints()).build())
-            return if(immediate)manager.enqueueUniqueWork(IMMEDIATE,ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<MagnetIndexWorker>().setInputData(workDataOf("manual_rebuild" to manualRebuild)).setConstraints(constraints()).build()) else null
+            return if(immediate)manager.enqueueUniqueWork(IMMEDIATE,ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<MagnetIndexWorker>().setInputData(workDataOf("manual_rebuild" to manualRebuild,"history_only" to historyOnly)).setConstraints(constraints()).build()) else null
         }
         fun cancelRebuild(context:Context)=WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE)
         fun cancel(context:Context){

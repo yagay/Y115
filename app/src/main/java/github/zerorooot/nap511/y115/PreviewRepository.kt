@@ -574,7 +574,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     data class CategoryRepair(val cid:String,val name:String,val parent:String,val evidence:String)
     /** Read-only preview. Only completed, individually owned tasks may be relocated. */
     suspend fun previewCategoryRepair(account:String,allowMove:suspend ()->Boolean={true},
-        onProgress:(String)->Unit={}):List<CategoryRepair> {
+        onProgress:(String)->Unit={},knownOnly:Boolean=false):List<CategoryRepair> {
         onProgress("等待其他网盘操作结束")
         return kotlinx.coroutines.withTimeoutOrNull(120_000L){
             submitLock.withLock{
@@ -595,6 +595,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     try{
                         val known=item.magnetName?.takeIf{it.contains(TempCategoryPolicy.LTX,true)}
                             ?:if(item.observedLtx)"已记录 LTX 证据" else null
+                        if(knownOnly&&known==null)continue
                         val evidence=known?:run{
                             val scan=kotlinx.coroutines.withTimeoutOrNull(15_000L){
                                 scanDirectory(account,item.cid,other){it.path.contains(TempCategoryPolicy.LTX,true)}
@@ -605,7 +606,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                         }
                         if(evidence!=null)result.add(CategoryRepair(item.cid,item.name,other,evidence))
                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                    catch(e:Exception){incomplete++;UnifiedLog.event("magnet","category_repair_scan_failed",error=e)}
+                    catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;incomplete++;UnifiedLog.event("magnet","category_repair_scan_failed",error=e)}
                 }
                 UnifiedLog.event("magnet","category_repair_preview",code=result.size)
                 onProgress("扫描结束：找到 ${result.size} 个 LTX，未确认 $incomplete 个")
@@ -665,9 +666,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         moved
     }
     /** Batch history lookup once per page, not one full history scan per temporary folder. */
-    suspend fun reconcileCategories(account:String,maxPages:Int=20,allowMove:suspend ()->Boolean={true}):Int{
+    suspend fun reconcileCategories(account:String,maxPages:Int=20,allowMove:suspend ()->Boolean={true},maxRecords:Int=Int.MAX_VALUE):Int{
         if(!layout.classifyTemp||!allowMove())return 0
-        val pending=store.records(account).filter{!it.classificationVerified}.associateBy{it.cid}.toMutableMap()
+        val pending=store.activeRecords(account).filter{it.submitted&&!it.classificationVerified}.take(maxRecords).associateBy{it.cid}.toMutableMap()
         if(pending.isEmpty())return 0
         val session=SessionGuard.capture(account)
         val sign=repo.getOfflineSign().sign
@@ -688,7 +689,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     val updated=reconcileCompletedCategory(item,PreviewTaskState(task,OfflineTaskType.CompletedList,page),allowMove=allowMove)
                     if(updated.classificationVerified){pending.remove(item.cid);corrected++}
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){UnifiedLog.event("magnet","temp_category_recheck_failed",error=e)}
+                catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","temp_category_recheck_failed",error=e)}
             }
             if(MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size))break
         }
@@ -885,6 +886,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 recovered.add(source)
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){
+                if(DirectoryRequestGuard.stop(e))throw e
                 if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
                 progress.error("历史临时目录读取失败")
                 UnifiedLog.event("magnet_index","orphan_verify_failed",error=e)
@@ -929,6 +931,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 progress.checked()
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){
+                if(DirectoryRequestGuard.stop(e))throw e
                 if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
                 progress.error("恢复历史目录失败")
                 UnifiedLog.event("magnet_index","orphan_recover_failed",error=e)
@@ -961,11 +964,32 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){
-            if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
+            if(DirectoryRequestGuard.stop(e))throw e
+                if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
             progress.error("部分历史完成任务读取失败")
             UnifiedLog.event("magnet_index","completion_history_read_failed",error=e)
         }
         return result
+    }
+    /** History refresh requires zero directory requests; incremental verification is opt-in. */
+    suspend fun syncMagnetHistory(account:String,pages:Int,incremental:Boolean=false,
+        onProgress:suspend (MagnetIndexProgress)->Unit={}):MagnetIndexReport=indexRebuildLock.withLock{
+        val session=SessionGuard.capture(account)
+        val progress=MagnetIndexScanProgress(onProgress)
+        readCompletedHistory(account,session,pages,progress)
+        if(incremental){
+            val pending=store.activeRecords(account).filter{it.submitted&&it.completedProof&&
+                store.index.auditAt(account,"temp:"+it.cid)<it.touched}.take(5)
+            parallelIndexPhase(pending,1,"增量核实已变化任务",progress){item->
+                session.requireValid()
+                try{
+                    if(scan(item).truncated)progress.error("目录清单不完整")
+                    else{store.index.auditDone(account,"temp:"+item.cid);progress.checked()}
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;progress.error("增量目录未核实")}
+            }
+        }
+        progress.report()
     }
     suspend fun rebuildMagnetIndex(account:String,historyPages:Int=0,parallelism:Int=IndexScanPolicy.DEFAULT_PARALLELISM,
         completionPages:Int=historyPages,onProgress:suspend (MagnetIndexProgress)->Unit={}):MagnetIndexReport {
@@ -974,10 +998,11 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val session=SessionGuard.capture(account)
             val progress=MagnetIndexScanProgress(onProgress)
             val records=store.records(account).filter{it.submitted}
+            val started=store.index.auditStart(account)
             indexRateLimited.set(false)
             // Fetch each historical task page only once, even when no orphan folder remains.
             val completedPages=readCompletedHistory(account,session,maxOf(historyPages,completionPages),progress)
-            parallelIndexPhase(records,parallelism,"复核已记录临时目录",progress){item->
+            parallelIndexPhase(records.filter{store.index.auditAt(account,"temp:"+it.cid)<started},parallelism,"复核已记录临时目录",progress){item->
                 session.requireValid()
                 check(store.index.enabled()){"索引联动已关闭"}
                 try{
@@ -989,23 +1014,24 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                         progress.error("部分临时目录不存在或无法核实归属")
                     }else{
                         if(scan(item).truncated)progress.error("部分临时目录清单不完整")
-                        progress.checked()
+                        else{store.index.auditDone(account,"temp:"+item.cid);progress.checked()}
                     }
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){
-                    if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
+                    if(DirectoryRequestGuard.stop(e))throw e
+                if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
                     progress.error("部分临时目录读取失败")
                     UnifiedLog.event("magnet_index","temp_verify_failed",error=e)
-                    updateIndex{store.index.invalidateSource(account,item.cid)}
+                    // A transport failure is not evidence that a file disappeared.
                 }
             }
             try{recoverOrphanSources(account,session,records.map{it.cid}.toSet(),progress,MagnetRoutePolicy.historyPageLimit(historyPages),parallelism,completedPages)}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){progress.error("历史离线任务或临时目录读取失败");UnifiedLog.event("magnet_index","recover_history_failed",error=e)}
+            catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;progress.error("历史离线任务或临时目录读取失败");UnifiedLog.event("magnet_index","recover_history_failed",error=e)}
             for(location in listOf("played","saved")){
                 val groups=store.index.tracked(account,location).groupBy{it.folder}
                 val stage=if(location=="played")"复核已播放目录" else "复核手动保存目录"
-                parallelIndexPhase(groups.entries.toList(),parallelism,stage,progress){(folder,expected)->
+                parallelIndexPhase(groups.entries.filter{store.index.auditAt(account,location+":"+it.key)<started},parallelism,stage,progress){(folder,expected)->
                     session.requireValid()
                     check(store.index.enabled()){"索引联动已关闭"}
                     try{
@@ -1013,19 +1039,21 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                         val files=directEntries(session,folder).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}
                         session.requireValid()
                         updateIndex{store.index.verifyMoved(account,folder,location,expected,files,epoch)}
+                        store.index.auditDone(account,location+":"+folder)
                         progress.checked()
                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(e:Exception){
-                        if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
+                        if(DirectoryRequestGuard.stop(e))throw e
+                if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
                         progress.error("部分归档或保存目录读取失败")
                         UnifiedLog.event("magnet_index","moved_verify_failed",error=e)
-                        updateIndex{store.index.verifyMoved(account,folder,location,expected,emptyList())}
+                        // Keep previous observations on network failure.
                     }
                 }
             }
             session.requireValid()
             progress.emit("整理磁力索引")
-            progress.report()
+            progress.report().also{if(it.complete)store.index.auditFinish(account)}
         }
     }
     suspend fun scanExisting(account:String,item:PreviewTaskState,allowShared:Boolean=false):PreviewScan {

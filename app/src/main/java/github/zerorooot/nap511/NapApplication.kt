@@ -81,6 +81,7 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
 
         github.zerorooot.nap511.y115.UnifiedLog.init(this)
         github.zerorooot.nap511.y115.MagnetIndex.initialize(this)
+        github.zerorooot.nap511.y115.DirectoryRequestGuard.initialize(this)
         // Never load the old unscoped directory cache into a new account.
         FileCacheManager.init(File(this@NapApplication.cacheDir, "file_list_bootstrap/"+java.util.UUID.randomUUID().toString()))
 

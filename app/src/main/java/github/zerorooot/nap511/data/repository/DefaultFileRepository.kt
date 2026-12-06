@@ -237,7 +237,8 @@ class DefaultFileRepository @Inject constructor(
         offset: Int,
         fcMix: Int,
     ): FilesBean {
-        return fileApi.getFiles(
+        return github.zerorooot.nap511.y115.DirectoryRequestGuard.read(listOf(UserSessionManager.uid,
+            github.zerorooot.nap511.y115.AccountRuntime.namespace,cid,showDir,aid,asc,naturalSort,order,limit,format,offset,fcMix)) { fileApi.getFiles(
             cid,
             showDir,
             aid,
@@ -248,7 +249,7 @@ class DefaultFileRepository @Inject constructor(
             format,
             offset,
             fcMix
-        )
+        ) }
     }
 
     override suspend fun remainingSpace(countSpaceNum: Int): JsonObject {

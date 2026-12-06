@@ -211,6 +211,23 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             .putInt(prefix+"unresolved",progress.unresolved).putInt(prefix+"errors",progress.errors)
             .putInt(prefix+"verified",progress.verified).putString(prefix+"reason",progress.reason).apply()
     }
+    fun incrementalEnabled():Boolean=app.getSharedPreferences(PREFS,0).getBoolean("incremental_scan",false)
+    fun setIncrementalEnabled(value:Boolean){app.getSharedPreferences(PREFS,0).edit().putBoolean("incremental_scan",value).apply()}
+    private fun auditPrefs()=app.getSharedPreferences("magnet_directory_audit_v1",0)
+    fun auditAt(account:String,key:String):Long=auditPrefs().getLong(account+":"+key,0L)
+    fun auditDone(account:String,key:String,at:Long=System.currentTimeMillis()){
+        auditPrefs().edit().putLong(account+":"+key,at).apply()
+    }
+    fun auditStart(account:String):Long {
+        val prefs=auditPrefs()
+        val key=account+":started"
+        val old=prefs.getLong(key,0L)
+        if(old>0)return old
+        val now=System.currentTimeMillis()
+        prefs.edit().putLong(key,now).commit()
+        return now
+    }
+    fun auditFinish(account:String){auditPrefs().edit().remove(account+":started").apply()}
     fun scanParallelism():Int=IndexScanPolicy.parallelism(app.getSharedPreferences(PREFS,0).getInt("scan_parallelism",IndexScanPolicy.DEFAULT_PARALLELISM))
     fun setScanParallelism(value:Int){app.getSharedPreferences(PREFS,0).edit().putInt("scan_parallelism",IndexScanPolicy.parallelism(value)).apply()}
     fun enabled():Boolean=app.getSharedPreferences(PREFS,0).getBoolean("enabled",false)
