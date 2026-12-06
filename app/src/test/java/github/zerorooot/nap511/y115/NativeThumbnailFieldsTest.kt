@@ -24,4 +24,22 @@ class NativeThumbnailFieldsTest {
         val root=JsonParser.parseString("""{"state":true,"cid":"42","data":[{"fid":"11","pc":"abc","cid":"43","u":"https://img.115.com/test"}]}""").asJsonObject
         assertTrue(NativeThumbnailFields.rows(root,"42").isEmpty())
     }
+    @Test fun appFieldsAndParentAreRecognized(){
+        val root=JsonParser.parseString("""{"state":true,"cid":"42","data":[{"fid":"11","pc":"abc","pid":"42","fc":1,"v_img":"https://img.115.com/native.jpg","video_img_url":"https://img.115.com/preview.jpg","u":""},{"fid":"12","pc":"def","pid":"43","v_img":"https://img.115.com/wrong.jpg"}]}""").asJsonObject
+        val page=NativeThumbnailFields.page(root,"42")
+        assertTrue(page.accepted)
+        assertEquals(2,page.rawCount)
+        assertEquals(listOf("https://img.115.com/native.jpg","https://img.115.com/preview.jpg"),page.rows.single().urls)
+    }
+    @Test fun nativeThumbQueryUsesSha1Only(){
+        val sha="0123456789abcdef0123456789abcdef01234567"
+        val root=JsonParser.parseString("""{"state":1,"data":[{"fid":"11","pc":"abc","pid":"42","sha1":"$sha","thumb":"?key=sample"}]}""").asJsonObject
+        assertEquals("https://imgjump.115.com?key=sample&size=0&sha1=$sha",NativeThumbnailFields.rows(root,"42").single().urls.single())
+    }
+    @Test fun nestedAppListAndFailedResponse(){
+        val root=JsonParser.parseString("""{"state":true,"data":{"cid":"42","list":[{"file_id":"11","pick_code":"abc","parent_id":"42","video_img_url":"https://img.115.com/preview.jpg"}]}}""").asJsonObject
+        assertEquals(1,NativeThumbnailFields.rows(root,"42").size)
+        root.addProperty("state",false)
+        assertFalse(NativeThumbnailFields.page(root,"42").accepted)
+    }
 }

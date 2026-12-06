@@ -41,31 +41,50 @@ object NativeThumbnailFields {
         // Fallback fields may contain identifiers rather than URLs. Only accept HTTPS image candidates.
         return value
     }
+    val imageFields=listOf("v_img","video_img_url","u","thumb_url","thumb","thumbnail")
     data class Row(val fileId:String,val pickCode:String,val urls:List<String>)
-    fun rows(response:JsonObject,parent:String):List<Row>{
-        if(response.scalar("state") !in listOf("true","1"))return emptyList()
-        val cid=response.scalar("cid")
-        if(cid!=null&&cid!=parent)return emptyList()
-        val data=response.get("data")?.takeIf{it.isJsonArray}?.asJsonArray?:return emptyList()
-        return data.mapNotNull{element->
-            val row=element.takeIf{it.isJsonObject}?.asJsonObject?:return@mapNotNull null
-            val id=row.scalar("fid")?:row.scalar("file_id")?:return@mapNotNull null
-            val pick=row.scalar("pc")?:row.scalar("pick_code")?:return@mapNotNull null
-            if(id.isBlank()||pick.isBlank())return@mapNotNull null
-            val declared=row.scalar("cid")?:row.scalar("parent_id")
-            if(declared!=null&&declared!=parent)return@mapNotNull null
-            val urls=listOf("u","thumb","v_img","thumb_url","thumbnail")
-                .mapNotNull{url(row.scalar(it))}.distinct()
-            Row(id,pick,urls)
+    data class Page(val rows:List<Row>,val rawCount:Int,val accepted:Boolean)
+    private fun JsonObject.first(vararg keys:String):String? =
+        keys.firstNotNullOfOrNull { scalar(it)?.takeIf(String::isNotBlank) }
+    private fun candidate(row:JsonObject,field:String):String? {
+        val raw=row.scalar(field)?.trim()?:return null
+        if(field=="thumb"&&raw.startsWith("?")){
+            val sha=row.first("sha1","sha","file_sha1")?.takeIf{it.matches(Regex("[a-fA-F0-9]{40}"))}?:return null
+            // p115client's native imgjump URL expansion. Do not apply to undocumented video fields.
+            return url("https://imgjump.115.com"+raw+"&size=0&sha1="+sha)
         }
+        return url(raw)
     }
+    fun page(response:JsonObject,parent:String):Page{
+        val rejected=Page(emptyList(),0,false)
+        if(response.scalar("state") !in listOf("true","1"))return rejected
+        val payload=response.get("data")
+        val body=payload?.takeIf{it.isJsonObject}?.asJsonObject
+        val declared=listOfNotNull(response.first("cid","category_id"),body?.first("cid","category_id"))
+        if(declared.any{it!=parent})return rejected
+        val data=payload?.takeIf{it.isJsonArray}?.asJsonArray
+            ?:body?.let{obj->listOf("data","list","files").firstNotNullOfOrNull{k->obj.get(k)?.takeIf{it.isJsonArray}?.asJsonArray}}
+            ?:return rejected
+        val rows=data.mapNotNull{element->
+            val row=element.takeIf{it.isJsonObject}?.asJsonObject?:return@mapNotNull null
+            if(row.scalar("fc")=="0"||row.scalar("file_category")=="0")return@mapNotNull null
+            val id=row.first("fid","file_id")?:return@mapNotNull null
+            val pick=row.first("pc","pick_code","pickcode")?:return@mapNotNull null
+            val parents=listOfNotNull(row.first("pid"),row.first("parent_id"),row.first("cid"))
+            if(parents.any{it!=parent})return@mapNotNull null
+            Row(id,pick,imageFields.mapNotNull{candidate(row,it)}.distinct())
+        }
+        return Page(rows,data.size(),true)
+    }
+    fun rows(response:JsonObject,parent:String)=page(response,parent).rows
+
 }
 
 object NativeThumbnailData {
     private val slots=Semaphore(2)
     private val itemLocks=Array(64){Mutex()}
     private val directoryLocks=Array(16){Mutex()}
-    private data class Directory(val rows:List<NativeThumbnailFields.Row>,val expires:Long)
+    private data class Directory(val page:NativeThumbnailFields.Page,val expires:Long)
     private data class Result(val url:String?,val expires:Long)
     private val directories=LruCache<String,Directory>(32)
     private val results=LruCache<String,Result>(1024)
@@ -90,17 +109,32 @@ object NativeThumbnailData {
             null
         }
     }
-    private suspend fun directory(api:FileApi,parent:String,namespace:String,session:SessionGuard):List<NativeThumbnailFields.Row>{
-        if(!DirectoryScope.validId(parent))return emptyList()
-        val key=namespace+"|"+parent
+    private enum class Source(val label:String){
+        ANDROID("android2"), LEGACY("android_legacy"), WEB("directory")
+    }
+    private suspend fun directory(api:FileApi,parent:String,source:Source,offset:Int,namespace:String,session:SessionGuard):NativeThumbnailFields.Page{
+        val empty=NativeThumbnailFields.Page(emptyList(),0,false)
+        if(!DirectoryScope.validId(parent))return empty
+        val key=namespace+"|"+parent+"|"+source.label+"|"+offset
         return lockFor(directoryLocks,key).withLock {
-            directories.get(key)?.takeIf{it.expires>now()}?.let{return@withLock it.rows}
-            val response=probe("directory",namespace,session){api.nativeThumbnailDirectory(parent)}
-            val rows=response?.let{NativeThumbnailFields.rows(it,parent)}.orEmpty()
+            directories.get(key)?.takeIf{it.expires>now()}?.let{return@withLock it.page}
+            val response=probe(source.label,namespace,session){
+                when(source){
+                    Source.ANDROID->api.nativeThumbnailAndroid(parent,offset)
+                    Source.LEGACY->api.nativeThumbnailAndroidLegacy(parent,offset)
+                    Source.WEB->api.nativeThumbnailDirectory(parent,offset=offset)
+                }
+            }
+            val page=response?.let{NativeThumbnailFields.page(it,parent)}?:empty
             session.requireValid()
-            directories.put(key,Directory(rows,now()+120000))
-            UnifiedLog.event("thumb_native","directory_candidates",code=rows.count{it.urls.isNotEmpty()})
-            rows
+            directories.put(key,Directory(page,now()+120000))
+            UnifiedLog.event("thumb_native",source.label+"_rows",code=page.rawCount)
+            UnifiedLog.event("thumb_native",source.label+"_candidates",code=page.rows.count{it.urls.isNotEmpty()})
+            if(!page.accepted){
+                UnifiedLog.event("thumb_native",source.label+"_rejected")
+                sourceBackoff.put(namespace+"|"+source.label,now()+120000)
+            }
+            page
         }
     }
     /** Only called for visible video rows whose native u is missing. Shared by all four surfaces. */
@@ -154,21 +188,19 @@ object NativeThumbnailData {
                     else->{UnifiedLog.event("thumb_native",source+"_image_timeout");null}
                 }
             }
-            val row=directory(api,parent,namespace,session).firstOrNull{it.fileId==fileId&&it.pickCode==pickCode}
-            for(url in row?.urls.orEmpty())verify(url,"directory")?.let{return@withLock it}
-            // Reuse upstream's existing native video metadata, not the playback resolver.
-            val video=probe("video",namespace,session){api.video(pickCode)}
-            if(video!=null&&(video.pickCode.orEmpty().isBlank()||video.pickCode==pickCode)&&
-                (video.fileId.orEmpty().isBlank()||video.fileId==fileId)){
-                UnifiedLog.event("thumb_native",if(video.thumbUrl.isNullOrBlank())"video_empty" else "video_candidate")
-                verify(video.thumbUrl,"video")?.let{return@withLock it}
-            }
-            // Experimental: this upstream image endpoint may reject video files. Only use its preview URL.
-            val image=probe("image",namespace,session){api.image(pickCode,System.currentTimeMillis()/1000)}
-            val info=image?.takeIf{it.state}?.imageBean
-            if(info!=null&&(info.pickCode.orEmpty().isBlank()||info.pickCode==pickCode)){
-                UnifiedLog.event("thumb_native",if(info.url.isNullOrBlank())"image_empty" else "image_candidate")
-                verify(info.url,"image")?.let{return@withLock it}
+            // Prefer the App's native video-image fields. Query at most three shared pages per source.
+            // Never call files/video or files/image for background preview: those are playback/image APIs.
+            for(source in Source.entries){
+                var offset=0
+                for(pageIndex in 0 until 3){
+                    val page=directory(api,parent,source,offset,namespace,session)
+                    val row=page.rows.firstOrNull{it.fileId==fileId&&it.pickCode==pickCode}
+                    if(row!=null){
+                        for(url in row.urls)verify(url,source.label)?.let{return@withLock it}
+                    }
+                    if(row!=null||!page.accepted||page.rawCount<200)break
+                    offset+=page.rawCount
+                }
             }
             session.requireValid()
             results.put(key,Result(null,now()+300000))

@@ -60,6 +60,33 @@ interface FileApi {
         @Query("format") format:String="json"
     ):JsonObject
 
+    // Read-only Android list endpoints; existing 115 session, no playback request.
+    @GET("https://proapi.115.com/android/2.0/ufile/files")
+    suspend fun nativeThumbnailAndroid(
+        @Query("cid") cid:String,
+        @Query("offset") offset:Int,
+        @Query("limit") limit:Int=200,
+        @Query("aid") aid:Int=1,
+        @Query("cur") cur:Int=1,
+        @Query("type") type:Int=4,
+        @Query("show_dir") showDir:Int=0,
+        @Query("record_open_time") recordOpenTime:Int=0,
+        @Query("count_folders") countFolders:Int=1,
+        @Query("fields") fields:String?=null
+    ):JsonObject
+
+    @GET("https://proapi.115.com/android/files")
+    suspend fun nativeThumbnailAndroidLegacy(
+        @Query("cid") cid:String,
+        @Query("offset") offset:Int,
+        @Query("limit") limit:Int=200,
+        @Query("aid") aid:Int=1,
+        @Query("cur") cur:Int=1,
+        @Query("type") type:Int=4,
+        @Query("show_dir") showDir:Int=0,
+        @Query("record_open_time") recordOpenTime:Int=0
+    ):JsonObject
+
     @GET("category/get")
     suspend fun getFileInfo(@Query("cid") cid: String): FileInfo
 
