@@ -222,6 +222,9 @@ fun FileThumbnail(
     contentDescription: String = "Thumbnail",
     onLoadSuccess: (() -> Unit)? = null,
     onLoadError: (() -> Unit)? = null,
+    pickCode: String = "",
+    allowFrame: Boolean = false,
+    renderedFrame: (() -> android.graphics.Bitmap?)? = null,
 ) {
     Box(
         modifier = modifier
@@ -230,38 +233,12 @@ fun FileThumbnail(
             .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)),
         contentAlignment = Alignment.Center
     ) {
-        if (thumbUrl.isEmpty()) {
-            Image(
-                painter = painterResource(iconRes),
-                contentDescription = contentDescription,
-                modifier = Modifier.size(32.dp),
-                contentScale = ContentScale.Fit
-            )
-        } else {
-            val context = LocalContext.current
-            val imageLoader = context.imageLoader
-            val imageData = getCoilCacheUrl(imageLoader, cacheKey) ?: thumbUrl
-
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(imageData)
-                    .memoryCacheKey(cacheKey.ifEmpty { null })
-                    .diskCacheKey(cacheKey.ifEmpty { null })
-                    .placeholder(iconRes)
-                    .error(R.drawable.ic_image_broken)
-                    .crossfade(true)
-                    .build(),
-                contentDescription = contentDescription,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                onSuccess = {
-                    onLoadSuccess?.invoke()
-                },
-                onError = {
-                    onLoadError?.invoke()
-                }
-            )
-        }
+        SharedThumbnailImage(
+            item = github.zerorooot.nap511.data.model.VideoBean(pickCode=pickCode,fileId=cacheKey,thumbUrl=thumbUrl),
+            iconRes=iconRes,isVideo=isVideo,allowFrame=allowFrame,
+            contentDescription=contentDescription,renderedFrame=renderedFrame,
+            onLoadSuccess=onLoadSuccess,onLoadError=onLoadError
+        )
 
         // 置顶与星标左上角并排半透明徽标（彻底解放文字行的水平排版空间）
         if (isTop || isStar) {

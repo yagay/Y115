@@ -4,9 +4,7 @@
     android:minHeight="66dp" android:paddingHorizontal="6dp" android:paddingVertical="6dp"
     android:orientation="horizontal" android:gravity="center_vertical"
     android:clickable="true" android:focusable="true" android:foreground="?attr/selectableItemBackground">
-    <ImageView android:id="@+id/episode_cover" android:layout_width="84dp" android:layout_height="50dp"
-        android:background="#23303B" android:scaleType="centerCrop"
-        android:src="@drawable/ic_episode_video" android:contentDescription="视频封面"/>
+    <androidx.compose.ui.platform.ComposeView android:id="@+id/episode_cover" android:layout_width="84dp" android:layout_height="50dp"/>
     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
         android:layout_marginStart="10dp" android:orientation="vertical">
         <TextView android:id="@+id/episode_name" android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -15,9 +13,6 @@
             android:layout_marginTop="3dp" android:textColor="#99FFFFFF" android:textSize="11sp" android:maxLines="1" android:ellipsize="end"/>
         <TextView android:id="@+id/episode_position" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="2dp" android:textSize="10sp" android:textColor="#8CC8FF" android:visibility="gone" />
-        <ProgressBar android:id="@+id/episode_progress" style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent" android:layout_height="3dp" android:layout_marginTop="4dp"
-            android:max="100" android:progressTint="#42A5F5" android:progressBackgroundTint="#33FFFFFF" android:visibility="gone" />
     </LinearLayout>
     <View android:id="@+id/episode_playing" android:layout_width="3dp" android:layout_height="36dp"
         android:layout_marginStart="5dp" android:background="#42A5F5" android:visibility="invisible"/>

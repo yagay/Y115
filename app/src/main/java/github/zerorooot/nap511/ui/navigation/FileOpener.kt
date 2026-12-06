@@ -10,6 +10,7 @@ import github.zerorooot.nap511.data.model.LaunchVideoParams
 import github.zerorooot.nap511.data.model.SubtitleItem
 import github.zerorooot.nap511.data.model.SubtitleSourceType
 import github.zerorooot.nap511.data.model.VideoAttributeBean
+import github.zerorooot.nap511.y115.toPlaybackItem
 import github.zerorooot.nap511.data.model.VideoBean
 import github.zerorooot.nap511.data.model.VideoInfoBean
 import github.zerorooot.nap511.data.model.isPlayableVideo
@@ -209,29 +210,7 @@ class FileOpener(
             // 口径统一：与随机播放池共用 isPlayableVideo（playLong<=0 或 pickCode 为空的项留在队列里只会点到坏视频）
             // 强行打开（isForceOpen）时例外保留被点项本身，保证它在队列中就地保序、下标可定位
             it.isPlayableVideo || (isForceOpen && it.pickCode == fileBean.pickCode)
-        }.map {
-            VideoBean(
-                name = it.name,
-                pickCode = it.pickCode,
-                fileId = it.fileId,
-                time = it.playLongString,
-                isStar = it.isStar,
-                thumbUrl = it.photoThumb.takeIf{url->url.isNotBlank()},
-                currentDuration=it.currentPlayTime,totalSeconds=it.playLong.toLong().coerceAtLeast(0)
-            )
-        }.ifEmpty {
-            listOf(
-                VideoBean(
-                    name = fileBean.name,
-                    pickCode = fileBean.pickCode,
-                    fileId = fileBean.fileId,
-                    time = fileBean.playLongString,
-                    isStar = fileBean.isStar,
-                    thumbUrl = fileBean.photoThumb.takeIf{it.isNotBlank()},
-                    currentDuration=fileBean.currentPlayTime,totalSeconds=fileBean.playLong.toLong().coerceAtLeast(0)
-                )
-            )
-        }
+        }.map { it.toPlaybackItem() }.ifEmpty { listOf(fileBean.toPlaybackItem()) }
         val fileBeanIndex =
             videoList.indexOfFirst { it.pickCode == fileBean.pickCode }.coerceAtLeast(0)
         val localSubtitleList = extractSubtitles(siblingFiles)

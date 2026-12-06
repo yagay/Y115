@@ -360,89 +360,6 @@ class VideoViewModel @Inject constructor(
 
     /** 记录播放过的视频历史信息（pickCode -> VideoBean） */
     private val videoHistoryMap = mutableMapOf<String, VideoBean>()
-    private val episodeCoverRequests=mutableSetOf<String>()
-    private val episodeCoverSemaphore=kotlinx.coroutines.sync.Semaphore(2)
-    private val episodeFrameSemaphore=kotlinx.coroutines.sync.Semaphore(1)
-    private val episodeFrameRequests=mutableSetOf<String>()
-    private val episodeCoverJobs=mutableMapOf<String,Job>()
-
-    fun requestEpisodeCover(pick:String,failed:Boolean){
-        val entry=videoList.firstOrNull{it.pickCode==pick}?:return
-        val account=github.zerorooot.nap511.data.network.client.UserSessionManager.uid
-        if(account.isBlank()||pick.isBlank()||episodeCoverJobs[pick]?.isActive==true)return
-        val context=getApplication<Application>()
-        if(github.zerorooot.nap511.y115.EpisodeFrameCache.find(context,entry)!=null)return
-        val metadata=episodeCoverRequests.add(pick)
-        if(!metadata&&!failed)return
-        if(!metadata&&episodeFrameRequests.contains(pick))return
-        val session=runCatching{github.zerorooot.nap511.y115.SessionGuard.capture(account)}.getOrNull()?:return
-        episodeCoverJobs[pick]=viewModelScope.launch {
-            try{
-                var foundNewCover=false
-                if(metadata){
-                episodeCoverSemaphore.acquire()
-                try{
-                    session.requireValid()
-                    val info=kotlinx.coroutines.withTimeoutOrNull(10000L){fileRepository.video(pick)}
-                    session.requireValid()
-                    val index=videoList.indexOfFirst{it.pickCode==pick&&it.fileId==entry.fileId}
-                    if(index>=0&&info!=null&&(info.pickCode.isBlank()||info.pickCode==pick)){
-                        val old=videoList[index]
-                        val duration=info.playLong.toDoubleOrNull()?.toLong()?.takeIf{it>0}?:old.totalSeconds
-                        val fresh=info.thumbUrl.takeIf{it.isNotBlank()}
-                        foundNewCover=fresh!=null&&fresh!=old.thumbUrl
-                        videoList[index]=old.copy(thumbUrl=fresh?:old.thumbUrl,totalSeconds=duration)
-                        github.zerorooot.nap511.y115.UnifiedLog.event("episode",if(info.thumbUrl.isBlank())"metadata_no_cover" else "metadata_cover_found")
-                    }
-                }catch(e:CancellationException){throw e}catch(e:Exception){github.zerorooot.nap511.y115.UnifiedLog.event("episode","metadata_failed",error=e)}
-                finally{episodeCoverSemaphore.release()}
-                }
-                if(foundNewCover)return@launch
-                // A returned URL is not evidence of an accessible image. On failure, use a bounded media range.
-                if(!episodeFrameRequests.add(pick))return@launch
-                episodeFrameSemaphore.acquire()
-                try{
-                    session.requireValid()
-                    val index=videoList.indexOfFirst{it.pickCode==pick&&it.fileId==entry.fileId}
-                    if(index<0)return@launch
-                    val resolved=playbackResolver.resolve(entry,index,originalOnly=true)
-                    val frame=github.zerorooot.nap511.y115.EpisodeFrameCache.extract(context,entry,resolved.videoUrl,session)
-                    session.requireValid()
-                    val latestIndex=videoList.indexOfFirst{it.pickCode==pick&&it.fileId==entry.fileId}
-                    if(frame!=null&&latestIndex>=0){
-                        videoList[latestIndex]=videoList[latestIndex].copy(localCover=frame.absolutePath)
-                        github.zerorooot.nap511.y115.UnifiedLog.event("episode","frame_cover_saved")
-                    }else github.zerorooot.nap511.y115.UnifiedLog.event("episode","frame_cover_unavailable")
-                }finally{episodeFrameSemaphore.release()}
-            }catch(e:CancellationException){throw e}catch(e:Exception){github.zerorooot.nap511.y115.UnifiedLog.event("episode","frame_cover_failed",error=e)}
-            finally{episodeCoverJobs.remove(pick)}
-        }
-    }
-
-    fun saveRenderedEpisodeCover(pick:String,bitmap:android.graphics.Bitmap):Boolean{
-        val entry=videoList.firstOrNull{it.pickCode==pick}?:return false
-        val context=getApplication<Application>()
-        val session=runCatching{github.zerorooot.nap511.y115.SessionGuard.capture()}.getOrNull()?:return false
-        if(github.zerorooot.nap511.y115.EpisodeFrameCache.find(context,entry)!=null)return false
-        viewModelScope.launch {
-            try{
-                val saved=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
-                    github.zerorooot.nap511.y115.EpisodeFrameCache.save(context,entry,bitmap,session)
-                }
-                session.requireValid()
-                val index=videoList.indexOfFirst{it.pickCode==pick&&it.fileId==entry.fileId}
-                if(saved!=null&&index>=0){
-                    videoList[index]=videoList[index].copy(localCover=saved.absolutePath)
-                    github.zerorooot.nap511.y115.UnifiedLog.event("episode","rendered_cover_saved")
-                }else requestEpisodeCover(pick,true)
-            }catch(e:CancellationException){throw e}catch(e:Exception){
-                github.zerorooot.nap511.y115.UnifiedLog.event("episode","rendered_cover_failed",error=e)
-                requestEpisodeCover(pick,true)
-            }finally{bitmap.recycle()}
-        }
-        return true
-    }
-
     fun updateEpisodeProgress(position:Long,duration:Long){
         val state=_uiState.value
         if(state.isLoadingEpisode||position<0)return
@@ -495,7 +412,6 @@ class VideoViewModel @Inject constructor(
         manualPlaybackSource=null
         manualSwitching=false
         launchVideoParams = params
-        episodeCoverJobs.values.toList().forEach{it.cancel()};episodeCoverJobs.clear();episodeCoverRequests.clear();episodeFrameRequests.clear()
         videoList.clear()
         videoList.addAll(params.videoList)
         discardRecords.clear()

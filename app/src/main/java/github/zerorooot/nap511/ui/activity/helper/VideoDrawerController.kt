@@ -39,7 +39,7 @@ class VideoDrawerController(
         episodeAdapter = VideoEpisodeAdapter(
             videos = viewModel.videoList.toList(),
             selectedIndex = viewModel.uiState.value.fileBeanIndex,
-            requestCover = { pick,failed -> if(!failed||!captureCurrentFrame(pick))viewModel.requestEpisodeCover(pick,failed) }
+            renderedFrame = ::captureCurrentFrame
         ) { index ->
             if (index != viewModel.uiState.value.fileBeanIndex) {
                 videoPlayer.setSubtitleEnabled(false)
@@ -203,27 +203,25 @@ class VideoDrawerController(
      * 动态刷新选集抽屉的数据源（当发生移除或撤回导致列表变动时）
      */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun captureCurrentFrame(pick:String):Boolean{
+    private fun captureCurrentFrame(pick:String):android.graphics.Bitmap?{
         val state=viewModel.uiState.value
-        val info=state.videoInfo?:return false
-        if(state.isLoadingEpisode||info.pickCode!=pick)return false
-        val snapshot=PlayerEngineBridge.current(videoPlayer)?:return false
+        val info=state.videoInfo?:return null
+        if(state.isLoadingEpisode||info.pickCode!=pick)return null
+        val snapshot=PlayerEngineBridge.current(videoPlayer)?:return null
         val expected=info.videoUrl.ifBlank{info.downloadUrl}
         if(expected.isBlank()||snapshot.source!=expected||snapshot.player.videoFormat==null||
-            snapshot.player.currentPosition<1500L)return false
+            snapshot.player.currentPosition<1500L)return null
         fun texture(view:View?):android.view.TextureView?{
             if(view is android.view.TextureView&&view.isAvailable)return view
             if(view is android.view.ViewGroup)for(i in 0 until view.childCount)texture(view.getChildAt(i))?.let{return it}
             return null
         }
-        val surface=texture(videoPlayer.findViewById<View>(R.id.surface_container))?:return false
-        if(surface.width<=0||surface.height<=0)return false
+        val surface=texture(videoPlayer.findViewById<View>(R.id.surface_container))?:return null
+        if(surface.width<=0||surface.height<=0)return null
         val factor=minOf(320f/surface.width,180f/surface.height)
         val bitmap=runCatching{surface.getBitmap((surface.width*factor).toInt().coerceAtLeast(1),
-            (surface.height*factor).toInt().coerceAtLeast(1))}.getOrNull()?:return false
-        if(viewModel.saveRenderedEpisodeCover(pick,bitmap))return true
-        bitmap.recycle()
-        return false
+            (surface.height*factor).toInt().coerceAtLeast(1))}.getOrNull()?:return null
+        return bitmap
     }
 
     fun refreshVisibleEpisodeProgress(){

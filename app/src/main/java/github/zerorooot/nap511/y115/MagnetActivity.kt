@@ -791,9 +791,7 @@ class MagnetActivity : ComponentActivity() {
             positionAfterAt = cfg.positionAfterAt, automaticSubtitle = cfg.automaticSubtitle, videoRepeatMode = cfg.videoRepeatMode,
             holdSpeedEnabled = cfg.holdSpeedEnabled, seekSeconds = cfg.seekSeconds, controlHideSeconds = cfg.controlHideSeconds, mediaPrefixEnabled=cfg.mediaPrefixEnabled),
             extractSubtitles(entries.filter { it.parent == first.parent }.map { it.file }),
-            queue.map { VideoBean(pickCode = it.file.pickCode, fileId = it.file.fileId, name = it.file.name,
-                 time=it.file.playLongString,isStar=it.file.isStar,thumbUrl=it.file.photoThumb.takeIf{url->url.isNotBlank()},
-                 currentDuration=it.file.currentPlayTime,totalSeconds=it.file.playLong.toLong().coerceAtLeast(0)) }, first.parent,
+            queue.map { it.file.toPlaybackItem() }, first.parent,
             previewRecordKey=item?.key,previewAccount=account.takeIf{item!=null})
         session.requireValid()
         item?.let{store.put(it.copy(touched = System.currentTimeMillis()))}
@@ -1086,6 +1084,16 @@ class MagnetActivity : ComponentActivity() {
                                 Checkbox(checked = entry.file.fileId in selected, enabled = !busy, onCheckedChange = {
                                     overrides[entry.file.fileId] = it; applySelection()
                                 })
+                                val file=entry.file
+                                val video=MagnetFilter.isVideo(file.name,file.isVideo==1)
+                                github.zerorooot.nap511.ui.components.item.FileThumbnail(
+                                    iconRes=if(video)github.zerorooot.nap511.R.drawable.ic_episode_video else file.fileIco,
+                                    modifier=Modifier.width(76.dp).height(48.dp),
+                                    thumbUrl=file.photoThumb,cacheKey=file.fileId,pickCode=file.pickCode,
+                                    isVideo=video,isStar=file.isStar,
+                                    videoDuration=file.playLongString.ifBlank{file.playLong.toLong().takeIf{it>0}?.let{ThumbnailPresentation.clock(it)}.orEmpty()},
+                                    playProgress=ThumbnailPresentation.progress(file.currentPlayTime.toLong(),file.playLong.toLong()))
+                                Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) { Text(entry.path); Text("${(entry.file.size.toLongOrNull() ?: 0) / 1048576} MiB", style = MaterialTheme.typography.bodySmall) }
                                 if(entry.file.pickCode.isNotBlank() && MagnetFilter.isVideo(entry.file.name,entry.file.isVideo==1))
                                     TextButton(enabled=!busy,onClick={play(entry.file.fileId)}) { Text("播放") }

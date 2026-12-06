@@ -71,13 +71,11 @@ fun ImageCellItem(
     val isTop = fileBean.isPinned
     val isVideo = fileBean.isVideo == 1
     val playLong = fileBean.playLongString
-    val playProgress = if (fileBean.playLong > 0 && fileBean.currentPlayTime > 0) {
-        (fileBean.currentPlayTime.toFloat() / fileBean.playLong.toFloat()).coerceIn(0f, 1f)
-    } else 0f
+    val playProgress = github.zerorooot.nap511.y115.ThumbnailPresentation.progress(fileBean.currentPlayTime.toLong(),fileBean.playLong.toLong())
 
     // 开启高清模式且 photoThumb 非空且未缓存过 ImageBean 时发起请求；
     // 将 fileBean.photoThumb 纳入 Key，确保此前请求失败（imageBean 仍为 null）并在下拉刷新获取新缩略图后能重新触发请求
-    if (isImageHdPreview && fileBean.photoThumb.isNotEmpty() && imageBean == null) {
+    if (!isVideo && isImageHdPreview && fileBean.photoThumb.isNotEmpty() && imageBean == null) {
         LaunchedEffect(fileBean.pickCode, fileBean.photoThumb) {
             itemActions.onLoadImage?.invoke(fileBean)
         }
@@ -109,7 +107,11 @@ fun ImageCellItem(
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)),
                 contentAlignment = Alignment.Center
             ) {
-                if (fileBean.photoThumb.isEmpty()) {
+                if (isVideo) {
+                    FileThumbnail(iconRes=image,modifier=Modifier.fillMaxSize(),thumbUrl=fileBean.photoThumb,
+                        cacheKey=fileBean.fileId,pickCode=fileBean.pickCode,isVideo=true,
+                        isStar=isStar,isTop=isTop,videoDuration=playLong,playProgress=playProgress)
+                } else if (fileBean.photoThumb.isEmpty()) {
                     // 无缩略图：居中显示文件图标
                     Image(
                         painter = painterResource(image),
@@ -174,7 +176,7 @@ fun ImageCellItem(
                 }
 
                 // 1. 置顶与收藏星标微徽章（左上角半透明黑底胶囊，水平并排）
-                if (isTop || isStar) {
+                if (!isVideo && (isTop || isStar)) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -218,38 +220,7 @@ fun ImageCellItem(
                     }
                 }
 
-                // 2. 视频时长半透明胶囊（右下角）
-                if (isVideo && playLong.isNotEmpty()) {
-                    val bottomPadding = if (playProgress > 0f) 6.dp else 4.dp
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 4.dp, bottom = bottomPadding)
-                            .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 4.dp, vertical = 1.5.dp)
-                    ) {
-                        Text(
-                            text = playLong.trim(),
-                            color = Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
 
-                // 3. 视频播放进度条（底部 3.5dp 平直高对比进度条）
-                if (isVideo && playProgress > 0f) {
-                    LinearProgressIndicator(
-                        progress = { playProgress.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(3.5.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.Black.copy(alpha = 0.65f),
-                        strokeCap = StrokeCap.Butt
-                    )
-                }
             }
         },
         textContent = {
