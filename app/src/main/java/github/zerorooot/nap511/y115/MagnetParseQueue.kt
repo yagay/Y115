@@ -113,7 +113,7 @@ class MagnetParseQueue(context:Context){
     }
     fun start(account:String,id:String)=synchronized(lock){
         val items=read(account)
-        write(account,items.map{if(it.id==id&&!it.pending)it.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null,cloudChecked=false,localConflict=false,lastRefresh=0,refreshChecks=0,progressPercent=null,actionReason=null)else it})
+        write(account,items.map{if(it.id==id&&!it.pending)it.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null,cloudChecked=false,localConflict=false,lastRefresh=0,refreshChecks=0,progressPercent=null,actionReason=null,completionKnown=false)else it})
     }
     fun remove(account:String,id:String)=synchronized(lock){
         write(account,read(account).filterNot{it.id==id&&it.state!=MagnetQueueState.RUNNING})
@@ -190,6 +190,7 @@ class MagnetParseWorker @AssistedInject constructor(
         if(UserSessionManager.uid!=account)return@withLock Result.success()
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         if(cfg.uid!=account||cfg.cookie.isBlank())return@withLock Result.success()
+        if(inputData.getBoolean("refresh_only",false)&&queue.items(account).none{it.needsRefresh})return@withLock Result.success()
         val readBatch=MagnetReadBatch(repo,account)
         val start=android.os.SystemClock.elapsedRealtime()
         try{
@@ -253,7 +254,7 @@ class MagnetParseWorker @AssistedInject constructor(
                             SessionGuard.capture(account).requireValid()
                         }
                         for(item in deferred){
-                            val next=results[item.id]?:continue
+                            val next=results[item.id]?:item.copy(state=MagnetQueueState.ACTION,detail="批量提交结果待核实",localConflict=true,actionReason=MagnetActionReason.BATCH_UNCONFIRMED)
                             // Submission path never waits for completed-resource directory scans.
                             // Persist the evidence; refresh stage (or explicit open) verifies actual files.
                             queue.update(account,next)
@@ -296,11 +297,20 @@ class MagnetParseWorker @AssistedInject constructor(
                     }
                     else if(item.state==MagnetQueueState.CLOUD){
                         if(batchTasks==null)continue
-                        val matches=batchTasks[item.hash].orEmpty().filter{it.type!=OfflineTaskType.FailedList}
-                        if(matches.isNotEmpty())cloud(item,matches,service)else item
+                        val allMatches=batchTasks[item.hash].orEmpty()
+                        val matches=allMatches.filter{it.type!=OfflineTaskType.FailedList}
+                        if(matches.isEmpty()&&allMatches.any{it.type==OfflineTaskType.FailedList}){
+                            queue.update(account,item.copy(state=MagnetQueueState.ACTION,detail="云下载失败",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION,cloudTasks=null,progressPercent=null).checked(),expected=item)
+                            continue
+                        }
+                        if(matches.isNotEmpty())cloud(item,matches,service)
+                        else if(item.refreshChecks>=4)item.copy(state=MagnetQueueState.ACTION,detail="云端任务未找到，请核实",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION,cloudTasks=null,progressPercent=null)
+                        else item
                     }else if(item.state==MagnetQueueState.INDEXED){
                         // Verified index is enough for the label; files are read on open.
                         item.copy(completionKnown=true)
+                    }else if(item.state==MagnetQueueState.MANAGED&&item.refreshChecks>=4){
+                        item.copy(state=MagnetQueueState.ACTION,detail="原任务记录未找到，请核实",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION,progressPercent=null)
                     }else item
                     queue.update(account,refreshed.checked(),expected=item)
                 }catch(e:CancellationException){throw e}catch(e:Exception){
@@ -325,7 +335,7 @@ class MagnetParseWorker @AssistedInject constructor(
             cloudTasks=null,detail="云下载已完成 · 点击查看文件",completionKnown=true,progressPercent=null)
             .named(storedName=current.magnetName)
         val state=try{service.taskState(current,allowShared=true)}catch(e:CancellationException){throw e}
-            catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;null}
+            catch(e:Exception){throw e}
         if(state?.type==OfflineTaskType.CompletedList&&state.task.status==2){
             if(state.task.fileId!=current.cid&&MagnetRoutePolicy.readableTask(true,state.task.status,state.task.fileId))
                 return cloud(item,listOf(state),service)
@@ -333,6 +343,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 detail="云下载已完成 · 点击查看文件",completionKnown=true,progressPercent=null)
                 .named(cloud=state.task.name,storedName=current.magnetName)
         }
+        if(state==null&&item.refreshChecks>=4)return item.copy(state=MagnetQueueState.ACTION,detail="云端任务未找到，请核实",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION,progressPercent=null)
         val detail=when(state?.type){
             OfflineTaskType.DownloadingList->"云下载中"
             OfflineTaskType.FailedList->"云下载失败 · 点击查看"
