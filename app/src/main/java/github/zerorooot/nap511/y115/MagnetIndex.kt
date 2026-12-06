@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /** Persistent provenance, scoped to the active account. Only verified cloud files are exported. */
-class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 4) {
+class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 5) {
     data class IndexedFile(val hash:String,val source:String,val folder:String,val fileId:String,val pickCode:String,val location:String)
     data class Status(val hash:String,val location:String,val verifiedAt:Long)
     override fun onCreate(db: SQLiteDatabase) {
@@ -20,11 +20,13 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         createLtxTable(db)
         createHistoryTable(db)
         createReverseTable(db)
+        createCloudHistoryTable(db)
     }
     private fun createLtxTable(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS ltx_evidence(account TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(account,hash))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion:Int, newVersion:Int) {
+        if(oldVersion<5)createCloudHistoryTable(db)
         if(oldVersion<4)createReverseTable(db)
         if(oldVersion<2)createLtxTable(db)
         if(oldVersion<3){
@@ -138,6 +140,62 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         }finally{db.endTransaction()}
         signal()
     }
+    private fun createCloudHistoryTable(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS cloud_history(account TEXT NOT NULL,hash TEXT NOT NULL,added INTEGER NOT NULL,type TEXT NOT NULL,resource TEXT NOT NULL,parent TEXT NOT NULL,payload TEXT NOT NULL,seen INTEGER NOT NULL,PRIMARY KEY(account,hash,added,type,resource,parent))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS cloud_history_resource ON cloud_history(account,resource)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS cloud_history_hash ON cloud_history(account,hash,type)")
+    }
+    private val historyGson=com.google.gson.Gson()
+    data class CloudHistoryRow(val task:github.zerorooot.nap511.data.model.OfflineTask,val type:github.zerorooot.nap511.data.model.OfflineTaskType,val seen:Long)
+    fun saveCloudHistory(account:String,type:github.zerorooot.nap511.data.model.OfflineTaskType,tasks:List<github.zerorooot.nap511.data.model.OfflineTask>):Int{
+        if(account.isBlank())return 0
+        val db=writableDatabase
+        var added=0
+        val now=System.currentTimeMillis()
+        db.beginTransaction()
+        try{
+            for(task in tasks){
+                val hash=task.infoHash.lowercase(Locale.ROOT)
+                if(!validHash(hash))continue
+                val args=arrayOf(account,hash,task.addTime.toString(),type.name,task.fileId,task.wpPathId)
+                val exists=db.rawQuery("SELECT 1 FROM cloud_history WHERE account=? AND hash=? AND added=? AND type=? AND resource=? AND parent=?",args).use{it.moveToFirst()}
+                val v=ContentValues().apply{
+                    put("account",account);put("hash",hash);put("added",task.addTime);put("type",type.name)
+                    put("resource",task.fileId);put("parent",task.wpPathId);put("payload",historyGson.toJson(task));put("seen",now)
+                }
+                check(db.insertWithOnConflict("cloud_history",null,v,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+                if(!exists)added++
+                if(containsLtx(task.name))putLtx(db,account,hash)
+                if(type==github.zerorooot.nap511.data.model.OfflineTaskType.CompletedList&&task.status==2)putHistory(db,account,hash,"downloaded",now)
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        if(tasks.isNotEmpty())signal()
+        return added
+    }
+    fun cloudHistory(account:String,hash:String?=null,resource:String?=null,completedOnly:Boolean=false):List<CloudHistoryRow>{
+        if(account.isBlank())return emptyList()
+        val where=mutableListOf("account=?")
+        val args=mutableListOf(account)
+        if(hash!=null){where.add("hash=?");args.add(hash.lowercase(Locale.ROOT))}
+        if(resource!=null){where.add("resource=?");args.add(resource)}
+        if(completedOnly){where.add("type=?");args.add("CompletedList")}
+        return readableDatabase.rawQuery("SELECT payload,type,seen FROM cloud_history WHERE "+where.joinToString(" AND ")+" ORDER BY seen DESC",args.toTypedArray()).use{c->
+            buildList{while(c.moveToNext()){
+                runCatching{CloudHistoryRow(historyGson.fromJson(c.getString(0),github.zerorooot.nap511.data.model.OfflineTask::class.java),
+                    github.zerorooot.nap511.data.model.OfflineTaskType.valueOf(c.getString(1)),c.getLong(2))}.getOrNull()?.let{add(it)}
+            }}
+        }
+    }
+    fun cloudHistoryCount(account:String):Int=readableDatabase.rawQuery("SELECT COUNT(DISTINCT hash) FROM cloud_history WHERE account=?",arrayOf(account)).use{if(it.moveToFirst())it.getInt(0)else 0}
+    fun historySyncPage(account:String,type:String):Int=app.getSharedPreferences(PREFS,0).getInt("cloud_sync_page_${account}_$type",1)
+    fun setHistorySyncPage(account:String,type:String,page:Int){
+        check(app.getSharedPreferences(PREFS,0).edit().putInt("cloud_sync_page_${account}_$type",page).commit()){"历史同步进度保存失败"}
+    }
+    fun historySyncTime(account:String):Long=app.getSharedPreferences(PREFS,0).getLong("cloud_sync_time_$account",0L)
+    fun markHistorySynced(account:String){app.getSharedPreferences(PREFS,0).edit().putLong("cloud_sync_time_$account",System.currentTimeMillis()).apply()}
+    fun preferLocalHistory(account:String)=app.getSharedPreferences(PREFS,0).getBoolean("prefer_cloud_history_$account",true)
+    fun setPreferLocalHistory(account:String,enabled:Boolean){app.getSharedPreferences(PREFS,0).edit().putBoolean("prefer_cloud_history_$account",enabled).apply()}
     private fun createReverseTable(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS reverse_task(account TEXT NOT NULL, resource TEXT NOT NULL, hash TEXT NOT NULL, name TEXT, PRIMARY KEY(account,resource,hash))")
         db.execSQL("CREATE INDEX IF NOT EXISTS provenance_file ON provenance(account,file_id)")
@@ -280,6 +338,10 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         @Volatile private var instance:MagnetIndex?=null
         @Volatile private var appContext:Context?=null
         fun initialize(context:Context){appContext=context.applicationContext}
+        fun cacheCloudTasks(account:String,type:github.zerorooot.nap511.data.model.OfflineTaskType,tasks:List<github.zerorooot.nap511.data.model.OfflineTask>){
+            val app=appContext?:return
+            runCatching{get(app).saveCloudHistory(account,type,tasks)}.onFailure{UnifiedLog.event("magnet_index","cloud_history_save_failed",error=it)}
+        }
         fun recordCompletedTasks(account:String,tasks:List<github.zerorooot.nap511.data.model.OfflineTask>){
             val app=appContext?:return
             val hashes=CompletedMagnetEvidence.hashes(tasks)
