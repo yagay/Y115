@@ -383,32 +383,37 @@ fun FileScreen(
         return bean.isFolder&&!state.isQueryState&&bean.name !in TempCategoryPolicy.categories&&
             (state.currentCid==temp.cid||path.any{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})
     }
+    fun classifyFolder(bean:FileBean,category:String?=null){
+        if(categoryBusy||!canClassify(bean))return
+        categoryBusy=true
+        val cfg=fileViewModel.settingUiStateFlow.value
+        scope.launch{
+            try{
+                val service=PreviewRepository(fileViewModel.fileRepository,PreviewStore(context)).apply{layout=cfg.cloudLayout()}
+                val result=service.classifySelectedFolder(cfg.uid,bean.categoryId,bean.name,category){
+                    fileViewModel.settingUiStateFlow.value.let{it.uid==cfg.uid&&it.cloudLayout()==cfg.cloudLayout()}&&
+                        !TransferGuard.active(context,cfg.uid)&&!DirectoryRequestGuard.blocked()
+                }
+                toastProvider.showToast("已分类到 "+result)
+                categoryFolder=null
+                refresh(true)
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                if(category==null&&e.message?.contains("分类证据")==true&&canClassify(bean)){
+                    categoryFolder=bean
+                }else toastProvider.showToast(e.message?:"分类失败")
+            }finally{categoryBusy=false}
+        }
+    }
     categoryFolder?.let{bean->
-        AlertDialog(onDismissRequest={if(!categoryBusy)categoryFolder=null},title={Text("磁力文件夹分类")},
+        AlertDialog(onDismissRequest={if(!categoryBusy)categoryFolder=null},title={Text("无法自动识别分类")},
             text={Column{
                 Text(bean.name)
-                Text("仅处理当前文件夹，不扫描历史任务")
-                listOf("自动识别" to null,"移动到 LTX" to TempCategoryPolicy.LTX,"移动到其他" to TempCategoryPolicy.OTHER).forEach{(label,category)->
-                    TextButton(enabled=!categoryBusy,onClick={
-                        categoryBusy=true
-                        val cfg=fileViewModel.settingUiStateFlow.value
-                        scope.launch{
-                            try{
-                                val service=PreviewRepository(fileViewModel.fileRepository,PreviewStore(context)).apply{layout=cfg.cloudLayout()}
-                                val result=service.classifySelectedFolder(cfg.uid,bean.categoryId,bean.name,category){
-                                    fileViewModel.settingUiStateFlow.value.let{it.uid==cfg.uid&&it.cloudLayout()==cfg.cloudLayout()}&&
-                                        !TransferGuard.active(context,cfg.uid)&&!DirectoryRequestGuard.blocked()
-                                }
-                                toastProvider.showToast("已分类到 "+result)
-                                categoryFolder=null
-                                refresh(true)
-                            }catch(e:CancellationException){throw e}
-                            catch(e:Exception){toastProvider.showToast(e.message?:"分类失败")}
-                            finally{categoryBusy=false}
-                        }
-                    }){Text(label)}
+                Text("当前文件夹缺少可靠分类证据，请手动指定。")
+                listOf("移动到 LTX" to TempCategoryPolicy.LTX,"移动到其他" to TempCategoryPolicy.OTHER).forEach{(label,category)->
+                    TextButton(enabled=!categoryBusy,onClick={classifyFolder(bean,category)}){Text(label)}
                 }
-            }},confirmButton={TextButton(enabled=!categoryBusy,onClick={categoryFolder=null}){Text("关闭")}})
+            }},confirmButton={TextButton(enabled=!categoryBusy,onClick={categoryFolder=null}){Text("取消")}})
     }
 
     fun myAppBarOnClick(action: AppBarAction) {
@@ -618,7 +623,7 @@ fun FileScreen(
             onAria2Download = ::onMenuAria2Download,
             onForceOpen = { showForceOpenDialogBean = it },
             canClassify = ::canClassify,
-            onClassify = { if(canClassify(it))categoryFolder=it },
+            onClassify = { classifyFolder(it) },
             onLoadImage = { fileBean ->
                 fileViewModel.getImage(fileBean)
             })
