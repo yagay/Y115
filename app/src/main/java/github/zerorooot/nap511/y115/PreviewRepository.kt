@@ -839,7 +839,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             if(indexRateLimited.get()&&done<items.size)kotlinx.coroutines.delay(1000)
         }
     }
-    private suspend fun recoverOrphanSources(account:String,session:SessionGuard,known:Set<String>,progress:MagnetIndexScanProgress,historyBudget:Int,parallelism:Int){
+    private suspend fun recoverOrphanSources(account:String,session:SessionGuard,known:Set<String>,progress:MagnetIndexScanProgress,historyBudget:Int,parallelism:Int,completedPages:Map<Int,OfflineInfo>){
         progress.emit("定位临时下载文件夹")
         fun findChild(files:List<FileBean>,parent:String,name:String):String?{
             val matches=files.filter{it.name==name&&it.fileId.isBlank()&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)}
@@ -899,15 +899,13 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             return
         }
         progress.emit("查询历史离线任务",0,historyBudget,pending=unresolved.size)
-        val sign=repo.getOfflineSign().sign
-        check(sign.isNotBlank()){"无法读取历史离线任务"}
         val matches=mutableMapOf<String,MutableSet<String>>()
         var exhausted=false
         val fingerprints=mutableSetOf<List<String>>()
         for(page in 1..historyBudget){
             session.requireValid()
             check(store.index.enabled()){"索引联动已关闭"}
-            val result=repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
+            val result=completedPages[page] ?: break
             session.requireValid()
             check(result.state){"读取历史任务失败"}
             val finished=MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size)
@@ -940,13 +938,45 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         progress.unresolved(IndexScanPolicy.pendingCount(unresolved,matches))
         if(!exhausted)progress.note("已达到本次历史查询页数上限；未匹配目录仍待核实")
     }
-    suspend fun rebuildMagnetIndex(account:String,historyPages:Int=0,parallelism:Int=IndexScanPolicy.DEFAULT_PARALLELISM,onProgress:suspend (MagnetIndexProgress)->Unit={}):MagnetIndexReport {
+    private suspend fun readCompletedHistory(account:String,session:SessionGuard,pages:Int,progress:MagnetIndexScanProgress):Map<Int,OfflineInfo>{
+        val budget=MagnetRoutePolicy.historyPageLimit(pages)
+        if(budget==0)return emptyMap()
+        val result=linkedMapOf<Int,OfflineInfo>()
+        try{
+            progress.emit("恢复已完成任务记录",0,budget)
+            val sign=repo.getOfflineSign().sign
+            check(sign.isNotBlank()){"无法读取历史离线任务"}
+            val seen=mutableSetOf<List<String>>()
+            for(page in 1..budget){
+                session.requireValid()
+                check(store.index.enabled()){"索引联动已关闭"}
+                val response=repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
+                session.requireValid()
+                check(response.state){"读取历史任务失败"}
+                val finished=MagnetRoutePolicy.pageFinished(page,response.page,response.pageCount,response.tasks.size)
+                if(response.tasks.isNotEmpty())check(seen.add(response.tasks.map{it.infoHash+":"+it.fileId}.sorted())){"历史任务分页重复"}
+                result[page]=response
+                progress.emit("恢复已完成任务记录",page,IndexScanPolicy.progressTotal(response.pageCount,budget))
+                if(finished)break
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){
+            if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
+            progress.error("部分历史完成任务读取失败")
+            UnifiedLog.event("magnet_index","completion_history_read_failed",error=e)
+        }
+        return result
+    }
+    suspend fun rebuildMagnetIndex(account:String,historyPages:Int=0,parallelism:Int=IndexScanPolicy.DEFAULT_PARALLELISM,
+        completionPages:Int=historyPages,onProgress:suspend (MagnetIndexProgress)->Unit={}):MagnetIndexReport {
         onProgress(MagnetIndexProgress("等待索引扫描锁"))
         return indexRebuildLock.withLock {
             val session=SessionGuard.capture(account)
             val progress=MagnetIndexScanProgress(onProgress)
             val records=store.records(account).filter{it.submitted}
             indexRateLimited.set(false)
+            // Fetch each historical task page only once, even when no orphan folder remains.
+            val completedPages=readCompletedHistory(account,session,maxOf(historyPages,completionPages),progress)
             parallelIndexPhase(records,parallelism,"复核已记录临时目录",progress){item->
                 session.requireValid()
                 check(store.index.enabled()){"索引联动已关闭"}
@@ -969,7 +999,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     updateIndex{store.index.invalidateSource(account,item.cid)}
                 }
             }
-            try{recoverOrphanSources(account,session,records.map{it.cid}.toSet(),progress,MagnetRoutePolicy.historyPageLimit(historyPages),parallelism)}
+            try{recoverOrphanSources(account,session,records.map{it.cid}.toSet(),progress,MagnetRoutePolicy.historyPageLimit(historyPages),parallelism,completedPages)}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){progress.error("历史离线任务或临时目录读取失败");UnifiedLog.event("magnet_index","recover_history_failed",error=e)}
             for(location in listOf("played","saved")){

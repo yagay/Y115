@@ -51,7 +51,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             }
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
-        if(changed){signal();UnifiedLog.event("magnet_index","completion_history_saved")}
+        if(changed){signal();UnifiedLog.event("magnet_index","completion_history_saved",code=hashes.distinct().size)}
     }
     fun migrateCompletedPreviews(account:String){
         if(account.isBlank())return
@@ -233,7 +233,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         fun initialize(context:Context){appContext=context.applicationContext}
         fun recordCompletedTasks(account:String,tasks:List<github.zerorooot.nap511.data.model.OfflineTask>){
             val app=appContext?:return
-            val hashes=tasks.filter{it.status==2}.map{it.infoHash}
+            val hashes=CompletedMagnetEvidence.hashes(tasks)
             if(hashes.isEmpty())return
             runCatching{get(app).recordCompleted(account,hashes)}.onFailure{UnifiedLog.event("magnet_index","completion_history_failed",error=it)}
         }

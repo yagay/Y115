@@ -48,27 +48,8 @@ class MagnetIndexWorker @AssistedInject constructor(
             index.markAttempted(account)
             val historyBudget=IndexScanPolicy.historyBudget(manualRebuild,state.magnetHistoryPages)
             index.migrateCompletedPreviews(account)
-            // Independent of folder discovery: completed tasks may have already been moved.
-            // Manual rebuild honors the configured history budget; periodic verification reads one page.
-            val completionPages=if(manualRebuild)historyBudget else 1
-            if(completionPages>0){
-                val session=SessionGuard.capture(account)
-                val sign=repo.getOfflineSign().sign
-                if(sign.isNotBlank()){
-                    val seen=mutableSetOf<List<String>>()
-                    for(page in 1..completionPages){
-                        session.requireValid()
-                        if(!index.enabled())break
-                        val result=repo.getOfflineTaskList(account,sign,page,github.zerorooot.nap511.data.model.OfflineTaskType.CompletedList)
-                        session.requireValid()
-                        if(!result.state)break
-                        publish(MagnetIndexProgress("恢复已完成任务记录",done=page,total=completionPages))
-                        val fingerprint=result.tasks.map{it.infoHash}.sorted()
-                        if(!seen.add(fingerprint)||MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size))break
-                    }
-                }
-            }
-            val report=service.rebuildMagnetIndex(account,historyBudget,index.scanParallelism()){publish(it)}
+            val report=service.rebuildMagnetIndex(account,historyBudget,index.scanParallelism(),
+                completionPages=if(manualRebuild)historyBudget else 1){publish(it)}
             if(report.complete)index.markRebuilt(account)
             val final=MagnetIndexProgress(if(report.complete)action+"完成" else action+"结束（部分待核实）",
                 checked=report.checked,unresolved=report.unresolved,errors=report.errors,
