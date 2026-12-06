@@ -66,6 +66,7 @@ class PreviewStore(context: Context) {
         val all=read()
         val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:return@synchronized
         if(!current.completedProof)check(prefs.edit().putString("records",gson.toJson(all.map{if(it==current)it.copy(completedProof=true,submitted=true)else it})).commit()){"完成凭据保存失败"}
+        runCatching{index.recordCompleted(current.account,listOf(current.hash))}.onFailure{UnifiedLog.event("magnet_index","completion_history_failed",error=it)}
     }
     /** Only remove consent targets from the persisted plan; stale UI touches cannot restore them. */
     fun finishOldCleanup(item:PreviewRecord,key:String)=synchronized(lock){

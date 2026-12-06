@@ -48,7 +48,9 @@ class MagnetIndexProvider:ContentProvider(){
                 cursor.addRow(arrayOf<Any>("","unavailable",0L,""));return cursor
             }
             val session=SessionGuard.capture(account)
-            val rows=index.snapshot(account)
+            val includeHistory=caller=="com.yagay.yjavdb"&&uri.getQueryParameter("history")=="1"
+            if(includeHistory)index.migrateCompletedPreviews(account)
+            val rows=index.snapshot(account)+(if(includeHistory)index.historySnapshot(account) else emptyList())
             session.requireValid()
             val token=MagnetIndex.token(AccountRuntime.namespace,rows)
             val unchanged=uri.getQueryParameter("version")==token

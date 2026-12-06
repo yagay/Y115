@@ -25,6 +25,7 @@ fun MagnetIndexSettings(){
     var javDbBridge by remember { mutableStateOf(index.javDbBridgeEnabled()) }
     var parallelism by remember{mutableIntStateOf(index.scanParallelism())}
     var count by remember{mutableIntStateOf(0)}
+    var historyCount by remember{mutableIntStateOf(0)}
     var note by remember{mutableStateOf("")}
     var submitting by remember{mutableStateOf(false)}
     var last by remember{mutableStateOf<MagnetIndex.RebuildOutcome?>(null)}
@@ -42,8 +43,8 @@ fun MagnetIndexSettings(){
     val running=active?.state==WorkInfo.State.RUNNING
     val busy=submitting||active!=null
     LaunchedEffect(account,enabled,manual,periodic){
-        val values=withContext(Dispatchers.IO){index.verifiedCount(account) to index.lastOutcome(account)}
-        count=values.first;last=values.second
+        val values=withContext(Dispatchers.IO){index.migrateCompletedPreviews(account);Triple(index.verifiedCount(account),index.lastOutcome(account),index.historyCount(account))}
+        count=values.first;last=values.second;historyCount=values.third
     }
     suspend fun enqueue(manualRebuild:Boolean=false){
         submitting=true;note=""
@@ -56,7 +57,7 @@ fun MagnetIndexSettings(){
     Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
         Text("115 磁力索引联动",style=MaterialTheme.typography.titleMedium)
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("允许 YProjectJAV 读取已有资源 Hash",Modifier.weight(1f))
+            Text("允许 YProjectJAV / YJavDB 读取资源 Hash",Modifier.weight(1f))
             Switch(checked=enabled,onCheckedChange={value->
                 enabled=value;index.setEnabled(value)
                 scope.launch{
@@ -71,7 +72,7 @@ fun MagnetIndexSettings(){
                 index.setJavDbBridgeEnabled(it)
             })
         }
-        Text("只共享经核实的磁力 Hash 与状态，不共享账号凭证。后台每6小时仅复核已有目录，记录24小时过期。手动重建按历史任务扫描页数设置查询；设为0则不查询历史。",style=MaterialTheme.typography.bodySmall)
+        Text("只共享经核实的磁力 Hash 与状态，不共享账号凭证。实时核实状态24小时过期；已确认的历史记录永久保存。后台复核目录并读取一页完成任务；手动重建按历史任务页数恢复。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("索引并发任务：$parallelism",Modifier.weight(1f))
             TextButton(enabled=!busy&&parallelism>1,onClick={parallelism--;index.setScanParallelism(parallelism)}){Text("−")}
@@ -80,6 +81,7 @@ fun MagnetIndexSettings(){
         Text("不同目录并发读取；同目录顺序分页，遇到限流自动降为单任务。",style=MaterialTheme.typography.bodySmall)
         Text("当前已核实："+(if(running&&taskProgress!=null&&taskProgress.stage.isNotBlank())taskProgress.verified else count)+" 条磁力",
             style=MaterialTheme.typography.titleSmall)
+        Text("永久历史索引：$historyCount 条磁力",style=MaterialTheme.typography.titleSmall)
         if(enabled&&(busy||manualActive!=null)){
             val stage=when{
                 submitting->"正在提交索引任务"

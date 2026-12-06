@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /** Persistent provenance, scoped to the active account. Only verified cloud files are exported. */
-class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 2) {
+class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 3) {
     data class IndexedFile(val hash:String,val source:String,val folder:String,val fileId:String,val pickCode:String,val location:String)
     data class Status(val hash:String,val location:String,val verifiedAt:Long)
     override fun onCreate(db: SQLiteDatabase) {
@@ -18,12 +18,58 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         db.execSQL("CREATE INDEX provenance_folder ON provenance(account,folder)")
         db.execSQL("CREATE INDEX provenance_source ON provenance(account,source)")
         createLtxTable(db)
+        createHistoryTable(db)
     }
     private fun createLtxTable(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS ltx_evidence(account TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(account,hash))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion:Int, newVersion:Int) {
         if(oldVersion<2)createLtxTable(db)
+        if(oldVersion<3){
+            createHistoryTable(db)
+            db.execSQL("INSERT OR IGNORE INTO download_history(account,hash,location,confirmed) SELECT account,hash,location,MAX(verified) FROM provenance WHERE verified>0 GROUP BY account,hash,location")
+        }
+    }
+    private fun createHistoryTable(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS download_history(account TEXT NOT NULL, hash TEXT NOT NULL, location TEXT NOT NULL, confirmed INTEGER NOT NULL, PRIMARY KEY(account,hash,location))")
+    }
+    private fun putHistory(db:SQLiteDatabase,account:String,hash:String,location:String,at:Long):Boolean {
+        if(account.isBlank()||!validHash(hash)||location !in setOf("downloaded","saved","played","temp")||at<=0)return false
+        val values=ContentValues().apply{put("account",account);put("hash",hash);put("location",location);put("confirmed",at)}
+        return db.insertWithOnConflict("download_history",null,values,SQLiteDatabase.CONFLICT_IGNORE)!=-1L
+    }
+    /** Positive completion evidence survives rename, move, deletion and live index expiry. */
+    fun recordCompleted(account:String,hashes:Iterable<String>){
+        if(account.isBlank())return
+        val db=writableDatabase
+        var changed=false
+        val now=System.currentTimeMillis()
+        db.beginTransaction()
+        try{
+            hashes.map{it.lowercase(Locale.ROOT)}.distinct().forEach{hash->
+                if(putHistory(db,account,hash,"downloaded",now))changed=true
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        if(changed){signal();UnifiedLog.event("magnet_index","completion_history_saved")}
+    }
+    fun migrateCompletedPreviews(account:String){
+        if(account.isBlank())return
+        val prefs=app.getSharedPreferences(PREFS,0)
+        val key="completion_migrated_v3_"+account
+        if(prefs.getBoolean(key,false))return
+        recordCompleted(account,PreviewStore(app).records(account).filter{it.completedProof}.map{it.hash})
+        prefs.edit().putBoolean(key,true).apply()
+    }
+    fun historySnapshot(account:String):List<Status>{
+        if(account.isBlank())return emptyList()
+        return readableDatabase.rawQuery("SELECT hash,location,confirmed FROM download_history WHERE account=? ORDER BY hash,location",arrayOf(account)).use{c->
+            buildList{while(c.moveToNext())add(Status(c.getString(0),"history_"+c.getString(1),c.getLong(2)))}
+        }
+    }
+    fun historyCount(account:String):Int{
+        if(account.isBlank())return 0
+        return readableDatabase.rawQuery("SELECT COUNT(DISTINCT hash) FROM download_history WHERE account=?",arrayOf(account)).use{if(it.moveToFirst())it.getInt(0) else 0}
     }
     private fun containsLtx(name:String)=java.text.Normalizer.normalize(name,java.text.Normalizer.Form.NFKC).contains("LTX",ignoreCase=true)
     private fun putLtx(db:SQLiteDatabase,account:String,hash:String):Boolean {
@@ -51,6 +97,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             put("file_id",id);put("pick_code",pick);put("location",location);put("verified",verified)
         }
         check(db.insertWithOnConflict("provenance",null,v,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+        if(verified>0L)putHistory(db,account,hash,location,verified)
     }
     fun recordScan(account:String,hash:String,source:String,scan:PreviewScan,expectedEpoch:Long=epoch()) {
         if(account.isBlank()||!validHash(hash)||!DirectoryScope.validId(source)||source=="0")return
@@ -106,6 +153,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             val now=System.currentTimeMillis()
             expected.forEach{row->
                 val verified=if(actual[row.fileId]?.pickCode==row.pickCode)now else 0L
+                if(verified>0L)putHistory(db,account,row.hash,location,verified)
                 if(verified>0L&&validHash(row.hash)&&actual[row.fileId]?.name?.let(::containsLtx)==true)putLtx(db,account,row.hash)
                 db.execSQL("UPDATE provenance SET verified=? WHERE account=? AND hash=? AND folder=? AND file_id=? AND pick_code=? AND location=?",arrayOf<Any>(verified,account,row.hash,folder,row.fileId,row.pickCode,location))
             }
@@ -183,6 +231,12 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         @Volatile private var instance:MagnetIndex?=null
         @Volatile private var appContext:Context?=null
         fun initialize(context:Context){appContext=context.applicationContext}
+        fun recordCompletedTasks(account:String,tasks:List<github.zerorooot.nap511.data.model.OfflineTask>){
+            val app=appContext?:return
+            val hashes=tasks.filter{it.status==2}.map{it.infoHash}
+            if(hashes.isEmpty())return
+            runCatching{get(app).recordCompleted(account,hashes)}.onFailure{UnifiedLog.event("magnet_index","completion_history_failed",error=it)}
+        }
         fun sessionChanged(){appContext?.let{runCatching{it.contentResolver.notifyChange(URI,null)}}}
         fun get(context:Context):MagnetIndex=instance?:synchronized(this){instance?:MagnetIndex(context.applicationContext).also{instance=it}}
         fun invalidateRemote(account:String,ids:Collection<String>){

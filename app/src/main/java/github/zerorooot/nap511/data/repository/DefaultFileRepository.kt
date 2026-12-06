@@ -93,7 +93,14 @@ class DefaultFileRepository @Inject constructor(
     override suspend fun getOfflineTaskList(
         uid: String, sign: String, page: Int, offlineTaskType: OfflineTaskType
     ): OfflineInfo {
-        return offlineApi.taskList(uid, sign, page, offlineTaskType.stat)
+        val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
+        val result=offlineApi.taskList(uid, sign, page, offlineTaskType.stat)
+        session.requireValid()
+        if(result.state&&offlineTaskType==OfflineTaskType.CompletedList)withContext(Dispatchers.IO){
+            session.requireValid()
+            github.zerorooot.nap511.y115.MagnetIndex.recordCompletedTasks(uid,result.tasks)
+        }
+        return result
     }
 
 
