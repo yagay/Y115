@@ -571,6 +571,49 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             updated
         }
     }
+    /** Explicit single-folder operation. No history lookup or sibling directory traversal. */
+    suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,allowMove:suspend ()->Boolean={true}):String=submitLock.withLock{
+        require(DirectoryScope.validId(cid)&&cid!="0"&&name !in TempCategoryPolicy.categories)
+        val session=SessionGuard.capture(account)
+        layout.validate()
+        check(allowMove()&&!PreviewUse.busy()){"请先结束播放或传输"}
+        val page=repo.getFiles(cid=cid,limit=1,fcMix=1)
+        session.requireValid()
+        val last=page.path.lastOrNull()?:error("无法核实目录")
+        check(page.isSuccess&&DirectoryScope.matches(cid,page.cid,last.cid)&&last.name==name){"文件夹已变化"}
+        val ancestors=page.path
+        val temp=ancestors.firstOrNull{it.name==layout.temp&&ancestors.any{root->root.cid==it.pid&&root.name==layout.root&&root.pid=="0"}}?:error("不在Y115临时目录")
+        val actual=last.pid
+        check(actual==temp.cid||ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){"仅支持临时目录下的任务文件夹"}
+        val record=store.activeRecords(account).firstOrNull{it.cid==cid&&it.name==name}
+        val selected=category?:run{
+            val title=record?.magnetName?.takeIf{MagnetTitlePolicy.valid(record.hash,it)!=null}
+                ?:error("没有可靠磁力名称，请手动选择分类")
+            TempCategoryPolicy.category("",title)
+        }
+        require(selected in TempCategoryPolicy.categories)
+        val target=cloud.tempCategory(account,layout.copy(classifyTemp=true),selected)
+        session.requireValid()
+        check(allowMove()&&!PreviewUse.busy()){"分类条件已变化"}
+        if(actual!=target.cid){
+            if(record!=null)store.categoryUpdate(record,actual,false,record.magnetName,target.cid)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
+                session.requireValid()
+                val result=repo.move(mapOf("pid" to target.cid,"fid[0]" to cid))
+                session.requireValid()
+                val after=repo.getFiles(cid=cid,limit=1,fcMix=1)
+                session.requireValid()
+                val path=after.path.lastOrNull()
+                check(after.isSuccess&&DirectoryScope.matches(cid,after.cid,path?.cid)&&path?.pid==target.cid&&path?.name==name){"移动未核实，请检查网盘"}
+                if(!result.state)UnifiedLog.event("magnet","manual_category_response_unconfirmed")
+                if(record!=null)store.categoryUpdate(record,target.cid,true,record.magnetName,null)
+                github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(actual)
+                github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target.cid)
+            }
+        }else if(record!=null)store.categoryUpdate(record,actual,true,record.magnetName,null)
+        UnifiedLog.event("magnet","manual_category_done")
+        selected
+    }
     data class CategoryRepair(val cid:String,val name:String,val parent:String,val evidence:String,
         val target:String=TempCategoryPolicy.LTX,val key:String="",val hash:String="")
     /** History first. Read each parent once, never infer ownership from a filename. */
