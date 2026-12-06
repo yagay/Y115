@@ -6,7 +6,7 @@ import com.google.gson.reflect.TypeToken
 import java.util.concurrent.atomic.AtomicInteger
 
 data class PreviewRecord(val account: String, val key: String, val hash: String, val cid: String,
-    val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false,val superseded:Boolean=false,val magnetName:String?=null,val classificationVerified:Boolean=false,val pendingCategoryParent:String?=null,val observedLtx:Boolean=false)
+    val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false,val superseded:Boolean=false,val magnetName:String?=null,val classificationVerified:Boolean=false,val pendingCategoryParent:String?=null,val observedLtx:Boolean=false,val freshDownload:Boolean=false,val completedProof:Boolean=false)
 
 data class PlayedPending(val recordKey:String,val fileId:String,val pickCode:String)
 data class PlayedRoot(val cid:String,val name:String,val parent:String?=null)
@@ -49,9 +49,14 @@ class PreviewStore(context: Context) {
         // A playback/refresh touch must never overwrite a verified cloud folder relocation.
         val merged=current?.let{item.copy(parent=it.parent,magnetName=it.magnetName?:item.magnetName,
             classificationVerified=it.classificationVerified,pendingCategoryParent=it.pendingCategoryParent,observedLtx=it.observedLtx||item.observedLtx,
-            submitted=it.submitted||item.submitted,superseded=it.superseded)}?:item
+            submitted=it.submitted||item.submitted,superseded=it.superseded,freshDownload=it.freshDownload||item.freshDownload,completedProof=it.completedProof||item.completedProof)}?:item
         val list = old.filterNot { it.account == item.account && it.cid == item.cid } + merged
         check(prefs.edit().putString("records", gson.toJson(list)).commit()) { "临时目录记录保存失败" }
+    }
+    fun markCompleted(item:PreviewRecord)=synchronized(lock){
+        val all=read()
+        val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:return@synchronized
+        if(!current.completedProof)check(prefs.edit().putString("records",gson.toJson(all.map{if(it==current)it.copy(completedProof=true,submitted=true)else it})).commit()){"完成凭据保存失败"}
     }
     fun latest(item:PreviewRecord):PreviewRecord?=records(item.account).firstOrNull{it.key==item.key&&it.cid==item.cid}
     fun observeLtx(item:PreviewRecord)=synchronized(lock){

@@ -476,6 +476,9 @@ class MagnetActivity : ComponentActivity() {
     }
     private suspend fun openIndexed(hash:String):Boolean {
         if(hash.isBlank())return false
+        // An explicit new download must not be shadowed by old archived/indexed copies.
+        val fresh=store.activeRecords(account).firstOrNull{it.hash==hash&&it.freshDownload&&it.submitted}
+        if(fresh!=null&&service.owned(fresh))return false
         val files=service.scanIndexed(account,hash)
         if(files.isEmpty())return false
         val same=indexedHash==hash
@@ -541,7 +544,6 @@ class MagnetActivity : ComponentActivity() {
     }
     private fun retryDownload(link:String)=runTask{
         retryLink=link
-        closeResource()
         submitRecovered(link,false,true)
     }
     private suspend fun waitForFiles(item:PreviewRecord){
@@ -564,7 +566,6 @@ class MagnetActivity : ComponentActivity() {
     private fun resume(item: PreviewRecord) = runTask {
         val link=retryMagnet(item)
         retryLink=link
-        if(openIndexed(item.hash))return@runTask
         val owned=try{service.owned(item)}catch(e:CancellationException){throw e}catch(_:Exception){false}
         if(!owned){
             unresolvedLink=link;localConflict=true;message="历史目录已移动或无法确认；可重新检查或重新下载"
@@ -838,8 +839,8 @@ class MagnetActivity : ComponentActivity() {
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { refresh() }, enabled = !busy) { Text("立即刷新") }
                     }
-                    if(entries.isEmpty()&&cloudState?.type!=OfflineTaskType.DownloadingList)retryLink?.let{link->
-                        OutlinedButton(enabled=!busy,onClick={confirmRetry=link},modifier=Modifier.fillMaxWidth()){Text("找不到文件？重新下载")}
+                    if(cloudState?.type!=OfflineTaskType.DownloadingList)retryLink?.let{link->
+                        OutlinedButton(enabled=!busy,onClick={confirmRetry=link},modifier=Modifier.fillMaxWidth()){Text("完全重新下载")}
                     }
                     cloudState?.takeIf { it.type == OfflineTaskType.DownloadingList }?.let {
                         LinearProgressIndicator(progress = { (it.task.percentDone / 100.0).toFloat().coerceIn(0f,1f) }, modifier = Modifier.fillMaxWidth())
@@ -908,8 +909,8 @@ class MagnetActivity : ComponentActivity() {
             }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
         confirmRetry?.let{link->AlertDialog(onDismissRequest={confirmRetry=null},
-            title={Text("忽略旧记录并重新下载？")},
-            text={Text("将再次检查云任务；如果无法确认旧资源，仍可按你的确认新建独立临时目录，可能重复下载并消耗配额。不会覆盖、删除原网盘文件或取消旧任务。旧记录将保留用于核查。")},
+            title={Text("完全重新下载？")},
+            text={Text("将忽略本地旧资源并新建独立目录。如果115拒绝重复任务，只清除该Hash已完成或失败的离线任务记录，再重新提交；保留原有网盘文件，不取消正在下载的任务。可能再次消耗配额。")},
             confirmButton={TextButton(onClick={confirmRetry=null;retryDownload(link)}){Text("重新下载")}},
             dismissButton={TextButton(onClick={confirmRetry=null}){Text("取消")}})}
         confirmCloud?.let{link->AlertDialog(onDismissRequest={confirmCloud=null},

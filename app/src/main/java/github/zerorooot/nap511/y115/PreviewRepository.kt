@@ -151,7 +151,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     suspend fun existingTasks(account:String,hash:String,activeFirst:Boolean=false,
         onProgress:(Int,Int)->Unit={_,_->},
-        maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,requireComplete:Boolean=false):List<PreviewTaskState> {
+        maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,requireComplete:Boolean=false,includeFailed:Boolean=false):List<PreviewTaskState> {
         val session=SessionGuard.capture(account)
         require(hash.matches(Regex("[0-9a-fA-F]{40}")))
         val limit=MagnetRoutePolicy.historyPageLimit(maxPages)
@@ -165,8 +165,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(sign.isNotBlank()) { "无法获取115签名" }
         val matches=mutableListOf<PreviewTaskState>()
         // Active tasks first for submissions, completed tasks first for read-only discovery.
-        val types=if(activeFirst)listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList)
-            else listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList)
+        val types=(if(activeFirst)listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList)
+            else listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList))+(if(includeFailed)listOf(OfflineTaskType.FailedList)else emptyList())
         for(type in types) {
             val seen=mutableSetOf<List<String>>()
             var finished=false
@@ -229,7 +229,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         val pending=store.pendingPlayed(account).any{p->previous.any{it.key==p.recordKey}}
         val matches=try{
-            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=maxPages,requireComplete=previous.isNotEmpty()&&!force)
+            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=if(force)maxOf(1,maxPages)else maxPages,requireComplete=previous.isNotEmpty()&&!force,includeFailed=force)
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){
             UnifiedLog.event("magnet","history_check_unconfirmed",error=e)
@@ -247,18 +247,18 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(previous.isNotEmpty()&&!MagnetRoutePolicy.mayReplaceHistory(force,allMissing,true,pending))
             return@withLock AutoCloudResult.NeedsConfirmation("旧目录无法确认，可检查网盘或明确重新下载")
         if(force&&matches.any{it.type==OfflineTaskType.DownloadingList})
-            return@withLock AutoCloudResult.Existing(matches)
+            return@withLock AutoCloudResult.NeedsConfirmation("同一磁力正在云端下载，请等任务结束后再重新下载；不会取消正在下载的任务")
         UnifiedLog.event("magnet",if(force)"history_manual_replace" else if(previous.isNotEmpty())"history_auto_replace" else "auto_cloud_history_policy_satisfied")
         val knownName=resolvedName?.takeIf{it.isNotBlank()}
             ?: matches.mapNotNull{it.task.name.takeIf{n->n.isNotBlank()}}.distinct().singleOrNull()
             ?: previous.firstNotNullOfOrNull{it.magnetName?.takeIf{n->n.isNotBlank()}}
-        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty(),resolvedName=knownName)
+        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty(),resolvedName=knownName,redownload=force,onProgress=onProgress)
         AutoCloudResult.Managed(record,true)
     }
     suspend fun prepare(account:String,magnet:String,dest:String):PreviewRecord=submitLock.withLock{
         prepareLocked(account,magnet,dest)
     }
-    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null):PreviewRecord {
+    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null,redownload:Boolean=false,onProgress:(Int,Int)->Unit={_,_->}):PreviewRecord {
         val session=SessionGuard.capture(account)
         require(DirectoryScope.validId(dest)){"无效目标目录"}
         check(store.playedRoot(account)?.cid!=dest){"请勿把临时下载目标设置为已播放文件夹"}
@@ -284,16 +284,49 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         session.requireValid()
         check(folder.state && DirectoryScope.childFolder(parent,folder.cid,parent)) { "无法创建独立临时目录" }
         val time = System.currentTimeMillis()
-        val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, parent, name, time, time,magnetName=magnetName)
-        if(replace)store.replaceActive(record)else store.put(record)
+        val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, parent, name, time, time,magnetName=magnetName,
+            superseded=replace,freshDownload=redownload)
+        // Journal the destination, but keep the previous active record until the new task is accepted.
+        store.put(record)
         beforeMutation()
         session.requireValid()
         check(owned(record)){"无法验证新临时目录"}
-        // Explicit task destination, without changing the account-wide default path.
-        val result = repo.addManagedOfflineTask(listOf(magnet), record.cid, name)
+        var result=repo.addManagedOfflineTask(listOf(magnet),record.cid,name)
         session.requireValid()
-        check(result.first) { result.second }
-        return record.copy(submitted = true).also(store::put)
+        if(redownload&&!result.first&&MagnetRoutePolicy.duplicateTaskError(result.second)){
+            UnifiedLog.event("magnet","redownload_duplicate_detected")
+            // Only an explicit retry may clear an exact, terminal cloud task. Never clear the whole list.
+            val duplicate=existingTasks(account,hash,activeFirst=true,onProgress=onProgress,
+                maxPages=MagnetRoutePolicy.MAX_HISTORY_PAGES,requireComplete=true,includeFailed=true)
+            session.requireValid()
+            check(duplicate.isNotEmpty()){"115报告任务已存在，但无法确认旧任务；未删除任何记录"}
+            check(duplicate.none{it.type==OfflineTaskType.DownloadingList}){"同一磁力正在下载，未取消旧任务"}
+            check(duplicate.all{it.type==OfflineTaskType.FailedList||it.type==OfflineTaskType.CompletedList&&it.task.status==2}){"旧任务未确认结束，未删除记录"}
+            // Preserve completion evidence for managed old folders before the cloud history row disappears.
+            for(match in duplicate.filter{it.type==OfflineTaskType.CompletedList}){
+                for(old in store.records(account).filter{it.hash==hash&&(it.cid==match.task.wpPathId||it.cid==match.task.fileId)}){
+                    if(owned(old))store.markCompleted(old)
+                }
+            }
+            beforeMutation()
+            val sign=repo.getOfflineSign().sign
+            session.requireValid()
+            check(sign.isNotBlank()){"无法获取离线授权"}
+            val removed=repo.deleteOfflineTask(hashMapOf("hash[0]" to hash,"uid" to account,"sign" to sign,
+                "time" to (System.currentTimeMillis()/1000).toString(),"del_source_file" to "0"))
+            session.requireValid()
+            check(removed.state){"无法清除该磁力的旧离线记录："+removed.errorMsg.ifBlank{removed.error.ifBlank{removed.message}}}
+            UnifiedLog.event("magnet","redownload_old_task_record_removed")
+            // Submit exactly once more into the same new folder. Never change the magnet hash.
+            beforeMutation()
+            result=repo.addManagedOfflineTask(listOf(magnet),record.cid,name)
+            session.requireValid()
+        }
+        check(result.first){result.second}
+        val accepted=record.copy(submitted=true,superseded=false)
+        if(replace)store.replaceActive(accepted)else store.put(accepted)
+        UnifiedLog.event("magnet",if(redownload)"redownload_submitted" else "managed_download_submitted")
+        return accepted
     }
     /** Reclassify only completed, app-owned tasks. Move the whole directory to preserve all file IDs. */
     suspend fun reconcileCompletedCategory(item:PreviewRecord,state:PreviewTaskState,scan:PreviewScan?=null,
@@ -733,8 +766,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return null
     }
     suspend fun finished(record: PreviewRecord): Boolean {
-        if (!record.submitted) return false
-        val state = taskState(record,listOf(OfflineTaskType.CompletedList),20)
+        val latest=store.latest(record)?:record
+        if (!latest.submitted) return false
+        if(latest.completedProof)return true
+        val state = taskState(latest,listOf(OfflineTaskType.CompletedList),20)
         return state?.task?.status == 2
     }
     suspend fun cleanupEmpty(record:PreviewRecord):Boolean=submitLock.withLock{

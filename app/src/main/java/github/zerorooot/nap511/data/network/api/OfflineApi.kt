@@ -2,6 +2,7 @@ package github.zerorooot.nap511.data.network.api
 
 import github.zerorooot.nap511.data.model.BaseReturnMessage
 import github.zerorooot.nap511.data.model.OfflineInfo
+import github.zerorooot.nap511.data.model.OfflineUrlSubmitResponse
 import github.zerorooot.nap511.data.model.OfflineListCount
 import github.zerorooot.nap511.data.model.QuotaBean
 import github.zerorooot.nap511.data.model.SignBean
@@ -17,7 +18,7 @@ interface OfflineApi {
 
     @FormUrlEncoded
     @POST("web/lixian/?ct=lixian&ac=add_task_urls")
-    suspend fun addTask(@FieldMap body: HashMap<String, String>): BaseReturnMessage
+    suspend fun addTask(@FieldMap body: HashMap<String, String>): OfflineUrlSubmitResponse
 
     @GET("web/lixian/?ct=lixian&ac=get_quota_package_info")
     suspend fun quota(): QuotaBean

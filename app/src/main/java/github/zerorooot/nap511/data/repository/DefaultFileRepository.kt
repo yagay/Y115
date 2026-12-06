@@ -170,16 +170,18 @@ class DefaultFileRepository @Inject constructor(
         session.requireValid()
         val addTask = offlineApi.addTask(map)
         session.requireValid()
-        val message = if (addTask.state) {
-            "成功将任务添加到‘${offlinePath}’目录，剩余配额${surplus}个"
-        } else {
-            if (addTask.errorMsg.contains("请验证账号")) {
-                handle.invoke(true)
-            }
-            "任务添加失败，${addTask.errorMsg}"
+        val rows=addTask.result
+        val accepted=addTask.state&&(rows==null||rows.size==links.size&&rows.all{it.state})
+        val details=when{
+            !addTask.state->addTask.failureMessage()
+            rows!=null&&rows.size!=links.size->"服务器返回的任务数量不匹配"
+            rows!=null->rows.filterNot{it.state}.joinToString("；"){it.failureMessage()}
+            else->""
         }
-
-        Pair(addTask.state, message)
+        val message=if(accepted)"成功将任务添加到‘${offlinePath}’目录，剩余配额${surplus}个"
+            else "任务添加失败，$details"
+        if(!accepted&&details.contains("请验证账号"))handle.invoke(true)
+        Pair(accepted,message)
     }
 
     override suspend fun deleteOfflineTask(body: HashMap<String, String>): BaseReturnMessage {

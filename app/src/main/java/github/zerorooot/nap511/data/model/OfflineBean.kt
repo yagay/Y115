@@ -28,6 +28,19 @@ data class OfflineInfo(
     val isLoadedComplete: Boolean = false
 )
 
+/** add_task_urls has a batch envelope and a separate result for every URL. */
+data class OfflineUrlSubmitResponse(
+    val state:Boolean=false,
+    @SerializedName("errcode",alternate=["errno"]) val errorCode:String?=null,
+    @SerializedName("error_msg") val errorMsg:String?=null,
+    val error:String?=null,
+    val message:String?=null,
+    val result:List<OfflineUrlSubmitResponse>?=null
+){
+    fun failureMessage():String=listOfNotNull(errorCode,errorMsg,error,message)
+        .filter{it.isNotBlank()}.distinct().joinToString(" ").ifBlank{"服务器未提供失败原因"}
+}
+
 enum class OfflineTaskType(val stat: Int) {
     DownloadingList(12),
     FailedList(9),
