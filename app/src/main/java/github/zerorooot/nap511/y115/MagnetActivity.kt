@@ -498,7 +498,7 @@ class MagnetActivity : ComponentActivity() {
             lastTaskCheck = now
             try {
                 val previousType = cloudState?.type
-                cloudState = service.taskState(item)
+                cloudState = service.taskState(item,maxPages=1)
                 if (cloudState?.type == OfflineTaskType.CompletedList && previousType != OfflineTaskType.CompletedList) {
                     val finalScan = service.scan(item)
                     activeScanIncomplete=finalScan.truncated
@@ -770,13 +770,13 @@ class MagnetActivity : ComponentActivity() {
             if (record?.submitted != true) message = "上次提交状态未知，已恢复目录，不会自动重复提交。请检查离线任务。"
             return
         }
-        repeat(25) { attempt ->
+        repeat(8) { attempt ->
             try { load(record ?: item,fastFirst=true) }
             catch (e: CancellationException) { throw e }
-            catch (_: Exception) { message = "网络暂时不可用，正在重试读取文件（${attempt+1}/25）" }
+            catch (_: Exception) { message = "网络暂时不可用，正在重试读取文件（${attempt+1}/8）" }
             if (cloudState?.type == OfflineTaskType.FailedList || cloudState?.type == OfflineTaskType.CompletedList ||
                 entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() && MagnetFilter.isVideo(it.file.name, it.file.isVideo == 1) }) return
-            delay(if (attempt < 5) 3500 else 6000)
+            delay(15000)
         }
         message = "仍在等待云下载，可关闭并从记录恢复，或手动刷新。"
     }
