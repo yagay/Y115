@@ -36,6 +36,7 @@ class MagnetFloatService:Service(){
     private var listAdapter:QueueAdapter?=null
     private var panelSummary:TextView?=null
     private var expanded=false
+    private var bubbleTouchActive=false
     private var panelOpeningDetail=false
     private var lastPanelBounds:List<Int>?=null
     private var account=""
@@ -197,7 +198,7 @@ class MagnetFloatService:Service(){
         val slop=ViewConfiguration.get(this).scaledTouchSlop
         view.setOnTouchListener{v,event->
             when(event.actionMasked){
-                MotionEvent.ACTION_DOWN->{startX=lp.x;startY=lp.y;downX=event.rawX;downY=event.rawY;dragging=false;longPressed=false;view.postDelayed(longPress,ViewConfiguration.getLongPressTimeout().toLong());true}
+                MotionEvent.ACTION_DOWN->{bubbleTouchActive=true;startX=lp.x;startY=lp.y;downX=event.rawX;downY=event.rawY;dragging=false;longPressed=false;view.postDelayed(longPress,ViewConfiguration.getLongPressTimeout().toLong());true}
                 MotionEvent.ACTION_MOVE->{
                     val dx=event.rawX-downX;val dy=event.rawY-downY
                     if(longPressed)return@setOnTouchListener true
@@ -212,6 +213,7 @@ class MagnetFloatService:Service(){
                     true
                 }
                 MotionEvent.ACTION_UP->{
+                    bubbleTouchActive=false
                     view.removeCallbacks(longPress)
                     if(longPressed)return@setOnTouchListener true
                     if(dragging){
@@ -222,7 +224,7 @@ class MagnetFloatService:Service(){
                     }else v.performClick()
                     true
                 }
-                MotionEvent.ACTION_CANCEL->{view.removeCallbacks(longPress);true}
+                MotionEvent.ACTION_CANCEL->{bubbleTouchActive=false;view.removeCallbacks(longPress);true}
                 else->false
             }
         }
@@ -318,7 +320,23 @@ class MagnetFloatService:Service(){
         }
     }
     private fun createPanel(){
-        val root=LinearLayout(this).apply{
+        val root=object:LinearLayout(this){
+            override fun dispatchTouchEvent(event:MotionEvent):Boolean{
+                if(event.actionMasked==MotionEvent.ACTION_OUTSIDE){
+                    // Observe a tap outside this window without consuming the underlying app's touch.
+                    // Defer briefly so a tap on our own bubble remains a single toggle.
+                    val observedPanel=this
+                    if(!bubbleTouchActive)postDelayed({
+                        if(panel===observedPanel&&expanded&&!bubbleTouchActive){
+                            expanded=false
+                            render()
+                        }
+                    },80L)
+                    return true
+                }
+                return super.dispatchTouchEvent(event)
+            }
+        }.apply{
             orientation=LinearLayout.VERTICAL
             background=surface(if(dark)0xF526282D.toInt() else 0xF5FAFAFA.toInt())
             elevation=dp(8).toFloat();clipToOutline=true
@@ -349,7 +367,8 @@ class MagnetFloatService:Service(){
         }
         root.addView(footer)
         val lp=WindowManager.LayoutParams(dp(300),dp(350),WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.LEFT}
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.LEFT}
         panel=root;panelParams=lp;listView=list;listAdapter=adapter
         positionPanel()
         try{wm.addView(root,lp)}
@@ -390,6 +409,7 @@ class MagnetFloatService:Service(){
         panel=null;panelParams=null;panelSummary=null;listView=null;listAdapter=null;lastPanelBounds=null
     }
     private fun removeBubble(){
+        bubbleTouchActive=false
         bubble?.let{runCatching{wm.removeViewImmediate(it)}}
         bubble=null;params=null
     }
