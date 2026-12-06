@@ -587,9 +587,23 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(actual==temp.cid||ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){"仅支持临时目录下的任务文件夹"}
         val record=store.activeRecords(account).firstOrNull{it.cid==cid&&it.name==name}
         val selected=category?:run{
-            val title=record?.magnetName?.takeIf{MagnetTitlePolicy.valid(record.hash,it)!=null}
-                ?:error("没有可靠磁力名称，请手动选择分类")
-            TempCategoryPolicy.category("",title)
+            val hash=record?.hash.orEmpty()
+            val title=record?.magnetName?.let{MagnetTitlePolicy.valid(hash,it)}
+            val localPositive=record!=null&&(record.observedLtx||hash in store.index.ltxHashes(account))
+            if(localPositive||title?.contains("LTX",true)==true)return@run TempCategoryPolicy.LTX
+            // Read only the selected folder, at most one additional page. A filename is
+            // positive evidence only; a partial listing cannot prove absence of LTX.
+            val listing=repo.getFiles(cid=cid,limit=200,offset=0,fcMix=1)
+            session.requireValid()
+            check(listing.isSuccess&&DirectoryScope.matches(cid,listing.cid,listing.path.lastOrNull()?.cid)){"无法读取当前文件夹，请手动选择分类"}
+            val names=listing.fileBeanList.map{it.name}
+            if(names.any{it.contains("LTX",true)}){
+                if(record!=null)store.observeLtx(record)
+                TempCategoryPolicy.LTX
+            }else if(title!=null)TempCategoryPolicy.OTHER
+            else if(!name.startsWith("Y115-preview-",true)&&name.contains("LTX",true))TempCategoryPolicy.LTX
+            else if(names.isNotEmpty()&&listing.count>0&&listing.count<=names.size&&listing.fileBeanList.none{it.fileId.isBlank()})TempCategoryPolicy.OTHER
+            else error("当前文件夹未取得完整分类证据，请手动选择 LTX 或其他")
         }
         require(selected in TempCategoryPolicy.categories)
         val target=cloud.tempCategory(account,layout.copy(classifyTemp=true),selected)
