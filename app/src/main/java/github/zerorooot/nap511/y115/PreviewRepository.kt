@@ -1574,5 +1574,5 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         result.state
     }
     companion object {
-        private val cloudHistorySyncLock=Mutex() private val submitLock = Mutex();private val indexRebuildLock=Mutex() }
+        private val cloudHistorySyncLock=Mutex(); private val submitLock = Mutex();private val indexRebuildLock=Mutex() }
 }
