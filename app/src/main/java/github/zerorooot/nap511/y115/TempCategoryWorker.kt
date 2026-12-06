@@ -25,7 +25,7 @@ class TempCategoryWorker @AssistedInject constructor(
         if(account.isBlank()||state.cookie.isBlank()||!state.magnetClassifyTemp||UserSessionManager.uid!=account)return Result.success()
         val store=PreviewStore(applicationContext)
         if(store.records(account).none{!it.classificationVerified})return Result.success()
-        fun safe():Boolean{
+        suspend fun safe():Boolean{
             val current=settings.settingUiStateFlow.value
             return current.uid==account&&UserSessionManager.uid==account&&current.cloudLayout()==state.cloudLayout()&&
                 !PreviewUse.busy()&&!TransferGuard.active(applicationContext,account)

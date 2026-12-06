@@ -309,20 +309,20 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val page=repo.getFiles(cid=current.cid,limit=1,fcMix=1)
         session.requireValid()
         val last=page.path.lastOrNull()
-        if(!page.isSuccess||!DirectoryScope.matches(current.cid,page.cid,last?.cid)||last?.name!=current.name)return@withLock current
+        if(last==null||!page.isSuccess||!DirectoryScope.matches(current.cid,page.cid,last.cid)||last.name!=current.name)return@withLock current
         val actual=last.pid
         if(actual!=current.parent&&actual!=current.pendingCategoryParent)return@withLock current
         if(actual!=temp){
             val parentPage=repo.getFiles(cid=actual,limit=1,fcMix=1)
             session.requireValid()
             val parent=parentPage.path.lastOrNull()
-            if(!parentPage.isSuccess||!DirectoryScope.matches(actual,parentPage.cid,parent?.cid)||
-                parent?.pid!=temp||parent.name !in TempCategoryPolicy.categories)return@withLock current
+            if(parent==null||!parentPage.isSuccess||!DirectoryScope.matches(actual,parentPage.cid,parent.cid)||
+                parent.pid!=temp||parent.name !in TempCategoryPolicy.categories)return@withLock current
         }
         if(!containsFolder(session,actual,current.cid,current.name))return@withLock current
-        val listing=if(task.name.contains("LTX",ignoreCase=true))null else
+        val listing=if(current.observedLtx||task.name.contains("LTX",ignoreCase=true))null else
             scan?.takeUnless{it.truncated}?:scanDirectory(current.account,current.cid,actual,null)
-        val category=TempCategoryPolicy.completedCategory(task.name,listing?.files?.map{it.path}.orEmpty(),listing?.truncated==false)
+        val category=if(current.observedLtx)TempCategoryPolicy.LTX else TempCategoryPolicy.completedCategory(task.name,listing?.files?.map{it.path}.orEmpty(),listing?.truncated==false)
             ?:return@withLock current
         val target=cloud.tempCategory(current.account,layout,category)
         session.requireValid()
@@ -343,8 +343,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val verified=repo.getFiles(cid=current.cid,limit=1,fcMix=1)
             session.requireValid()
             val path=verified.path.lastOrNull()
-            if(!verified.isSuccess||!DirectoryScope.matches(current.cid,verified.cid,path?.cid)||
-                path?.name!=current.name||path.pid!=target.cid){
+            if(path==null||!verified.isSuccess||!DirectoryScope.matches(current.cid,verified.cid,path.cid)||
+                path.name!=current.name||path.pid!=target.cid){
                 UnifiedLog.event("magnet","temp_category_move_unconfirmed")
                 return@withContext store.latest(current)?:current
             }
@@ -390,6 +390,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(DirectoryScope.childFolder(record.parent,record.cid,record.parent)) { "临时目录无效" }
         val epoch=MagnetIndex.epoch()
         val result=scanDirectory(record.account,record.cid,record.parent,stopWhen)
+        if(layout.classifyTemp&&!record.observedLtx&&result.files.any{it.path.contains("LTX",ignoreCase=true)})store.observeLtx(record)
         if(record.submitted) updateIndex { store.index.recordScan(record.account,record.hash,record.cid,result,epoch) }
         return result
     }
