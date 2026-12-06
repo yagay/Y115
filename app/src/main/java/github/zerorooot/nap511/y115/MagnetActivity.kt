@@ -94,6 +94,7 @@ class MagnetActivity : ComponentActivity() {
     private var videoOnly by mutableStateOf(true)
     private var minMiB by mutableIntStateOf(100)
     private var retention by mutableIntStateOf(0)
+    private var autoRepairEnabled by mutableStateOf(false)
     private var categoryRepairPlan by mutableStateOf<List<PreviewRepository.CategoryRepair>?>(null)
     private var showCleanup by mutableStateOf(false)
     private var showSave by mutableStateOf(false)
@@ -145,6 +146,7 @@ class MagnetActivity : ComponentActivity() {
             autoConfirm=state.magnetAutoConfirm
             historyPages=state.magnetHistoryPages
             account = state.uid
+            autoRepairEnabled=store.autoCategoryRepair(account)
             dest = intent.getStringExtra("cid")?.ifBlank { null } ?: state.defaultOfflineCid.ifBlank { "0" }
             if (account.isNotBlank() && UserSessionManager.uid != account) {
                 withTimeoutOrNull(5000) { snapshotFlow { UserSessionManager.uid }.first { it == account } }
@@ -1106,6 +1108,16 @@ class MagnetActivity : ComponentActivity() {
                         categoryRepairPlan=service.previewCategoryRepair(account,allowMove={settings.settingUiStateFlow.value.uid==account&&settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!PreviewUse.videoBusy()&&!TransferGuard.active(this@MagnetActivity,account)})
                         message="扫描完成，请确认移动计划"
                     }}){Text("重新分类 / 预览")}
+                    if(cloudLayout.classifyTemp)Row(verticalAlignment=Alignment.CenterVertically){
+                        Switch(checked=autoRepairEnabled,enabled=!busy&&account.isNotBlank(),onCheckedChange={enabled->
+                            runTask{
+                                store.setAutoCategoryRepair(account,enabled)
+                                autoRepairEnabled=enabled
+                                if(enabled)TempCategoryWorker.schedule(applicationContext,true)
+                            }
+                        })
+                        Text("自动修复历史分类",modifier=Modifier.padding(start=8.dp))
+                    }
                     Text("临时下载：/${cloudLayout.root}/${cloudLayout.temp}"+(if(cloudLayout.classifyTemp)"（LTX / 其他）" else "")+" · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
                      Text("自动解析："+(if(autoParse)"开启" else "关闭")+" · 自动确认云下载："+(if(autoConfirm)"开启（可能消耗离线配额）" else "关闭"),style=MaterialTheme.typography.bodySmall)
                     Text(if(historyPages==0)"云端历史任务检查：关闭（可能重复下载）" else "云端历史任务检查：每类最多 $historyPages 页",style=MaterialTheme.typography.bodySmall)
