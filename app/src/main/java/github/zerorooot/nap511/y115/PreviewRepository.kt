@@ -570,6 +570,83 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             updated
         }
     }
+    data class CategoryRepair(val cid:String,val name:String,val parent:String,val evidence:String)
+    /** Read-only preview. Only completed, individually owned tasks may be relocated. */
+    suspend fun previewCategoryRepair(account:String,allowMove:suspend ()->Boolean={true}):List<CategoryRepair> = submitLock.withLock{
+        if(!layout.classifyTemp||!allowMove())return@withLock emptyList()
+        val session=SessionGuard.capture(account)
+        val temp=existingManagedFolder(account,CloudFolder.TEMP)?:return@withLock emptyList()
+        val other=directEntries(session,temp).singleOrNull{it.fileId.isBlank()&&it.name==TempCategoryPolicy.OTHER&&DirectoryScope.childFolder(temp,it.categoryId,it.parentId)}?.categoryId
+            ?:return@withLock emptyList()
+        val children=directEntries(session,other).filter{it.fileId.isBlank()&&DirectoryScope.childFolder(other,it.categoryId,it.parentId)}.associateBy{it.categoryId}
+        val result=mutableListOf<CategoryRepair>()
+        for(item in store.activeRecords(account).filter{it.parent==other&&(it.completedProof||it.classificationVerified)&&it.pendingCategoryParent==null}){
+            if(!allowMove())break
+            if(children[item.cid]?.name!=item.name||!item.name.startsWith("Y115-preview-"))continue
+            try{
+                val scan=scanDirectory(account,item.cid,other,null)
+                val evidence=scan.files.firstOrNull{it.path.contains(TempCategoryPolicy.LTX,true)}?.path
+                    ?:item.magnetName?.takeIf{it.contains(TempCategoryPolicy.LTX,true)}
+                    ?:if(item.observedLtx)"已记录 LTX 证据" else null
+                if(evidence!=null)result.add(CategoryRepair(item.cid,item.name,other,evidence))
+                if(scan.truncated)UnifiedLog.event("magnet","category_repair_scan_partial")
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){UnifiedLog.event("magnet","category_repair_scan_failed",error=e)}
+        }
+        UnifiedLog.event("magnet","category_repair_preview",code=result.size)
+        result
+    }
+    /** Revalidate every candidate; journal each destination before issuing a batch move. */
+    suspend fun applyCategoryRepair(account:String,plan:List<CategoryRepair>,allowMove:suspend ()->Boolean={true}):Int=submitLock.withLock{
+        if(plan.isEmpty()||!layout.classifyTemp||!allowMove()||PreviewUse.videoBusy())return@withLock 0
+        val session=SessionGuard.capture(account)
+        val temp=existingManagedFolder(account,CloudFolder.TEMP)?:return@withLock 0
+        val other=directEntries(session,temp).singleOrNull{it.fileId.isBlank()&&it.name==TempCategoryPolicy.OTHER&&DirectoryScope.childFolder(temp,it.categoryId,it.parentId)}?.categoryId
+            ?:return@withLock 0
+        val target=cloud.tempCategory(account,layout,TempCategoryPolicy.LTX).cid
+        val occupied=directEntries(session,target).map{it.name.lowercase(java.util.Locale.ROOT)}.toMutableSet()
+        val source=directEntries(session,other).associateBy{it.categoryId}
+        val records=store.activeRecords(account).associateBy{it.cid}
+        var moved=0
+        for(group in plan.distinctBy{it.cid}.chunked(20)){
+            if(!allowMove()||PreviewUse.videoBusy())break
+            val ready=group.mapNotNull{entry->
+                val item=records[entry.cid]?:return@mapNotNull null
+                val child=source[entry.cid]?:return@mapNotNull null
+                if(entry.parent!=other||item.parent!=other||item.name!=entry.name||child.name!=item.name||
+                    child.fileId.isNotBlank()||!DirectoryScope.childFolder(other,item.cid,child.parentId)||
+                    !(item.completedProof||item.classificationVerified)||item.pendingCategoryParent!=null||
+                    !occupied.add(item.name.lowercase(java.util.Locale.ROOT)))null else item
+            }
+            if(ready.isEmpty())continue
+            if(!allowMove()||PreviewUse.videoBusy())break
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
+                session.requireValid()
+                ready.forEach{store.observeLtx(it);store.categoryUpdate(it,other,false,it.magnetName,target)}
+                val body=mutableMapOf("pid" to target)
+                ready.forEachIndexed{i,item->body["fid[$i]"]=item.cid}
+                try{repo.move(body)}catch(e:Exception){UnifiedLog.event("magnet","category_repair_batch_unconfirmed",error=e)}
+                session.requireValid()
+                for(item in ready){
+                    try{
+                        val page=repo.getFiles(cid=item.cid,limit=1,fcMix=1)
+                        session.requireValid()
+                        val last=page.path.lastOrNull()
+                        if(page.isSuccess&&DirectoryScope.matches(item.cid,page.cid,last?.cid)&&last?.name==item.name&&last?.pid==target){
+                            store.categoryUpdate(item,target,true,item.magnetName,null)
+                            moved++
+                        }else if(page.isSuccess&&DirectoryScope.matches(item.cid,page.cid,last?.cid)&&last?.name==item.name&&last?.pid==other){
+                            store.categoryUpdate(item,other,false,item.magnetName,null)
+                        }
+                    }catch(e:Exception){UnifiedLog.event("magnet","category_repair_verify_failed",error=e)}
+                }
+                github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(other)
+                github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
+            }
+        }
+        UnifiedLog.event("magnet","category_repair_moved",code=moved)
+        moved
+    }
     /** Batch history lookup once per page, not one full history scan per temporary folder. */
     suspend fun reconcileCategories(account:String,maxPages:Int=20,allowMove:suspend ()->Boolean={true}):Int{
         if(!layout.classifyTemp||!allowMove())return 0
@@ -937,7 +1014,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 session.requireValid()
                 check(page.isSuccess && DirectoryScope.matches(cid,page.cid,page.path.lastOrNull()?.cid)) { "读取云端文件失败：目录响应不一致" }
                 val items = page.fileBeanList
-                if (items.isEmpty()) break
+                if (items.isEmpty()) { if(page.count>offset)truncated=true; break }
                 if (!seen.add(items.map { it.fileId.ifBlank { it.categoryId } })) { truncated = true; break }
                 for (f in items) {
                     val path = if (prefix.isEmpty()) f.name else "$prefix/${f.name}"
