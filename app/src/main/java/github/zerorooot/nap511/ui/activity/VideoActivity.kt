@@ -200,11 +200,11 @@ class VideoActivity : AppCompatActivity() {
     }
     private fun showPlaybackRecovery(position:Long){
         recoverySnackbar?.dismiss()
-        recoverySnackbar=Snackbar.make(videoPlayer,"播放画面或进度停滞",Snackbar.LENGTH_INDEFINITE)
-            .setAction("重新播放"){
+        recoverySnackbar=Snackbar.make(videoPlayer,"播放停滞",Snackbar.LENGTH_INDEFINITE)
+            .setAction("重试"){
                 resetPlaybackMonitor()
                 viewModel.rePlayNewVideo(position,manualRetry=true)
-            }.also{it.show()}
+            }.also{applyCapsuleStyle(it);it.show()}
     }
 
     private enum class OrientationState {
@@ -759,7 +759,7 @@ class VideoActivity : AppCompatActivity() {
         val root=findViewById<View>(R.id.video_safe_root)
         // Cache XML margins once, rather than accumulating insets on every dispatch/rotation.
         val ids=listOf(R.id.layout_top,R.id.layout_bottom,R.id.layout_drawer,R.id.lock_screen,
-            R.id.small_close,R.id.back_tiny,R.id.bottom_progressbar)
+            R.id.small_close,R.id.back_tiny)
         val controls=ids.mapNotNull{id->
             val child=root.findViewById<View>(id)?:return@mapNotNull null
             val lp=child.layoutParams as? ViewGroup.MarginLayoutParams?:return@mapNotNull null
@@ -773,6 +773,7 @@ class VideoActivity : AppCompatActivity() {
             val safe=androidx.core.graphics.Insets.max(bars,cutout)
             if(previousSafe!=safe){
                 previousSafe=safe
+                root.findViewById<MyGSYVideoPlayer>(R.id.pre_video_player)?.setFeedbackSafeInsets(safe.left,safe.top,safe.right,safe.bottom)
                 for((id,child,base) in controls){
                     val lp=child.layoutParams as? ViewGroup.MarginLayoutParams?:continue
                     val top=when(id){R.id.layout_top,R.id.layout_drawer,R.id.small_close,R.id.back_tiny->safe.top;else->0}

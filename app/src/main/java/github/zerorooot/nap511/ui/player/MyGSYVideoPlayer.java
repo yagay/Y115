@@ -97,6 +97,17 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     private GestureDetector surfaceGestures;
     private TextView gestureFeedback;
     private boolean feedbackVisible;
+    private boolean seekFeedbackActive;
+    private enum FeedbackKind { SEEK, VOLUME, BRIGHTNESS, SPEED }
+    private FeedbackKind feedbackKind = FeedbackKind.SEEK;
+    private int safeLeft, safeTop, safeRight, safeBottom;
+    private boolean loadingDisabled;
+    private final Runnable revealLoading = () -> {
+        if (!loadingDisabled && mLoadingProgressBar != null &&
+                (mCurrentState == CURRENT_STATE_PREPAREING || mCurrentState == CURRENT_STATE_PLAYING_BUFFERING_START)) {
+            mLoadingProgressBar.setAlpha(0.8f);
+        }
+    };
     private final Runnable hideGestureFeedback = this::clearGestureFeedback;
 
     public void configureY115Gestures(boolean holdSpeed, int seekSeconds, int hideSeconds) {
@@ -115,7 +126,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         holdSpeedActive = true;
         setSpeed(2f, true);
         setSpeedText("2.0x");
-        showGestureFeedback("2.0× 临时倍速", 0);
+        showGestureFeedback("2×", FeedbackKind.SPEED, 0);
     }
 
     public void endTemporarySpeed() {
@@ -249,31 +260,64 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         }
     }
 
-    // Small non-modal in-player HUD: no extra Dialog window, dimming or focus changes.
-    private void showGestureFeedback(String text, long hideAfterMs) {
+    private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
+    // HUD is placed at the top/side edges, never over the centre or subtitle area.
+    public void setFeedbackSafeInsets(int left, int top, int right, int bottom) {
+        safeLeft = left; safeTop = top; safeRight = right; safeBottom = bottom;
+        positionGestureFeedback();
+        if (mLoadingProgressBar != null && mLoadingProgressBar.getLayoutParams() instanceof ConstraintLayout.LayoutParams) {
+            ConstraintLayout.LayoutParams lp = (ConstraintLayout.LayoutParams) mLoadingProgressBar.getLayoutParams();
+            lp.topMargin = safeTop + dp(8);
+            lp.setMarginEnd(safeRight + dp(12));
+            mLoadingProgressBar.setLayoutParams(lp);
+        }
+    }
+
+    private void positionGestureFeedback() {
+        if (gestureFeedback == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) gestureFeedback.getLayoutParams();
+        int horizontal = feedbackKind == FeedbackKind.BRIGHTNESS ? Gravity.LEFT :
+                feedbackKind == FeedbackKind.VOLUME ? Gravity.RIGHT : Gravity.CENTER_HORIZONTAL;
+        lp.gravity = Gravity.TOP | horizontal;
+        lp.leftMargin = safeLeft + dp(12);
+        lp.rightMargin = safeRight + dp(12);
+        lp.topMargin = safeTop + dp(8) + (controlsWanted ? dp(56) : 0);
+        lp.bottomMargin = 0;
+        gestureFeedback.setLayoutParams(lp);
+    }
+
+    private void showGestureFeedback(String text, FeedbackKind kind, long hideAfterMs) {
         if (gestureFeedback == null) {
             gestureFeedback = new TextView(getContext());
-            gestureFeedback.setTextColor(android.graphics.Color.WHITE);
-            gestureFeedback.setTextSize(16f);
+            gestureFeedback.setTextColor(0xF5FFFFFF);
+            gestureFeedback.setTextSize(13f);
             gestureFeedback.setGravity(Gravity.CENTER);
-            int pad = (int) (12 * getResources().getDisplayMetrics().density);
-            gestureFeedback.setPadding(pad * 2, pad, pad * 2, pad);
+            gestureFeedback.setIncludeFontPadding(false);
+            gestureFeedback.setSingleLine(true);
+            gestureFeedback.setPadding(dp(8), dp(4), dp(8), dp(4));
+            gestureFeedback.setShadowLayer(dp(2), 0, dp(1), 0x99000000);
             GradientDrawable background = new GradientDrawable();
-            background.setColor(0xB3000000);
-            background.setCornerRadius(pad);
+            background.setColor(0x66000000);
+            background.setCornerRadius(dp(9));
             gestureFeedback.setBackground(background);
             gestureFeedback.setClickable(false);
             gestureFeedback.setFocusable(false);
             gestureFeedback.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                     android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
             addView(gestureFeedback, lp);
         }
-        gestureFeedback.setText(text);
-        gestureFeedback.bringToFront();
+        boolean changed = feedbackKind != kind || !feedbackVisible;
+        feedbackKind = kind;
+        seekFeedbackActive = kind == FeedbackKind.SEEK;
+        if (changed) positionGestureFeedback();
+        if (!text.contentEquals(gestureFeedback.getText())) gestureFeedback.setText(text);
+        if (!feedbackVisible) gestureFeedback.bringToFront();
         gestureFeedback.setVisibility(VISIBLE);
         feedbackVisible = true;
+        if (!seekFeedbackActive && !controlsWanted && mBottomProgressBar != null) mBottomProgressBar.setVisibility(INVISIBLE);
         seekFeedbackHandler.removeCallbacks(hideGestureFeedback);
         if (hideAfterMs > 0) seekFeedbackHandler.postDelayed(hideGestureFeedback, hideAfterMs);
     }
@@ -281,36 +325,54 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     private void clearGestureFeedback() {
         if (gestureFeedback != null) gestureFeedback.setVisibility(GONE);
         feedbackVisible = false;
+        seekFeedbackActive = false;
+        if (!controlsWanted && isOngoingPlayback() && mBottomProgressBar != null) mBottomProgressBar.setVisibility(INVISIBLE);
         if (seekFeedbackHandler != null) seekFeedbackHandler.removeCallbacks(hideGestureFeedback);
     }
 
     @Override protected void showProgressDialog(float deltaX, String seekTime, long seekTimePosition,
                                                 String totalTime, long totalTimeDuration) {
-        showGestureFeedback(seekTime + " / " + totalTime, 0);
+        showGestureFeedback(seekTime + " / " + totalTime, FeedbackKind.SEEK, 0);
         if (!controlsWanted && mBottomProgressBar != null && totalTimeDuration > 0) {
             mBottomProgressBar.setProgress((int)(seekTimePosition * 100 / totalTimeDuration));
+            mBottomProgressBar.setVisibility(VISIBLE);
         }
     }
     @Override protected void dismissProgressDialog() { clearGestureFeedback(); }
     @Override protected void showVolumeDialog(float deltaY, int volumePercent) {
-        showGestureFeedback("音量 " + Math.max(0, Math.min(100, volumePercent)) + "%", 0);
+        showGestureFeedback("音量 " + Math.max(0, Math.min(100, volumePercent)) + "%", FeedbackKind.VOLUME, 0);
     }
     @Override protected void dismissVolumeDialog() { clearGestureFeedback(); }
     @Override protected void showBrightnessDialog(float percent) {
-        showGestureFeedback("亮度 " + Math.max(0, Math.min(100, Math.round(percent * 100))) + "%", 0);
+        showGestureFeedback("亮度 " + Math.max(0, Math.min(100, Math.round(percent * 100))) + "%", FeedbackKind.BRIGHTNESS, 0);
     }
     @Override protected void dismissBrightnessDialog() { clearGestureFeedback(); }
 
+    @Override protected void setViewShowState(View view, int visibility) {
+        if (view != null && view == mBottomProgressBar && visibility == VISIBLE &&
+                isOngoingPlayback() && !controlsWanted && !seekFeedbackActive) visibility = INVISIBLE;
+        super.setViewShowState(view, visibility);
+    }
+
     @Override protected void resolveUIState(int state) {
         super.resolveUIState(state);
-        // Buffering, seeking, pause/resume and episode transitions must not open the controls.
+        // A brief seek-related buffer should not flash the spinner or the full controls.
         if (isOngoingPlayback() && !controlsWanted) super.hideAllWidget();
+        if (seekFeedbackHandler != null) {
+            seekFeedbackHandler.removeCallbacks(revealLoading);
+            if (mLoadingProgressBar != null) {
+                mLoadingProgressBar.setAlpha(0f);
+                if (!loadingDisabled && (state == CURRENT_STATE_PREPAREING || state == CURRENT_STATE_PLAYING_BUFFERING_START))
+                    seekFeedbackHandler.postDelayed(revealLoading, 700);
+            }
+        }
     }
 
     @Override protected void hideAllWidget() {
         if (isAnyDrawerShowing()) return;
         controlsWanted = false;
         super.hideAllWidget();
+        positionGestureFeedback();
     }
     private TextView batteryTextView;
     private TextView timeTextView;
@@ -352,10 +414,10 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     }
 
     public void setHideLoadingView(boolean hide) {
-        if (hide && findViewById(R.id.startAndLoadLayout) != null) {
-            XLog.d("MyGSYVideoPlayer hide video start view");
-            findViewById(R.id.startAndLoadLayout).setVisibility(GONE);
-        }
+        loadingDisabled = hide;
+        View loadingLayout = findViewById(R.id.startAndLoadLayout);
+        if (loadingLayout != null) loadingLayout.setVisibility(hide ? GONE : VISIBLE);
+        if (hide) seekFeedbackHandler.removeCallbacks(revealLoading);
     }
 
     /**
@@ -558,9 +620,9 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         getGSYVideoManager().seekTo(mSeekTimePosition);
         refreshSubtitleAfterSeek(mSeekTimePosition);
 
-        seekFeedbackHandler.removeCallbacksAndMessages(null);
+        seekFeedbackHandler.removeCallbacks(hideSeekFeedback);
         showProgressDialog(time, seekTime, mSeekTimePosition, totalTime, totalTimeDuration);
-        seekFeedbackHandler.postDelayed(hideSeekFeedback, 650);
+        seekFeedbackHandler.postDelayed(hideSeekFeedback, 500);
         if (!controlsWanted && isOngoingPlayback()) super.hideAllWidget();
     }
 
@@ -750,6 +812,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         // Null is an automatic library callback, not an intentional screen tap.
         if (e == null) return;
         controlsWanted = !controlsWanted;
+        positionGestureFeedback();
         if (controlsWanted) {
             if (mCurrentState == CURRENT_STATE_PLAYING) super.changeUiToPlayingShow();
             else if (mCurrentState == CURRENT_STATE_PAUSE) super.changeUiToPauseShow();
