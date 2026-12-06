@@ -569,6 +569,32 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             updated
         }
     }
+    /** Explicit history fallback: only exact completed resource IDs, never name guesses. */
+    suspend fun findReverseMagnetHistory(account:String,id:String,isFolder:Boolean,pickCode:String="",maxPages:Int=3):List<PreviewStore.ReverseMagnet>{
+        require(DirectoryScope.validId(id)&&id!="0")
+        val session=SessionGuard.capture(account)
+        val sign=repo.getOfflineSign().sign
+        check(sign.isNotBlank()){"无法读取云下载历史"}
+        val receipts=store.batchReceipts(account)
+        val seen=mutableSetOf<List<String>>()
+        for(page in 1..maxPages.coerceIn(1,20)){
+            session.requireValid()
+            val response=repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
+            session.requireValid()
+            check(response.state){"历史查询失败"}
+            val done=MagnetRoutePolicy.pageFinished(page,response.page,response.pageCount,response.tasks.size)
+            if(response.tasks.isNotEmpty())check(seen.add(response.tasks.map{it.infoHash+":"+it.fileId}.sorted())){"历史分页重复"}
+            for(task in response.tasks){
+                val hash=task.infoHash.lowercase(java.util.Locale.ROOT)
+                if(task.status!=2||task.fileId!=id||receipts.any{it.root==id}||
+                    !hash.matches(Regex("[0-9a-f]{40}")))continue
+                store.index.rememberReverseTask(account,id,hash,task.name)
+                store.index.recordLtx(account,hash,listOf(task.name))
+            }
+            if(done)break
+        }
+        return store.reverseMagnets(account,id,isFolder,pickCode)
+    }
     /** Explicit single-folder operation. No history lookup or sibling directory traversal. */
     suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,allowMove:suspend ()->Boolean={true}):String=submitLock.withLock{
         require(DirectoryScope.validId(cid)&&cid!="0"&&name !in TempCategoryPolicy.categories)
@@ -586,10 +612,13 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val record=store.activeRecords(account).firstOrNull{it.cid==cid&&it.name==name}
         val batchMembers=store.batchReceipts(account).filter{it.root==cid&&it.outcome!=BatchSubmitOutcome.REJECTED}
         check(batchMembers.size<=1){"共用批次目录包含多个磁力，请勿整体分类"}
-        val selected=category?:store.manualCategory(account,cid,record?.hash)?:run{
-            val hash=record?.hash.orEmpty()
-            val title=record?.magnetName?.let{MagnetTitlePolicy.valid(hash,it)}
-            val localPositive=record!=null&&(record.observedLtx||hash in store.index.ltxHashes(account))
+        val reverse=store.reverseMagnets(account,cid,true)
+        check(reverse.size<=1){"该文件夹关联多个磁力，不能整体自动分类"}
+        val match=reverse.singleOrNull()
+        val selected=category?:store.manualCategory(account,cid,match?.hash?:record?.hash)?:run{
+            val hash=match?.hash?:record?.hash.orEmpty()
+            val title=match?.name?:record?.magnetName?.let{MagnetTitlePolicy.valid(hash,it)}
+            val localPositive=match?.category==TempCategoryPolicy.LTX||record?.observedLtx==true||store.index.hasLtx(account,hash)
             if(localPositive||title?.contains("LTX",true)==true)return@run TempCategoryPolicy.LTX
             // Read only the selected folder, at most one additional page. A filename is
             // positive evidence only; a partial listing cannot prove absence of LTX.
@@ -599,6 +628,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val names=listing.fileBeanList.map{it.name}
             if(names.any{it.contains("LTX",true)}){
                 if(record!=null)store.observeLtx(record)
+                if(hash.isNotBlank())store.index.recordLtx(account,hash,names)
                 TempCategoryPolicy.LTX
             }else if(title!=null&&listing.count>0&&listing.count<=names.size&&listing.fileBeanList.none{it.fileId.isBlank()})TempCategoryPolicy.OTHER
             else if(!name.startsWith("Y115-preview-",true)&&name.contains("LTX",true))TempCategoryPolicy.LTX
@@ -626,12 +656,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }
         }else if(record!=null)store.categoryUpdate(record,actual,true,record.magnetName,null)
         if(category!=null&&category!=TempCategoryPolicy.UNKNOWN){
-            val hashes=buildSet<String>{
-                record?.hash?.let{add(it)}
-                store.batchReceipts(account).filter{it.resourceId==cid}.forEach{add(it.hash)}
-                store.index.tracked(account,"temp").filter{it.source==cid||it.folder==cid}.map{it.hash}.distinct().singleOrNull()?.let{add(it)}
-            }
-            store.setManualCategory(account,cid,hashes.singleOrNull(),category)
+            store.setManualCategory(account,cid,match?.hash?:record?.hash,category)
         }
         UnifiedLog.event("magnet","manual_category_done")
         selected
