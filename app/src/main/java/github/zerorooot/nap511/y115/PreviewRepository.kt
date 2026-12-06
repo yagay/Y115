@@ -285,8 +285,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val result=linkedMapOf<String,MagnetQueueItem>()
         fun blocked(item:MagnetQueueItem,reason:MagnetActionReason,detail:String)=item.copy(state=MagnetQueueState.ACTION,
             detail=detail,localConflict=true,actionReason=reason)
+        val historicalHashes=store.records(account).map{it.hash}.toSet()
+        val receiptHashes=store.batchReceipts(account).map{it.hash}.toSet()
         val eligible=items.distinctBy{it.hash}.filter{item->
-            val safe=store.records(account).none{it.hash==item.hash}&&store.batchReceipt(account,item.hash)==null
+            val safe=item.hash !in historicalHashes&&item.hash !in receiptHashes&& !hasIndexedEvidence(account,item.hash)
             if(!safe)result[item.id]=blocked(item,MagnetActionReason.HISTORY_LOCATION,"已有历史记录，请核实")
             safe
         }
@@ -323,7 +325,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val proof=repo.getFiles(cid=folder.cid,limit=1,fcMix=1)
                 session.requireValid()
                 val last=proof.path.lastOrNull()
-                check(proof.isSuccess&&DirectoryScope.matches(folder.cid,proof.cid,last?.cid)&&last?.pid==parent&&last.name==name){"批次目录验证失败"}
+                check(proof.isSuccess&&DirectoryScope.matches(folder.cid,proof.cid,last?.cid)&&last?.pid==parent&&last?.name==name){"批次目录验证失败"}
                 UnifiedLog.event("magnet_batch","directory_verified",elapsed=android.os.SystemClock.elapsedRealtime()-groupStart)
                 val receipts=group.map{BatchDownloadReceipt(it.hash,folder.cid,System.currentTimeMillis())}
                 val response=repo.addManagedOfflineBatch(account,group.map{it.link},folder.cid){
@@ -630,6 +632,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
      * Reopen only indexed files whose exact server IDs and pick codes still match.
      * This read-only route does not touch other files in saved/played folders.
      */
+    fun hasIndexedEvidence(account:String,hash:String):Boolean = listOf("played","saved","temp").any{store.index.tracked(account,it,hash).isNotEmpty()}
     suspend fun scanIndexed(account:String,hash:String,strict:Boolean=false):List<PreviewEntry>{
         val session=SessionGuard.capture(account)
         val known=store.activeRecords(account).filter{it.hash==hash}.map{it.cid}.toSet()
@@ -662,7 +665,11 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         // Only search recovery roots for identities not already verified in their tracked folders.
         val missing=tracked.any{row->entries.none{it.file.fileId==row.fileId&&it.file.pickCode==row.pickCode}}
-        if(missing||tracked.isEmpty())entries.addAll(recoverMovedFiles(account,hash,strict))
+        val recordKeys=store.records(account).filter{it.hash==hash}.map{it.key}.toSet()
+        val pendingMissing=recordKeys.isNotEmpty()&&store.pendingPlayed(account).any{row->
+            row.recordKey in recordKeys&&entries.none{it.file.fileId==row.fileId&&it.file.pickCode==row.pickCode}
+        }
+        if(missing||pendingMissing)entries.addAll(recoverMovedFiles(account,hash,strict))
         session.requireValid()
         return entries.distinctBy{it.file.fileId}.sortedBy{it.path}
     }

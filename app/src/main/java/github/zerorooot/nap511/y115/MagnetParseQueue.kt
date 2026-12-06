@@ -387,7 +387,13 @@ class MagnetParseWorker @AssistedInject constructor(
             }
         }
         if(MagnetRoutePolicy.directCloud(cfg.magnetCloudFirst,cfg.magnetAutoConfirm)){
-            if(deferBatch&&receipt==null&&store.records(account).none{it.hash==item.hash})return item.copy(state=MagnetQueueState.RUNNING,detail="等待批量提交")
+            if(deferBatch&&receipt==null&&store.records(account).none{it.hash==item.hash}){
+                if(service.hasIndexedEvidence(account,item.hash)){
+                    // A read failure or moved file must not be interpreted as permission to redownload.
+                    return item.copy(state=MagnetQueueState.ACTION,detail="已有索引未核实",actionReason=MagnetActionReason.HISTORY_LOCATION,localConflict=true)
+                }
+                return item.copy(state=MagnetQueueState.RUNNING,detail="等待批量提交")
+            }
             // Share positive discovery across hashes, but never authorize a write using a cached absence.
             if(store.activeRecords(account).none{it.hash==item.hash}&&cfg.magnetHistoryPages>0){
                 val matches=try{service.existingTasks(account,item.hash,activeFirst=true,maxPages=cfg.magnetHistoryPages)}
