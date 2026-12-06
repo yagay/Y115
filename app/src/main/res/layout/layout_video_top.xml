@@ -6,7 +6,7 @@
     android:background="@drawable/bg_top_optical_vignette"
     android:paddingHorizontal="8dp">
     <ImageView android:id="@+id/back" android:layout_width="42dp" android:layout_height="42dp"
-        android:padding="9dp" android:scaleType="fitCenter" android:src="@drawable/video_back"
+        android:padding="9dp" android:scaleType="centerInside" android:src="@drawable/ic_y115_back"
         android:background="?attr/selectableItemBackgroundBorderless" android:contentDescription="返回"
         app:layout_constraintStart_toStartOf="parent" app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent" />
@@ -17,7 +17,7 @@
         app:layout_constraintStart_toEndOf="@id/back" app:layout_constraintEnd_toStartOf="@+id/player_more"
         app:layout_constraintTop_toTopOf="parent" app:layout_constraintBottom_toBottomOf="parent" />
     <ImageView android:id="@id/player_more" android:layout_width="42dp" android:layout_height="42dp"
-        android:padding="9dp" android:scaleType="fitCenter" android:src="@drawable/ic_player_more"
+        android:padding="9dp" android:scaleType="centerInside" android:src="@drawable/ic_player_more"
         android:background="?attr/selectableItemBackgroundBorderless" android:contentDescription="更多播放功能"
         app:layout_constraintEnd_toEndOf="parent" app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent" />

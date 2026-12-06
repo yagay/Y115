@@ -737,6 +737,18 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     }
 
     @Override
+    protected void updateStartImage() {
+        if (mStartButton instanceof android.widget.ImageView) {
+            android.widget.ImageView image = (android.widget.ImageView) mStartButton;
+            int icon = mCurrentState == CURRENT_STATE_PLAYING ? R.drawable.ic_y115_pause
+                    : mCurrentState == CURRENT_STATE_ERROR ? R.drawable.ic_y115_retry : R.drawable.ic_y115_play;
+            image.setImageResource(icon);
+        } else {
+            super.updateStartImage();
+        }
+    }
+
+    @Override
     protected void changeUiToPreparingShow() {
         super.changeUiToPreparingShow();
         if (!controlsWanted) super.hideAllWidget();
