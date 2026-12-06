@@ -138,7 +138,7 @@ class OfflineTaskActivity : ComponentActivity() {
                 val count=queue.enqueue(account,links,dest,state.magnetAutoParse)
                 github.zerorooot.nap511.y115.MagnetPopupSession.set(this@OfflineTaskActivity,true)
                 github.zerorooot.nap511.y115.MagnetFloatService.show(this@OfflineTaskActivity)
-                if(queue.items(account).any{it.pending||it.waitingCloud}){
+                if(queue.items(account).any{it.pending||it.needsRefresh}){
                     try{github.zerorooot.nap511.y115.MagnetParseQueue.schedule(applicationContext,account)}
                     catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(e:Exception){toastProvider.showToast("队列已保存，后台调度暂时失败，请从图标重试");return@launch}

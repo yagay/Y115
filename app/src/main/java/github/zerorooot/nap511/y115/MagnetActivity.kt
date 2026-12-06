@@ -289,7 +289,7 @@ class MagnetActivity : ComponentActivity() {
         }
         Row{
             TextButton(onClick={parseQueue.clearResolved(account);queueItems=parseQueue.items(account)}){Text("清除已完成")}
-            TextButton(onClick={lifecycleScope.launch{enqueueExternal(emptyList())}}){Text("刷新任务")}
+            TextButton(onClick={parseQueue.resetRefresh(account);lifecycleScope.launch{enqueueExternal(emptyList())}}){Text("刷新任务")}
             TextButton(onClick={minimizePopup()}){Text("折叠")}
         }
         Row{
@@ -400,7 +400,7 @@ class MagnetActivity : ComponentActivity() {
         (item.magnetName?.takeIf{it.isNotBlank()}?.let{"&dn="+java.net.URLEncoder.encode(it,"UTF-8")}.orEmpty())
     private fun openRecord(item: PreviewRecord) {
         if(externalMode)parseQueue.items(account).firstOrNull{it.id==selectedQueueId&&it.hash==item.hash&&it.recordCid!=item.cid}?.let{entry->
-            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,recordCid=item.cid,detail="等待云端文件"));queueItems=parseQueue.items(account)
+            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,recordCid=item.cid,cloudTasks=null,detail="等待云端文件",lastRefresh=0,refreshChecks=0));queueItems=parseQueue.items(account)
         }
         if(retryLink?.let{MagnetIdentity.hash(it)}!=item.hash)retryLink=retryMagnet(item)
         existingResource=null;indexedHash=null

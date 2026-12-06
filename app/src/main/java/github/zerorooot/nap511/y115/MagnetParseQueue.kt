@@ -110,6 +110,12 @@ class MagnetParseQueue(context:Context){
     fun remove(account:String,id:String)=synchronized(lock){
         write(account,read(account).filterNot{it.id==id&&it.state!=MagnetQueueState.RUNNING})
     }
+    fun resetRefresh(account:String)=synchronized(lock){
+        val items=read(account)
+        val refreshed=items.map{if(it.waitingCloud||it.state in listOf(MagnetQueueState.MANAGED,MagnetQueueState.INDEXED,MagnetQueueState.CLOUD)&&it.titleEvidence.rank<MagnetTitlePolicy.CLOUD)
+            it.copy(lastRefresh=0,refreshChecks=0)else it}
+        if(refreshed!=items)write(account,refreshed)
+    }
     fun clearResolved(account:String)=synchronized(lock){
         write(account,read(account).filter{it.pending||it.waitingCloud||it.state in listOf(MagnetQueueState.MANUAL,MagnetQueueState.ACTION,MagnetQueueState.FAILED)})
     }
@@ -124,6 +130,14 @@ class MagnetParseQueue(context:Context){
         private val lock=Any()
         val changes=MutableStateFlow(0L)
         private fun constraints()=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        /** Fast bounded follow-up; the periodic worker handles longer cloud synchronization delays. */
+        suspend fun refreshSoon(context:Context,account:String){
+            val request=OneTimeWorkRequestBuilder<MagnetParseWorker>()
+                .setInputData(workDataOf("account" to account,"refresh_only" to true,"quick_refresh" to true))
+                .setInitialDelay(15,TimeUnit.SECONDS).setConstraints(constraints())
+                .setBackoffCriteria(BackoffPolicy.LINEAR,15,TimeUnit.SECONDS).build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork("y115-magnet-quick-"+account,ExistingWorkPolicy.KEEP,request).result.await()
+        }
         suspend fun schedule(context:Context,account:String){
             if(account.isBlank())return
             val manager=WorkManager.getInstance(context.applicationContext)
@@ -190,12 +204,17 @@ class MagnetParseWorker @AssistedInject constructor(
                     queue.update(account,item.checked(),expected=item)
                 }
             }
+            val remains=queue.items(account).any{it.needsRefresh}
+            if(remains&&inputData.getBoolean("quick_refresh",false)&&runAttemptCount<4)return@withLock Result.retry()
+            if(remains&&!inputData.getBoolean("refresh_only",false)){
+                try{MagnetParseQueue.refreshSoon(applicationContext,account)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_queue","quick_refresh_schedule_failed",error=e)}
+            }
             Result.success()
         }catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_queue","worker_failed",error=e);Result.retry()}
     }
     private suspend fun managed(item:MagnetQueueItem,record:PreviewRecord,service:PreviewRepository):MagnetQueueItem{
         val scan=service.scan(record,stopWhen={it.file.pickCode.isNotBlank()&&MagnetFilter.isVideo(it.file.name,it.file.isVideo==1)})
-        val state=if(scan.files.isEmpty()||item.titleEvidence.rank<MagnetTitlePolicy.CLOUD||item.waitingCloud)
+        val state=if(scan.files.none{it.file.pickCode.isNotBlank()}||item.titleEvidence.rank<MagnetTitlePolicy.CLOUD||item.waitingCloud)
             try{service.taskState(record)}catch(e:CancellationException){throw e}catch(_:Exception){null}else null
         val readable=scan.files.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}
         // Sometimes the cloud returns a distinct output directory. Only read it through exact task verification.
@@ -204,13 +223,18 @@ class MagnetParseWorker @AssistedInject constructor(
             val alternate=cloud(item,listOf(state),service)
             if(!alternate.waitingCloud)return alternate
         }
+        if(!readable&&!record.freshDownload&&state?.type==OfflineTaskType.CompletedList){
+            val indexed=try{service.scanIndexed(record.account,item.hash)}catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
+            if(indexed.isNotEmpty())return item.copy(state=MagnetQueueState.INDEXED,recordCid=null,cloudTasks=null,detail="已有文件 · 点击查看")
+                .named(cloud=state.task.name,storedName=record.magnetName,files=indexed)
+        }
         val detail=when{
             readable->"已取得文件 · 点击查看"
             state?.type==OfflineTaskType.FailedList->"云下载失败 · 点击查看"
             state?.type==OfflineTaskType.CompletedList->"云任务完成，等待文件同步"
             else->"等待云端文件"
         }
-        return item.copy(state=MagnetQueueState.MANAGED,recordCid=record.cid,detail=detail)
+        return item.copy(state=MagnetQueueState.MANAGED,recordCid=record.cid,cloudTasks=null,detail=detail)
             .named(cloud=state?.task?.name,storedName=record.magnetName,files=scan.files)
     }
     private suspend fun cloud(item:MagnetQueueItem,tasks:List<PreviewTaskState>,service:PreviewRepository):MagnetQueueItem{
@@ -218,7 +242,7 @@ class MagnetParseWorker @AssistedInject constructor(
         val files=if(candidate==null)emptyList()else try{service.scanExisting(itemAccount(),candidate).files}
             catch(e:CancellationException){throw e}catch(_:Exception){emptyList()}
         val readable=files.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}
-        return item.copy(state=MagnetQueueState.CLOUD,cloudTasks=tasks.take(10),
+        return item.copy(state=MagnetQueueState.CLOUD,recordCid=null,cloudTasks=tasks.take(10),
             detail=when{
                 readable->"已有云资源 · 点击查看"
                 tasks.any{it.type==OfflineTaskType.CompletedList}->"云任务完成，等待文件同步"
