@@ -34,7 +34,6 @@ fun TempCategorySettings(uiState:SettingUiState){
     val account=uiState.uid
     val store=remember(context){PreviewStore(context)}
     val scope=rememberCoroutineScope()
-    var automatic by remember(account){mutableStateOf(store.autoCategoryRepair(account))}
     var busy by remember(account){mutableStateOf(false)}
     var message by remember(account){mutableStateOf("")}
     var plan by remember(account,uiState.cloudLayout()){mutableStateOf<List<PreviewRepository.CategoryRepair>?>(null)}
@@ -68,16 +67,7 @@ fun TempCategorySettings(uiState:SettingUiState){
         }
     }
     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Column(Modifier.weight(1f)){
-                Text("自动修复历史分类",style=MaterialTheme.typography.bodyLarge)
-                Text("使用已完成任务和本地证据，不递归扫描；每次最多5个",style=MaterialTheme.typography.bodySmall)
-            }
-            Switch(automatic,{value->
-                store.setAutoCategoryRepair(account,value);automatic=value
-                if(value)TempCategoryWorker.schedule(context,true)
-            },enabled=enabled&&!busy)
-        }
+        Text("旧任务不再后台自动扫描。可在临时目录的文件夹菜单直接分类。",style=MaterialTheme.typography.bodySmall)
         Text("历史重新分类",style=MaterialTheme.typography.titleSmall)
         Text("先按任务 Hash 和目录 ID 定位；深度模式才读取未知文件名。每次最多30个任务、100次目录请求。",style=MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
