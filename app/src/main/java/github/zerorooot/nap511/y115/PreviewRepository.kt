@@ -290,7 +290,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val historicalHashes=store.records(account).map{it.hash}.toSet()
         val receiptHashes=store.batchReceipts(account).map{it.hash}.toSet()
         val eligible=items.distinctBy{it.hash}.filter{item->
-            val safe=item.hash !in historicalHashes&&item.hash !in receiptHashes&& !hasIndexedEvidence(account,item.hash)
+            val safe=item.hash !in historicalHashes&&item.hash !in receiptHashes&& !hasIndexedEvidence(account,item.hash)&&!hasLocalCloudHistory(account,item.hash)
             if(!safe)result[item.id]=blocked(item,MagnetActionReason.HISTORY_LOCATION,"已有历史记录，请核实")
             safe
         }
@@ -381,6 +381,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }else return@withLock AutoCloudResult.NeedsConfirmation("批量提交记录尚未核实，不会重复提交",MagnetActionReason.BATCH_UNCONFIRMED)
         }
         val previous=store.activeRecords(account).filter{it.hash==hash}
+        if(!force&&previous.isEmpty()&&hasLocalCloudHistory(account,hash))
+            return@withLock AutoCloudResult.NeedsConfirmation("本地永久历史显示已下载，请核实已有文件或手动重新下载",MagnetActionReason.HISTORY_LOCATION)
         val cleanupKeys=if(force&&deleteOld)store.records(account).filter{it.hash==hash&&it.submitted}.map{it.key}.distinct()else emptyList()
         var allMissing=previous.isNotEmpty()
         if(!force)for(item in previous){
@@ -702,7 +704,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 for(record in records){
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     if(!allowMove())break
-                    val task=tasks[record.cid]
+                    val task=tasks[record.cid]?:if(useLocal)store.index.cloudHistory(account,hash=record.hash,completedOnly=true).map{it.task}.firstOrNull{HistoryCategoryPolicy.matches(record,it)}else null
                     if(!record.completedProof&&task==null)continue
                     if(record.parent==ltx&&record.classificationVerified&&record.pendingCategoryParent==null)continue
                     var positive=(useLocal&&HistoryCategoryPolicy.positive(record,null,record.hash in indexed))||task?.name?.contains("LTX",true)==true
@@ -1221,6 +1223,62 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         return result
     }
+    /** Persistent history is positive evidence only. It never proves current file existence. */
+    fun hasLocalCloudHistory(account:String,hash:String):Boolean=store.index.preferLocalHistory(account)&&
+        store.index.cloudHistory(account,hash=hash,completedOnly=true).any{it.task.status==2}
+    /** Full sync is explicitly requested; each successful page is saved before advancing the cursor. */
+    suspend fun syncCloudHistory(account:String,full:Boolean,allowSync:suspend ()->Boolean={true},
+        onProgress:(String)->Unit={}):Int=cloudHistorySyncLock.withLock{
+        val session=SessionGuard.capture(account)
+        val index=store.index
+        var pagesRead=0
+        val types=listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList,OfflineTaskType.FailedList)
+        for(type in types){
+            var page=if(full)index.historySyncPage(account,type.name) else 1
+            if(page==0)continue
+            if(full&&page>1)page=(page-1).coerceAtLeast(1)
+            val seen=mutableSetOf<List<String>>()
+            val label=when(type){OfflineTaskType.CompletedList->"已完成";OfflineTaskType.DownloadingList->"下载中";OfflineTaskType.FailedList->"失败"}
+            val sign=repo.getOfflineSign().sign
+            check(sign.isNotBlank()){"无法读取云历史签名"}
+            while(true){
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                check(allowSync()){"同步已暂停"}
+                session.requireValid()
+                val response=repo.getOfflineTaskList(account,sign,page,type)
+                session.requireValid()
+                check(response.state){"云历史读取失败，已保留同步进度"}
+                val done=MagnetRoutePolicy.pageFinished(page,response.page,response.pageCount,response.tasks.size)
+                if(response.tasks.isNotEmpty())check(seen.add(response.tasks.map{it.infoHash+":"+it.fileId+":"+it.addTime}.sorted())){"云历史分页重复，已暂停"}
+                // The repository also captures ordinary history reads; this explicit write ensures
+                // the checkpoint cannot advance if the durable database write fails.
+                index.saveCloudHistory(account,type,response.tasks)
+                pagesRead++
+                if(full)index.setHistorySyncPage(account,type.name,if(done)0 else page+1)
+                onProgress("$label：第 $page / ${response.pageCount.coerceAtLeast(page)} 页 · 已保存 ${index.cloudHistoryCount(account)} 条磁力")
+                if(done||!full&&page>=3)break
+                page++
+                kotlinx.coroutines.delay(500)
+            }
+        }
+        if(full){
+            // Restart the head after a resumed traversal to catch new entries inserted meanwhile.
+            for(type in types){
+                check(allowSync()){"同步已暂停"}
+                session.requireValid()
+                val sign=repo.getOfflineSign().sign
+                check(sign.isNotBlank()){"无法读取云历史签名"}
+                val response=repo.getOfflineTaskList(account,sign,1,type)
+                session.requireValid()
+                check(response.state){"最新历史补充失败"}
+                index.saveCloudHistory(account,type,response.tasks)
+                pagesRead++
+            }
+            types.forEach{index.setHistorySyncPage(account,it.name,1)}
+        }
+        index.markHistorySynced(account)
+        pagesRead
+    }
     /** History refresh requires zero directory requests; incremental verification is opt-in. */
     suspend fun syncMagnetHistory(account:String,pages:Int,incremental:Boolean=false,
         onProgress:suspend (MagnetIndexProgress)->Unit={}):MagnetIndexReport=indexRebuildLock.withLock{
@@ -1515,5 +1573,6 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if (result.state) store.remove(record)
         result.state
     }
-    companion object { private val submitLock = Mutex();private val indexRebuildLock=Mutex() }
+    companion object {
+        private val cloudHistorySyncLock=Mutex() private val submitLock = Mutex();private val indexRebuildLock=Mutex() }
 }
