@@ -350,12 +350,24 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         if (view != null && view == mBottomProgressBar && visibility == VISIBLE &&
                 isOngoingPlayback() && !controlsWanted && !seekFeedbackActive) visibility = INVISIBLE;
         super.setViewShowState(view, visibility);
+        // The transport button belongs to our bottom bar, not the library's central loading overlay.
+        // Keep the button in sync even when GSY independently hides it during buffering/preparing.
+        if (view == mStartButton || view == mBottomContainer) syncTransportButton();
+    }
+
+    private void syncTransportButton() {
+        if (mStartButton == null || mBottomContainer == null) return;
+        boolean visible = mBottomContainer.getVisibility() == VISIBLE && !mLockCurScreen;
+        int target = visible ? VISIBLE : INVISIBLE;
+        if (mStartButton.getVisibility() != target) mStartButton.setVisibility(target);
+        if (visible) updateStartImage();
     }
 
     @Override protected void resolveUIState(int state) {
         super.resolveUIState(state);
         // A brief seek-related buffer should not flash the spinner or the full controls.
         if (isOngoingPlayback() && !controlsWanted) super.hideAllWidget();
+        syncTransportButton();
         if (seekFeedbackHandler != null) {
             seekFeedbackHandler.removeCallbacks(revealLoading);
             if (mLoadingProgressBar != null) {
@@ -740,9 +752,16 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     protected void updateStartImage() {
         if (mStartButton instanceof android.widget.ImageView) {
             android.widget.ImageView image = (android.widget.ImageView) mStartButton;
-            int icon = mCurrentState == CURRENT_STATE_PLAYING ? R.drawable.ic_y115_pause
+            boolean playing = mCurrentState == CURRENT_STATE_PLAYING
+                    || mCurrentState == CURRENT_STATE_PLAYING_BUFFERING_START;
+            int icon = playing ? R.drawable.ic_y115_pause
                     : mCurrentState == CURRENT_STATE_ERROR ? R.drawable.ic_y115_retry : R.drawable.ic_y115_play;
-            image.setImageResource(icon);
+            Object previousIcon = image.getTag(R.id.start);
+            if (!(previousIcon instanceof Integer) || ((Integer) previousIcon) != icon) {
+                image.setImageResource(icon);
+                image.setTag(R.id.start, icon);
+            }
+            image.setContentDescription(playing ? "暂停" : mCurrentState == CURRENT_STATE_ERROR ? "重试" : "播放");
         } else {
             super.updateStartImage();
         }
@@ -842,6 +861,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
             else if (mCurrentState == CURRENT_STATE_PAUSE) super.changeUiToPauseShow();
             else if (mCurrentState == CURRENT_STATE_PREPAREING) super.changeUiToPreparingShow();
             else if (mCurrentState == CURRENT_STATE_PLAYING_BUFFERING_START) super.changeUiToPlayingBufferingShow();
+            syncTransportButton();
             startDismissControlViewTimer();
         } else {
             super.hideAllWidget();
