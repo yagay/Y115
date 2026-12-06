@@ -88,7 +88,17 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
             }
             for((cid,rows) in tracked.groupBy{it.folder})read(cid,expected=rows)
             for(record in store.records(account).filter{it.hash.equals(hash,true)})read(record.cid,record=record)
-            if(!historyDisabled){
+            val roots=store.batchReceipts(account).map{it.root}.toSet()
+            val cached=if(store.index.preferLocalHistory(account))store.index.cloudHistory(account,hash=hash,completedOnly=true)
+                .filter{it.task.status==2} else emptyList()
+            // Cached history proves past identity, not current location. Verify only exact resource directories.
+            for(row in cached.distinctBy{it.task.fileId}){
+                val task=row.task
+                if(task.fileId !in roots&&task.wpPathId !in roots&&DirectoryScope.validId(task.fileId)&&task.fileId!="0")
+                    read(task.fileId,completed=true)
+            }
+            // Only fall back to cloud history if the local evidence could not locate a directory.
+            if(!historyDisabled&&locations.isEmpty()){
                 try{
                     matchedTasks=previews.existingTasks(account,hash,maxPages=historyPages)
                     val roots=store.batchReceipts(account).map{it.root}.toSet()
