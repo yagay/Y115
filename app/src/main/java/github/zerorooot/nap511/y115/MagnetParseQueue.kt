@@ -400,13 +400,15 @@ class MagnetParseWorker @AssistedInject constructor(
         if(MagnetRoutePolicy.directCloud(cfg.magnetCloudFirst,cfg.magnetAutoConfirm)){
             if(deferBatch&&receipt==null&&store.records(account).none{it.hash==item.hash}&&
                 (!cfg.magnetClassifyTemp||store.manualCategory(account,"",item.hash)!=null||item.hash in store.index.ltxHashes(account)||TempCategoryPolicy.category(item.link,item.title)==TempCategoryPolicy.LTX)){
-                if(service.hasIndexedEvidence(account,item.hash)){
+                if(service.hasIndexedEvidence(account,item.hash)||service.hasLocalCloudHistory(account,item.hash)){
                     // A read failure or moved file must not be interpreted as permission to redownload.
                     return item.copy(state=MagnetQueueState.ACTION,detail="已有索引未核实",actionReason=MagnetActionReason.HISTORY_LOCATION,localConflict=true)
                 }
                 return item.copy(state=MagnetQueueState.RUNNING,detail="等待批量提交")
             }
             // Share positive discovery across hashes, but never authorize a write using a cached absence.
+            if(service.hasLocalCloudHistory(account,item.hash)&&store.activeRecords(account).none{it.hash==item.hash})
+                return item.copy(state=MagnetQueueState.ACTION,detail="本地永久历史显示已下载，请核实或手动重新下载",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION)
             if(store.activeRecords(account).none{it.hash==item.hash}&&cfg.magnetHistoryPages>0){
                 val matches=try{service.existingTasks(account,item.hash,activeFirst=true,maxPages=cfg.magnetHistoryPages)}
                 catch(e:CancellationException){throw e}catch(e:Exception){
