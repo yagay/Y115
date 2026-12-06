@@ -166,6 +166,13 @@ class MagnetActivity : ComponentActivity() {
                 externalMode -> "磁力任务列表"
                 else -> "输入磁力，或恢复之前的临时目录"
             }
+            if(intent.getBooleanExtra("categoryRepair",false)&&account.isNotBlank()&&cloudLayout.classifyTemp){
+                runTask{
+                    message="正在递归扫描其他分类"
+                    categoryRepairPlan=service.previewCategoryRepair(account,allowMove={settings.settingUiStateFlow.value.uid==account&&settings.settingUiStateFlow.value.cloudLayout()==cloudLayout&&!PreviewUse.videoBusy()&&!TransferGuard.active(this@MagnetActivity,account)})
+                    message="扫描完成，请确认移动计划"
+                }
+            }
             val restored = records.firstOrNull { it.cid == savedInstanceState?.getString("recordCid") }
             if (!externalMode&&restored != null && UserSessionManager.uid == account) {
                 openRecord(restored)
