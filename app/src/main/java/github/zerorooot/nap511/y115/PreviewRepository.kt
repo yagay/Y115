@@ -939,12 +939,14 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         CANDIDATE("需要修复"), ALREADY("已在正确分类"), MANUAL("手动分类，已保留"),
         NON_LTX("上次完整内容检查未发现 LTX"), MISSING_HISTORY("缺少下载完成凭据",true),
         NO_EVIDENCE("LTX 分类证据不足",true), CONTENT_LIMIT("本轮内容检查额度已用完",true),
-        CONTENT_INCOMPLETE("文件夹内容不完整",true), DIRECTORY_FAILED("目录核实失败",true),
+        CONTENT_INCOMPLETE("文件夹内容不完整",true), DIRECTORY_FAILED("目录接口请求失败",true),
+        DIRECTORY_MISSING("目录已不存在"), DIRECTORY_RESPONSE("目录接口返回异常",true),
+        DIRECTORY_PATH("目录路径缺失",true), DIRECTORY_ID("目录 CID 不一致",true), DIRECTORY_NAME("目录名称已变化",true),
         RECORD_CHANGED("本地任务记录已变化",true), OUTSIDE_TEMP("不在临时目录"),
         PARENT_CHANGED("目录位置已变化",true), MOVE_UNCONFIRMED("移动结果待核实",true),
         MOVED("成功移动")
     }
-    data class RepairDetail(val cid:String,val name:String,val hash:String,val reason:RepairReason)
+    data class RepairDetail(val cid:String,val name:String,val hash:String,val reason:RepairReason,val explanation:String?=null)
     data class CategoryRepairProgress(
         val stage:String,val total:Int=0,val processed:Int=0,val candidates:Int=0,
         val inspected:Int=0,val moved:Int=0,val already:Int=0,val skipped:Int=0,
@@ -1057,8 +1059,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val selected=plan.distinctBy{it.cid}.take(30)
         var progress=CategoryRepairProgress("等待分类操作锁",total=selected.size,candidates=selected.size)
         fun publish(next:CategoryRepairProgress){progress=next;onStatus(next);onProgress(next.stage+" · "+next.summary)}
-        fun finish(entry:CategoryRepair,reason:RepairReason){
-            onDetail(RepairDetail(entry.cid,entry.evidence,entry.hash,reason))
+        fun finish(entry:CategoryRepair,reason:RepairReason,explanation:String?=null){
+            onDetail(RepairDetail(entry.cid,entry.evidence,entry.hash,reason,explanation))
+            if(reason.unknown||reason==RepairReason.DIRECTORY_MISSING)UnifiedLog.event("magnet","category_repair_"+reason.name.lowercase(java.util.Locale.ROOT))
             publish(progress.copy(processed=progress.processed+1,moved=progress.moved+if(reason==RepairReason.MOVED)1 else 0,
                 already=progress.already+if(reason==RepairReason.ALREADY)1 else 0,skipped=progress.skipped+if(reason.unknown)1 else 0,
                 reasons=progress.reasons+(reason to ((progress.reasons[reason]?:0)+1))))
@@ -1082,14 +1085,42 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     if(record==null||record.key!=entry.key||record.hash!=entry.hash||record.name!=entry.name){finish(entry,RepairReason.RECORD_CHANGED);continue}
                     if(store.manualCategory(account,record.cid,record.hash)!=null){finish(entry,RepairReason.MANUAL);continue}
                     if(!record.completedProof){finish(entry,RepairReason.MISSING_HISTORY);continue}
-                    val page=try{repo.getFiles(cid=record.cid,limit=1,fcMix=1)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","category_directory_check_failed",error=e);finish(entry,RepairReason.DIRECTORY_FAILED);continue}
-                    session.requireValid()
-                    val last=page.path.lastOrNull()
-                    val temp=page.path.firstOrNull{e->e.name==layout.temp&&page.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}
-                    if(last==null||!page.isSuccess||!DirectoryScope.matches(record.cid,page.cid,last.cid)||last.name!=record.name){finish(entry,RepairReason.DIRECTORY_FAILED);continue}
+                    var page:FilesBean?=null
+                    var requestError:String?=null
+                    for(limit in listOf(1,20)){
+                        check(allowMove()){"核实已暂停"}
+                        try{
+                            page=repo.getFiles(cid=record.cid,limit=limit,fcMix=1)
+                            session.requireValid()
+                            val result=page
+                            if(result!=null&&result.isSuccess&&DirectoryScope.matches(record.cid,result.cid,result.path.lastOrNull()?.cid)&&result.path.lastOrNull()!=null)break
+                            if(result!=null&&MagnetRoutePolicy.confirmedMissing(result.state,result.errNo,result.error))break
+                        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(e:Exception){
+                            if(DirectoryRequestGuard.stop(e))throw e
+                            requestError=LogSafety.errorType(e)
+                            UnifiedLog.event("magnet","category_directory_check_failed",error=e)
+                        }
+                        publish(progress.copy(stage="正在重试核实指定目录"))
+                    }
+                    val verifiedPage=page
+                    if(verifiedPage==null){finish(entry,RepairReason.DIRECTORY_FAILED,requestError);continue}
+                    if(MagnetRoutePolicy.confirmedMissing(verifiedPage.state,verifiedPage.errNo,verifiedPage.error)){
+                        finish(entry,RepairReason.DIRECTORY_MISSING,"115确认目录不存在；保留永久磁力历史，不执行移动");continue
+                    }
+                    if(!verifiedPage.isSuccess){finish(entry,RepairReason.DIRECTORY_RESPONSE,"115错误码："+verifiedPage.errNo);continue}
+                    val last=verifiedPage.path.lastOrNull()
+                    if(last==null){finish(entry,RepairReason.DIRECTORY_PATH,"接口未返回目录路径");continue}
+                    if(!DirectoryScope.matches(record.cid,verifiedPage.cid,last.cid)){
+                        finish(entry,RepairReason.DIRECTORY_ID,"请求CID："+record.cid+"；响应CID："+verifiedPage.cid+"；路径CID："+last.cid);continue
+                    }
+                    if(last.name!=record.name){
+                        finish(entry,RepairReason.DIRECTORY_NAME,"记录名称："+record.name+"；实际名称："+last.name);continue
+                    }
+                    val temp=verifiedPage.path.firstOrNull{e->e.name==layout.temp&&verifiedPage.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}
                     if(temp==null){finish(entry,RepairReason.OUTSIDE_TEMP);continue}
                     val actual=last.pid
-                    if(actual!=temp.cid&&page.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){
+                    if(actual!=temp.cid&&verifiedPage.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){
                         finish(entry,RepairReason.OUTSIDE_TEMP);continue
                     }
                     if(actual==target){
