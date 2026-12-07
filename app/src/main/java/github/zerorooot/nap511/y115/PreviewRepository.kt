@@ -935,23 +935,38 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     data class CategoryRepair(val cid:String,val name:String,val parent:String,val evidence:String,
         val target:String=TempCategoryPolicy.LTX,val key:String="",val hash:String="")
     /** Local-first repair. Preview never enumerates cloud directories unless explicitly requested. */
+    data class CategoryRepairProgress(
+        val stage:String,val total:Int=0,val processed:Int=0,val candidates:Int=0,
+        val inspected:Int=0,val moved:Int=0,val already:Int=0,val skipped:Int=0,
+        val historyPage:Int=0,val historyPages:Int=0,val current:String=""
+    ){
+        val summary:String get()="已处理 $processed / $total · 候选 $candidates · 内容检查 $inspected · 已移动 $moved · 已在目标 $already · 跳过/待核实 $skipped"
+    }
     suspend fun previewPreciseCategoryRepair(account:String,useLocal:Boolean=true,historyPages:Int=0,inspectUnknown:Boolean=false,
-        allowMove:suspend ()->Boolean={true},onProgress:(String)->Unit={}):List<CategoryRepair> =
+        allowMove:suspend ()->Boolean={true},onStatus:(CategoryRepairProgress)->Unit={},onProgress:(String)->Unit={}):List<CategoryRepair> =
         kotlinx.coroutines.withContext(DirectoryBudget(100)){
+            var progress=CategoryRepairProgress("等待分类操作锁")
+            fun publish(next:CategoryRepairProgress){progress=next;onStatus(next);onProgress(next.stage+" · "+next.summary)}
+            publish(progress)
             submitLock.withLock{
-                if(!layout.classifyTemp||!allowMove())return@withLock emptyList()
+                check(layout.classifyTemp&&allowMove()){"分类已暂停：账号、播放、传输或目录接口状态不允许操作"}
                 val session=SessionGuard.capture(account)
-                val records=store.activeRecords(account).filter{it.submitted&&it.name.startsWith("Y115-preview-")&&
-                    store.manualCategory(account,it.cid,it.hash)==null}
-                val indexed=if(useLocal)store.index.ltxHashes(account)else emptySet()
+                publish(progress.copy(stage="读取本地索引和任务记录"))
+                val records=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                    store.activeRecords(account).filter{it.submitted&&it.name.startsWith("Y115-preview-")&&store.manualCategory(account,it.cid,it.hash)==null}
+                }
+                val indexed=if(useLocal)kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.index.ltxHashes(account)}else emptySet()
+                publish(progress.copy(stage="准备检查",total=records.size))
                 val tasks=mutableMapOf<String,OfflineTask>()
                 val budget=MagnetRoutePolicy.historyPageLimit(historyPages)
                 if(budget>0){
+                    publish(progress.copy(stage="获取云历史授权",historyPages=budget))
                     val sign=repo.getOfflineSign().sign
                     check(sign.isNotBlank()){"无法读取历史任务"}
                     val byCid=records.associateBy{it.cid}
                     for(page in 1..budget){
-                        if(!allowMove())return@withLock emptyList()
+                        check(allowMove()){"历史查询暂停"}
+                        publish(progress.copy(stage="查询云历史第 $page 页",historyPage=page-1))
                         val response=repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
                         session.requireValid()
                         check(response.state){"读取历史任务失败"}
@@ -961,7 +976,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                                 .filter{HistoryCategoryPolicy.matches(it,task)}.singleOrNull()?:continue
                             tasks[record.cid]=task
                         }
-                        onProgress("历史查询：$page / $budget")
+                        publish(progress.copy(stage="云历史第 $page 页已读取",historyPage=page,historyPages=if(done)page else budget))
                         if(done)break
                     }
                 }
@@ -969,16 +984,24 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val temp=root?.let{store.cloudDirectory(account,it,layout.temp)}
                 val ltx=temp?.let{store.cloudDirectory(account,it,TempCategoryPolicy.LTX)}
                 val result=mutableListOf<CategoryRepair>()
-                var inspected=0
+                publish(progress.copy(stage="逐个检查本地任务",historyPages=0,historyPage=0))
                 for(record in records){
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    if(!allowMove())break
-                    val task=tasks[record.cid]?:if(useLocal)store.index.cloudHistory(account,hash=record.hash,completedOnly=true).map{it.task}.firstOrNull{HistoryCategoryPolicy.matches(record,it)}else null
-                    if(!record.completedProof&&task==null)continue
-                    if(record.parent==ltx&&record.classificationVerified&&record.pendingCategoryParent==null)continue
+                    check(allowMove()){"本地检查暂停"}
+                    session.requireValid()
+                    publish(progress.copy(stage="检查任务分类证据",current=record.magnetName?:record.name))
+                    val task=tasks[record.cid]?:if(useLocal)kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                        store.index.cloudHistory(account,hash=record.hash,completedOnly=true).map{it.task}.firstOrNull{HistoryCategoryPolicy.matches(record,it)}
+                    }else null
+                    if(!record.completedProof&&task==null){
+                        publish(progress.copy(processed=progress.processed+1,skipped=progress.skipped+1));continue
+                    }
+                    if(record.parent==ltx&&record.classificationVerified&&record.pendingCategoryParent==null){
+                        publish(progress.copy(processed=progress.processed+1,already=progress.already+1));continue
+                    }
                     var positive=(useLocal&&HistoryCategoryPolicy.positive(record,null,record.hash in indexed))||task?.name?.contains("LTX",true)==true
-                    if(!positive&&inspectUnknown&&inspected<30&&store.categoryScanStamp(record)!=HistoryCategoryPolicy.stamp(record,task)){
-                        inspected++
+                    if(!positive&&inspectUnknown&&progress.inspected<30&&store.categoryScanStamp(record)!=HistoryCategoryPolicy.stamp(record,task)){
+                        publish(progress.copy(stage="检查指定文件夹内容",inspected=progress.inspected+1))
                         val page=repo.getFiles(cid=record.cid,limit=200,fcMix=1)
                         session.requireValid()
                         if(page.isSuccess&&DirectoryScope.matches(record.cid,page.cid,page.path.lastOrNull()?.cid)){
@@ -988,50 +1011,68 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                                 store.rememberCategoryScan(record,HistoryCategoryPolicy.stamp(record,task))
                         }
                     }
-                    if(!positive)continue
-                    if(task!=null){store.rememberTaskName(record,task.name);store.markCompleted(record)}
-                    result.add(CategoryRepair(record.cid,record.name,record.parent,task?.name?:record.magnetName?:record.name,
-                        TempCategoryPolicy.LTX,record.key,record.hash))
+                    if(positive){
+                        if(task!=null){store.rememberTaskName(record,task.name);store.markCompleted(record)}
+                        result.add(CategoryRepair(record.cid,record.name,record.parent,task?.name?:record.magnetName?:record.name,
+                            TempCategoryPolicy.LTX,record.key,record.hash))
+                    }
+                    publish(progress.copy(processed=progress.processed+1,candidates=result.size,skipped=progress.skipped+if(positive)0 else 1))
                 }
-                onProgress("待核实移动 ${result.size} 个 · 内容检查 $inspected 个")
+                publish(progress.copy(stage=if(result.isEmpty())"检查完成，没有需要修复的任务" else "修复名单已生成",current=""))
                 result
             }
         }
 
     /** Verify exact CID breadcrumbs before and after each batch; no parent listing or recursive scan. */
     suspend fun applyPreciseCategoryRepair(account:String,plan:List<CategoryRepair>,allowMove:suspend ()->Boolean={true},
-        onProgress:(String)->Unit={}):Int=kotlinx.coroutines.withContext(DirectoryBudget(100)){
+        onStatus:(CategoryRepairProgress)->Unit={},onProgress:(String)->Unit={}):Int=kotlinx.coroutines.withContext(DirectoryBudget(100)){
+        val selected=plan.distinctBy{it.cid}.take(30)
+        var progress=CategoryRepairProgress("等待分类操作锁",total=selected.size,candidates=selected.size)
+        fun publish(next:CategoryRepairProgress){progress=next;onStatus(next);onProgress(next.stage+" · "+next.summary)}
+        publish(progress)
         submitLock.withLock{
-            if(plan.isEmpty()||!layout.classifyTemp||!allowMove()||PreviewUse.busy())return@withLock 0
+            if(selected.isEmpty()){publish(progress.copy(stage="没有待移动任务"));return@withLock 0}
+            check(layout.classifyTemp&&allowMove()&&!PreviewUse.busy()){"移动已暂停：请检查账号、播放、传输及目录接口"}
             val session=SessionGuard.capture(account)
+            publish(progress.copy(stage="核实 LTX 目标目录"))
             val target=cloud.tempCategory(account,layout,TempCategoryPolicy.LTX).cid
-            var moved=0
-            var checked=0
             val records=store.activeRecords(account).associateBy{it.cid}
-            for(group in plan.distinctBy{it.cid}.take(30).chunked(10)){
-                if(!allowMove()||PreviewUse.busy())break
+            for(group in selected.chunked(10)){
+                check(allowMove()&&!PreviewUse.busy()){"移动已暂停"}
                 val ready=mutableListOf<Pair<PreviewRecord,String>>()
                 for(entry in group){
-                    if(!allowMove())break
-                    val record=records[entry.cid]?:continue
-                    if(!record.completedProof||record.key!=entry.key||record.hash!=entry.hash||record.name!=entry.name||
-                        store.manualCategory(account,record.cid,record.hash)!=null)continue
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    check(allowMove()){"核实已暂停"}
+                    publish(progress.copy(stage="核实待移动目录",current=entry.evidence))
+                    val record=records[entry.cid]
+                    if(record==null||!record.completedProof||record.key!=entry.key||record.hash!=entry.hash||record.name!=entry.name||
+                        store.manualCategory(account,record.cid,record.hash)!=null){
+                        publish(progress.copy(processed=progress.processed+1,skipped=progress.skipped+1));continue
+                    }
                     val page=repo.getFiles(cid=record.cid,limit=1,fcMix=1)
                     session.requireValid()
-                    checked++
-                    val last=page.path.lastOrNull()?:continue
-                    if(!page.isSuccess||!DirectoryScope.matches(record.cid,page.cid,last.cid)||last.name!=record.name)continue
-                    val temp=page.path.firstOrNull{e->e.name==layout.temp&&page.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}?:continue
+                    val last=page.path.lastOrNull()
+                    val temp=page.path.firstOrNull{e->e.name==layout.temp&&page.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}
+                    if(last==null||!page.isSuccess||!DirectoryScope.matches(record.cid,page.cid,last.cid)||last.name!=record.name||temp==null){
+                        publish(progress.copy(processed=progress.processed+1,skipped=progress.skipped+1));continue
+                    }
                     val actual=last.pid
-                    if(actual!=temp.cid&&page.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})continue
+                    if(actual!=temp.cid&&page.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){
+                        publish(progress.copy(processed=progress.processed+1,skipped=progress.skipped+1));continue
+                    }
                     if(actual==target){
                         store.categoryUpdate(record,target,true,record.magnetName,null)
-                        continue
+                        publish(progress.copy(processed=progress.processed+1,already=progress.already+1));continue
                     }
-                    if(actual!=record.parent&&actual!=record.pendingCategoryParent)continue
+                    if(actual!=record.parent&&actual!=record.pendingCategoryParent){
+                        publish(progress.copy(processed=progress.processed+1,skipped=progress.skipped+1));continue
+                    }
                     ready.add(record to actual)
+                    publish(progress.copy(stage="已核实本批 ${ready.size} 个目录"))
                 }
-                if(ready.isEmpty()||!allowMove()||PreviewUse.busy())continue
+                if(ready.isEmpty())continue
+                check(allowMove()&&!PreviewUse.busy()){"移动已暂停"}
+                publish(progress.copy(stage="正在移动本批 ${ready.size} 个目录",current=""))
                 for((record,parent) in ready)store.categoryUpdate(record,parent,false,record.magnetName,target)
                 val body=mutableMapOf("pid" to target)
                 ready.forEachIndexed{idx,pair->body["fid[$idx]"]=pair.first.cid}
@@ -1040,20 +1081,20 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","precise_category_move_unconfirmed",error=e)}
                 session.requireValid()
                 for((record,parent) in ready){
-                    if(!allowMove())break
+                    check(allowMove()){"移动后核实暂停，已保留待核实目标"}
+                    publish(progress.copy(stage="核实移动结果",current=record.magnetName?:record.name))
                     val after=repo.getFiles(cid=record.cid,limit=1,fcMix=1)
                     session.requireValid()
                     val last=after.path.lastOrNull()
-                    if(after.isSuccess&&DirectoryScope.matches(record.cid,after.cid,last?.cid)&&last?.pid==target&&last?.name==record.name){
-                        store.categoryUpdate(record,target,true,record.magnetName,null)
-                        moved++
-                    }
+                    val ok=after.isSuccess&&DirectoryScope.matches(record.cid,after.cid,last?.cid)&&last?.pid==target&&last?.name==record.name
+                    if(ok)store.categoryUpdate(record,target,true,record.magnetName,null)
+                    publish(progress.copy(processed=progress.processed+1,moved=progress.moved+if(ok)1 else 0,skipped=progress.skipped+if(ok)0 else 1))
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(parent)
                 }
                 github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
-                onProgress("已核实 $checked 个 · 已移动 $moved 个")
             }
-            moved
+            publish(progress.copy(stage="本轮移动完成",current=""))
+            progress.moved
         }
     }
     /** History first. Read each parent once, never infer ownership from a filename. */
