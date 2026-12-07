@@ -279,6 +279,8 @@ class MagnetActivity : ComponentActivity() {
                 }
                 MagnetQueueState.INDEXED->if(!openIndexed(item.hash)){unresolvedLink=item.link;message="索引文件已变化，请重新查询"}
                 MagnetQueueState.CLOUD->{
+                    val converted=store.activeRecords(account).firstOrNull{it.hash==item.hash&&it.key.startsWith("batch:")&&it.completedProof}
+                    if(converted!=null){openRecord(converted);load(converted);return@runTask}
                     val receipt=store.batchReceipt(account,item.hash)
                     if(receipt!=null&&receipt.outcome!=BatchSubmitOutcome.REJECTED){
                         val matches=service.batchHistory(account,setOf(item.hash),maxOf(1,historyPages),includeFailed=true)[item.hash].orEmpty()
@@ -706,6 +708,8 @@ class MagnetActivity : ComponentActivity() {
         return true
     }
     private suspend fun openExisting(item:PreviewTaskState){
+        val converted=store.activeRecords(account).firstOrNull{it.hash.equals(item.task.infoHash,true)&&it.key.startsWith("batch:")&&it.completedProof}
+        if(converted!=null){openRecord(converted);load(converted);return}
         val scan=service.scanExisting(account,item)
         check(scan.files.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}){"已有任务目录未返回可读取文件"}
         val sameResource=existingResource?.task?.let{it.infoHash==item.task.infoHash&&it.fileId==item.task.fileId}==true
