@@ -252,6 +252,7 @@ fun TempCategorySettings(uiState:SettingUiState){
                         Text("CID："+entry.cid,style=MaterialTheme.typography.bodySmall)
                         Text("Hash："+entry.hash,style=MaterialTheme.typography.bodySmall)
                         Text(reason.label,style=MaterialTheme.typography.labelSmall)
+                        entry.explanation?.takeIf{it.isNotBlank()}?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
                     }
                     HorizontalDivider()
                 }
