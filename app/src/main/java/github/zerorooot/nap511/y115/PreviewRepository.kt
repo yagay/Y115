@@ -1233,12 +1233,21 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val index=store.index
         var pagesRead=0
         val types=listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList,OfflineTaskType.FailedList)
+        val counts=if(full)try{repo.getOfflineTaskCount().takeIf{it.state}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){null}else null
+        session.requireValid()
+        val expected=counts?.totalCount
+        var needsAlternate=full&&(expected==null||expected>=600)
+        val details=mutableListOf<String>()
+        fun fingerprint(tasks:List<OfflineTask>)=tasks.map{it.infoHash+":"+it.fileId+":"+it.wpPathId+":"+it.addTime}.sorted()
         for(type in types){
             var page=if(full)index.historySyncPage(account,type.name) else 1
             if(page==0)continue
             if(full&&page>1)page=(page-1).coerceAtLeast(1)
+            val startPage=page
             val seen=mutableSetOf<List<String>>()
+            val unique=mutableSetOf<String>()
             val label=when(type){OfflineTaskType.CompletedList->"已完成";OfflineTaskType.DownloadingList->"下载中";OfflineTaskType.FailedList->"失败"}
+            val expectedType=when(type){OfflineTaskType.CompletedList->counts?.finishedCount;OfflineTaskType.DownloadingList->counts?.downloadingCount;OfflineTaskType.FailedList->counts?.failedCount}
             val sign=repo.getOfflineSign().sign
             check(sign.isNotBlank()){"无法读取云历史签名"}
             while(true){
@@ -1248,35 +1257,75 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val response=repo.getOfflineTaskList(account,sign,page,type)
                 session.requireValid()
                 check(response.state){"云历史读取失败，已保留同步进度"}
-                val done=MagnetRoutePolicy.pageFinished(page,response.page,response.pageCount,response.tasks.size)
-                if(response.tasks.isNotEmpty())check(seen.add(response.tasks.map{it.infoHash+":"+it.fileId+":"+it.addTime}.sorted())){"云历史分页重复，已暂停"}
-                // The repository also captures ordinary history reads; this explicit write ensures
-                // the checkpoint cannot advance if the durable database write fails.
+                if(response.tasks.isNotEmpty()&&!seen.add(fingerprint(response.tasks))){
+                    if(!full)error("云历史分页重复，已暂停")
+                    needsAlternate=true
+                    details.add("$label：第 $page 页重复")
+                    break
+                }
                 index.saveCloudHistory(account,type,response.tasks)
+                unique.addAll(fingerprint(response.tasks))
                 pagesRead++
+                val done=MagnetRoutePolicy.pageFinished(page,response.page,response.pageCount,response.tasks.size)
+                UnifiedLog.event("magnet_index","cloud_history_page_${type.name}_p${page}_pages${response.pageCount}_rows${response.tasks.size}_count${response.count}_total${response.total}",code=unique.size)
                 if(full)index.setHistorySyncPage(account,type.name,if(done)0 else page+1)
-                onProgress("$label：第 $page / ${response.pageCount.coerceAtLeast(page)} 页 · 已保存 ${index.cloudHistoryCount(account)} 条磁力")
-                if(done||!full&&page>=3)break
+                onProgress("$label：第 $page / ${response.pageCount.coerceAtLeast(page)} 页 · 本次读取 ${unique.size} · 云端总数 ${expected?:"未知"} · 本地 ${index.cloudHistoryCount(account)}")
+                if(done||!full&&page>=3){
+                    if(full&&startPage==1&&expectedType!=null&&unique.size<expectedType)needsAlternate=true
+                    details.add("$label：${unique.size}/${expectedType?:"未知"}")
+                    break
+                }
                 page++
                 kotlinx.coroutines.delay(500)
             }
         }
-        if(full){
-            // Restart the head after a resumed traversal to catch new entries inserted meanwhile.
-            for(type in types){
-                check(allowSync()){"同步已暂停"}
-                session.requireValid()
-                val sign=repo.getOfflineSign().sign
-                check(sign.isNotBlank()){"无法读取云历史签名"}
-                val response=repo.getOfflineTaskList(account,sign,1,type)
-                session.requireValid()
-                check(response.state){"最新历史补充失败"}
-                index.saveCloudHistory(account,type,response.tasks)
-                pagesRead++
+        if(full&&needsAlternate){
+            val seen=mutableSetOf<List<String>>()
+            val unique=mutableSetOf<String>()
+            var page=index.historySyncPage(account,"all_v2").coerceAtLeast(1)
+            if(page>1)page--
+            val startPage=page
+            try{
+                while(true){
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    check(allowSync()){"同步已暂停"}
+                    session.requireValid()
+                    val response=repo.getAllOfflineTaskList(account,page)
+                    session.requireValid()
+                    check(response.state){"备用历史接口不可用"}
+                    check(response.tasks.isEmpty()||seen.add(fingerprint(response.tasks))){"备用接口分页重复"}
+                    val groups=response.tasks.groupBy{task->when(task.status){
+                        2->OfflineTaskType.CompletedList
+                        3->OfflineTaskType.FailedList
+                        else->OfflineTaskType.DownloadingList
+                    }}
+                    for((type,tasks) in groups)index.saveCloudHistory(account,type,tasks)
+                    unique.addAll(fingerprint(response.tasks))
+                    pagesRead++
+                    val done=MagnetRoutePolicy.pageFinished(page,response.page,response.pageCount,response.tasks.size)
+                    index.setHistorySyncPage(account,"all_v2",if(done)1 else page+1)
+                    UnifiedLog.event("magnet_index","cloud_history_all_p${page}_pages${response.pageCount}_rows${response.tasks.size}_count${response.count}_total${response.total}",code=unique.size)
+                    onProgress("全部任务：第 $page 页 · 本次读取 ${unique.size} · 本地 ${index.cloudHistoryCount(account)}")
+                    if(done)break
+                    page++
+                    kotlinx.coroutines.delay(500)
+                }
+                details.add("备用接口：${unique.size} 条"+if(startPage>1)"（续读）" else "")
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){
+                UnifiedLog.event("magnet_index","cloud_history_alternate_unconfirmed",error=e)
+                details.add("备用接口未完成：${LogSafety.errorType(e)}")
             }
+        }
+        if(full){
             types.forEach{index.setHistorySyncPage(account,it.name,1)}
         }
         index.markHistorySynced(account)
+        if(full){
+            val local=index.cloudHistoryCount(account)
+            index.saveHistorySyncSummary(account,"云端报告总数：${expected?:"未知"} · 本地不同磁力：$local；"+details.joinToString("；")+
+                if(expected!=null&&local<expected)"。数量有差异，可能是重复磁力或接口返回不完整，不能确认全量。" else "。仅代表接口可访问记录，不代表终身历史。")
+        }
         pagesRead
     }
     /** History refresh requires zero directory requests; incremental verification is opt-in. */
