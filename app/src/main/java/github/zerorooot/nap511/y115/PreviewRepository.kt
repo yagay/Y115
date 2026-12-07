@@ -935,15 +935,28 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     data class CategoryRepair(val cid:String,val name:String,val parent:String,val evidence:String,
         val target:String=TempCategoryPolicy.LTX,val key:String="",val hash:String="")
     /** Local-first repair. Preview never enumerates cloud directories unless explicitly requested. */
+    enum class RepairReason(val label:String,val unknown:Boolean=false){
+        CANDIDATE("需要修复"), ALREADY("已在正确分类"), MANUAL("手动分类，已保留"),
+        NON_LTX("已核实非 LTX"), MISSING_HISTORY("缺少下载完成凭据",true),
+        NO_EVIDENCE("LTX 分类证据不足",true), CONTENT_LIMIT("本轮内容检查额度已用完",true),
+        CONTENT_INCOMPLETE("文件夹内容不完整",true), DIRECTORY_FAILED("目录核实失败",true),
+        RECORD_CHANGED("本地任务记录已变化",true), OUTSIDE_TEMP("不在临时目录"),
+        PARENT_CHANGED("目录位置已变化",true), MOVE_UNCONFIRMED("移动结果待核实",true),
+        MOVED("成功移动")
+    }
+    data class RepairDetail(val cid:String,val name:String,val hash:String,val reason:RepairReason)
     data class CategoryRepairProgress(
         val stage:String,val total:Int=0,val processed:Int=0,val candidates:Int=0,
         val inspected:Int=0,val moved:Int=0,val already:Int=0,val skipped:Int=0,
-        val historyPage:Int=0,val historyPages:Int=0,val current:String=""
+        val historyPage:Int=0,val historyPages:Int=0,val current:String="",
+        val reasons:Map<RepairReason,Int> = emptyMap()
     ){
-        val summary:String get()="已处理 $processed / $total · 候选 $candidates · 内容检查 $inspected · 已移动 $moved · 已在目标 $already · 跳过/待核实 $skipped"
+        val summary:String get()="已处理 $processed / $total · 候选 $candidates · 内容检查 $inspected"+
+            reasons.entries.joinToString(""){" · "+it.key.label+" "+it.value}
     }
     suspend fun previewPreciseCategoryRepair(account:String,useLocal:Boolean=true,historyPages:Int=0,inspectUnknown:Boolean=false,
-        allowMove:suspend ()->Boolean={true},onStatus:(CategoryRepairProgress)->Unit={},onProgress:(String)->Unit={}):List<CategoryRepair> =
+        allowMove:suspend ()->Boolean={true},onStatus:(CategoryRepairProgress)->Unit={},onProgress:(String)->Unit={},
+        onlyUnknown:Boolean=false,onDetail:(RepairDetail)->Unit={}):List<CategoryRepair> =
         kotlinx.coroutines.withContext(DirectoryBudget(100)){
             var progress=CategoryRepairProgress("等待分类操作锁")
             fun publish(next:CategoryRepairProgress){progress=next;onStatus(next);onProgress(next.stage+" · "+next.summary)}
@@ -953,7 +966,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val session=SessionGuard.capture(account)
                 publish(progress.copy(stage="读取本地索引和任务记录"))
                 val records=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
-                    store.activeRecords(account).filter{it.submitted&&it.name.startsWith("Y115-preview-")&&store.manualCategory(account,it.cid,it.hash)==null}
+                    store.activeRecords(account).filter{it.submitted&&it.name.startsWith("Y115-preview-")}
                 }
                 val indexed=if(useLocal)kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.index.ltxHashes(account)}else emptySet()
                 publish(progress.copy(stage="准备检查",total=records.size))
@@ -984,39 +997,55 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val temp=root?.let{store.cloudDirectory(account,it,layout.temp)}
                 val ltx=temp?.let{store.cloudDirectory(account,it,TempCategoryPolicy.LTX)}
                 val result=mutableListOf<CategoryRepair>()
+                fun finish(record:PreviewRecord,reason:RepairReason){
+                    onDetail(RepairDetail(record.cid,record.magnetName?:record.name,record.hash,reason))
+                    publish(progress.copy(processed=progress.processed+1,candidates=result.size,
+                        already=progress.already+if(reason==RepairReason.ALREADY)1 else 0,
+                        skipped=progress.skipped+if(reason.unknown)1 else 0,
+                        reasons=progress.reasons+(reason to ((progress.reasons[reason]?:0)+1))))
+                }
                 publish(progress.copy(stage="逐个检查本地任务",historyPages=0,historyPage=0))
                 for(record in records){
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     check(allowMove()){"本地检查暂停"}
                     session.requireValid()
                     publish(progress.copy(stage="检查任务分类证据",current=record.magnetName?:record.name))
+                    if(store.manualCategory(account,record.cid,record.hash)!=null){finish(record,RepairReason.MANUAL);continue}
                     val task=tasks[record.cid]?:if(useLocal)kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
                         store.index.cloudHistory(account,hash=record.hash,completedOnly=true).map{it.task}.firstOrNull{HistoryCategoryPolicy.matches(record,it)}
                     }else null
                     if(!record.completedProof&&task==null){
-                        publish(progress.copy(processed=progress.processed+1,skipped=progress.skipped+1));continue
+                        finish(record,RepairReason.MISSING_HISTORY);continue
                     }
                     if(record.parent==ltx&&record.classificationVerified&&record.pendingCategoryParent==null){
-                        publish(progress.copy(processed=progress.processed+1,already=progress.already+1));continue
+                        finish(record,RepairReason.ALREADY);continue
                     }
                     var positive=(useLocal&&HistoryCategoryPolicy.positive(record,null,record.hash in indexed))||task?.name?.contains("LTX",true)==true
-                    if(!positive&&inspectUnknown&&progress.inspected<30&&store.categoryScanStamp(record)!=HistoryCategoryPolicy.stamp(record,task)){
+                    val stamp=HistoryCategoryPolicy.stamp(record,task)
+                    val knownNonLtx=store.categoryScanStamp(record)==stamp
+                    var reason=if(knownNonLtx)RepairReason.NON_LTX else RepairReason.NO_EVIDENCE
+                    // Negative classification is only durable for a matching completed content check.
+                    // A name without LTX is not sufficient to prove it is non-LTX.
+                    if(onlyUnknown&&positive){finish(record,RepairReason.CANDIDATE);result.add(CategoryRepair(record.cid,record.name,record.parent,task?.name?:record.magnetName?:record.name,TempCategoryPolicy.LTX,record.key,record.hash));if(task!=null)store.markCompleted(record);publish(progress.copy(candidates=result.size));continue}
+                    if(!positive&&inspectUnknown&&!knownNonLtx&&progress.inspected>=30)reason=RepairReason.CONTENT_LIMIT
+                    if(!positive&&inspectUnknown&&progress.inspected<30&&!knownNonLtx){
                         publish(progress.copy(stage="检查指定文件夹内容",inspected=progress.inspected+1))
                         val page=repo.getFiles(cid=record.cid,limit=200,fcMix=1)
                         session.requireValid()
                         if(page.isSuccess&&DirectoryScope.matches(record.cid,page.cid,page.path.lastOrNull()?.cid)){
                             positive=page.fileBeanList.any{it.name.contains("LTX",true)}
                             if(positive){store.observeLtx(record);store.index.recordLtx(account,record.hash,page.fileBeanList.map{it.name})}
-                            else if(page.count>0&&page.count<=page.fileBeanList.size&&page.fileBeanList.none{it.fileId.isBlank()})
-                                store.rememberCategoryScan(record,HistoryCategoryPolicy.stamp(record,task))
-                        }
+                            else if(page.count>0&&page.count<=page.fileBeanList.size&&page.fileBeanList.none{it.fileId.isBlank()}){
+                                store.rememberCategoryScan(record,stamp);reason=RepairReason.NON_LTX
+                            }else reason=RepairReason.CONTENT_INCOMPLETE
+                        }else reason=RepairReason.DIRECTORY_FAILED
                     }
                     if(positive){
                         if(task!=null){store.rememberTaskName(record,task.name);store.markCompleted(record)}
                         result.add(CategoryRepair(record.cid,record.name,record.parent,task?.name?:record.magnetName?:record.name,
                             TempCategoryPolicy.LTX,record.key,record.hash))
                     }
-                    publish(progress.copy(processed=progress.processed+1,candidates=result.size,skipped=progress.skipped+if(positive)0 else 1))
+                    finish(record,if(positive)RepairReason.CANDIDATE else reason)
                 }
                 publish(progress.copy(stage=if(result.isEmpty())"检查完成，没有需要修复的任务" else "修复名单已生成",current=""))
                 result
@@ -1025,10 +1054,16 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
 
     /** Verify exact CID breadcrumbs before and after each batch; no parent listing or recursive scan. */
     suspend fun applyPreciseCategoryRepair(account:String,plan:List<CategoryRepair>,allowMove:suspend ()->Boolean={true},
-        onStatus:(CategoryRepairProgress)->Unit={},onProgress:(String)->Unit={}):Int=kotlinx.coroutines.withContext(DirectoryBudget(100)){
+        onStatus:(CategoryRepairProgress)->Unit={},onProgress:(String)->Unit={},onDetail:(RepairDetail)->Unit={}):Int=kotlinx.coroutines.withContext(DirectoryBudget(100)){
         val selected=plan.distinctBy{it.cid}.take(30)
         var progress=CategoryRepairProgress("等待分类操作锁",total=selected.size,candidates=selected.size)
         fun publish(next:CategoryRepairProgress){progress=next;onStatus(next);onProgress(next.stage+" · "+next.summary)}
+        fun finish(entry:CategoryRepair,reason:RepairReason){
+            onDetail(RepairDetail(entry.cid,entry.evidence,entry.hash,reason))
+            publish(progress.copy(processed=progress.processed+1,moved=progress.moved+if(reason==RepairReason.MOVED)1 else 0,
+                already=progress.already+if(reason==RepairReason.ALREADY)1 else 0,skipped=progress.skipped+if(reason.unknown)1 else 0,
+                reasons=progress.reasons+(reason to ((progress.reasons[reason]?:0)+1))))
+        }
         publish(progress)
         submitLock.withLock{
             if(selected.isEmpty()){publish(progress.copy(stage="没有待移动任务"));return@withLock 0}
@@ -1045,27 +1080,25 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     check(allowMove()){"核实已暂停"}
                     publish(progress.copy(stage="核实待移动目录",current=entry.evidence))
                     val record=records[entry.cid]
-                    if(record==null||!record.completedProof||record.key!=entry.key||record.hash!=entry.hash||record.name!=entry.name||
-                        store.manualCategory(account,record.cid,record.hash)!=null){
-                        publish(progress.copy(processed=progress.processed+1,skipped=progress.skipped+1));continue
-                    }
+                    if(record==null||record.key!=entry.key||record.hash!=entry.hash||record.name!=entry.name){finish(entry,RepairReason.RECORD_CHANGED);continue}
+                    if(store.manualCategory(account,record.cid,record.hash)!=null){finish(entry,RepairReason.MANUAL);continue}
+                    if(!record.completedProof){finish(entry,RepairReason.MISSING_HISTORY);continue}
                     val page=repo.getFiles(cid=record.cid,limit=1,fcMix=1)
                     session.requireValid()
                     val last=page.path.lastOrNull()
                     val temp=page.path.firstOrNull{e->e.name==layout.temp&&page.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}
-                    if(last==null||!page.isSuccess||!DirectoryScope.matches(record.cid,page.cid,last.cid)||last.name!=record.name||temp==null){
-                        publish(progress.copy(processed=progress.processed+1,skipped=progress.skipped+1));continue
-                    }
+                    if(last==null||!page.isSuccess||!DirectoryScope.matches(record.cid,page.cid,last.cid)||last.name!=record.name){finish(entry,RepairReason.DIRECTORY_FAILED);continue}
+                    if(temp==null){finish(entry,RepairReason.OUTSIDE_TEMP);continue}
                     val actual=last.pid
                     if(actual!=temp.cid&&page.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){
-                        publish(progress.copy(processed=progress.processed+1,skipped=progress.skipped+1));continue
+                        finish(entry,RepairReason.OUTSIDE_TEMP);continue
                     }
                     if(actual==target){
                         store.categoryUpdate(record,target,true,record.magnetName,null)
-                        publish(progress.copy(processed=progress.processed+1,already=progress.already+1));continue
+                        finish(entry,RepairReason.ALREADY);continue
                     }
                     if(actual!=record.parent&&actual!=record.pendingCategoryParent){
-                        publish(progress.copy(processed=progress.processed+1,skipped=progress.skipped+1));continue
+                        finish(entry,RepairReason.PARENT_CHANGED);continue
                     }
                     ready.add(record to actual)
                     publish(progress.copy(stage="已核实本批 ${ready.size} 个目录"))
@@ -1088,7 +1121,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     val last=after.path.lastOrNull()
                     val ok=after.isSuccess&&DirectoryScope.matches(record.cid,after.cid,last?.cid)&&last?.pid==target&&last?.name==record.name
                     if(ok)store.categoryUpdate(record,target,true,record.magnetName,null)
-                    publish(progress.copy(processed=progress.processed+1,moved=progress.moved+if(ok)1 else 0,skipped=progress.skipped+if(ok)0 else 1))
+                    finish(group.first{it.cid==record.cid},if(ok)RepairReason.MOVED else RepairReason.MOVE_UNCONFIRMED)
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(parent)
                 }
                 github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
