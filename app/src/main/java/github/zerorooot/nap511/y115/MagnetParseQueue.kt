@@ -332,9 +332,12 @@ class MagnetParseWorker @AssistedInject constructor(
     private suspend fun managed(item:MagnetQueueItem,record:PreviewRecord,service:PreviewRepository):MagnetQueueItem{
         // Completion is historical proof, not proof that files still exist.
         val current=store.latest(record)?:record
-        if(current.completedProof)return item.copy(state=MagnetQueueState.MANAGED,recordCid=current.cid,
+        if(current.completedProof){
+            if(current.oldCleanupKeys.orEmpty().isNotEmpty())TempCategoryWorker.schedule(applicationContext,immediate=true)
+            return item.copy(state=MagnetQueueState.MANAGED,recordCid=current.cid,
             cloudTasks=null,detail="云下载已完成 · 点击查看文件",completionKnown=true,progressPercent=null)
             .named(storedName=current.magnetName)
+        }
         val state=try{service.taskState(current,maxPages=1,allowShared=true)}catch(e:CancellationException){throw e}
             catch(e:Exception){throw e}
         if(state?.type==OfflineTaskType.CompletedList&&state.task.status==2){
@@ -343,6 +346,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 settings.settingUiStateFlow.value.let{it.uid==current.account&&it.cloudLayout()==service.layout}&&
                     !TransferGuard.active(applicationContext,current.account)&&!DirectoryRequestGuard.blocked()&&!PreviewUse.busy()
             })}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet","targeted_category_failed",error=e)}
+            if(current.oldCleanupKeys.orEmpty().isNotEmpty())TempCategoryWorker.schedule(applicationContext,immediate=true)
             if(state.task.fileId!=current.cid&&MagnetRoutePolicy.readableTask(true,state.task.status,state.task.fileId))
                 return cloud(item,listOf(state),service)
             return item.copy(state=MagnetQueueState.MANAGED,recordCid=current.cid,cloudTasks=null,
