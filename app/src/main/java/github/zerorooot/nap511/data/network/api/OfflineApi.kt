@@ -44,6 +44,10 @@ interface OfflineApi {
         @Field("time") time: Long = System.currentTimeMillis() / 1000
     ): OfflineInfo
 
+    @GET("https://clouddownload.115.com/web/?ac=task_lists")
+    suspend fun allTaskList(@Query("page") page:Int,@Query("page_size") size:Int=100,
+        @Query("stat") stat:Int=0):OfflineInfo
+
     @FormUrlEncoded
     @POST("web/lixian/?ct=lixian&ac=torrent")
     suspend fun getTorrentTaskList(
