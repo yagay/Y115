@@ -137,6 +137,7 @@ class PreviewStore(context: Context) {
     /** A confirmed independent redownload supersedes routing, not historical batch provenance. */
     fun batchReceipt(account:String,hash:String):BatchDownloadReceipt?=synchronized(lock){
         val receipt=batchReceipts(account).lastOrNull{it.hash.equals(hash,true)}?:return@synchronized null
+        if(receipt.convertedCid!=null)return@synchronized null
         val newer=activeRecords(account).any{it.hash.equals(hash,true)&&it.freshDownload&&it.submitted&&it.created>=receipt.created}
         receipt.takeUnless{newer}
     }
