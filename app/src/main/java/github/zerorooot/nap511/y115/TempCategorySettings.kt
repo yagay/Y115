@@ -45,30 +45,58 @@ fun TempCategorySettings(uiState:SettingUiState){
     var job by remember(account){mutableStateOf<Job?>(null)}
     val layout=uiState.cloudLayout()
     val enabled=uiState.magnetClassifyTemp&&account.isNotBlank()
+    var repairStatus by remember(account){mutableStateOf<PreviewRepository.CategoryRepairProgress?>(null)}
+    var repairResult by remember(account){mutableStateOf(prefs.getString("repair_result_"+account,"").orEmpty())}
+    var applyingRepair by remember(account){mutableStateOf(false)}
+    fun saveRepairResult(value:String){
+        repairResult=value
+        prefs.edit().putString("repair_result_"+account,value).apply()
+    }
     fun start(apply:List<PreviewRepository.CategoryRepair>?=null){
         if(busy||!enabled)return
-        busy=true;message=if(apply==null)"正在生成精准修复名单" else "正在核实并移动指定目录"
+        busy=true
+        applyingRepair=apply!=null
+        message=""
+        repairResult=""
+        repairStatus=PreviewRepository.CategoryRepairProgress(
+            if(apply==null)"正在准备修复名单" else "正在准备移动",
+            total=apply?.distinctBy{it.cid}?.take(30)?.size?:0)
         job=scope.launch{
             try{
-                check(AccountRuntime.awaitReady()){"账号尚未准备好"}
+                check(kotlinx.coroutines.withTimeoutOrNull(15000L){AccountRuntime.awaitReady()}==true){"账号初始化未完成"}
                 val access=EntryPointAccessors.fromApplication(context,CategorySettingsAccess::class.java)
                 val service=PreviewRepository(access.categoryFileRepository(),store).apply{this.layout=layout}
-                suspend fun safe():Boolean {
+                suspend fun blockedReason():String?{
                     val latest=access.categorySettingsRepository().settingUiStateFlow.value
-                    return latest.uid==account&&UserSessionManager.uid==account&&latest.cloudLayout()==layout&&
-                        !PreviewUse.busy()&&!TransferGuard.active(context,account)&&!DirectoryRequestGuard.blocked()
+                    return when{
+                        latest.uid!=account||UserSessionManager.uid!=account||latest.cloudLayout()!=layout->"账号或目录设置已变化"
+                        PreviewUse.busy()->"请关闭播放器或磁力窗口"
+                        TransferGuard.active(context,account)->"存在上传或下载传输任务"
+                        DirectoryRequestGuard.blocked()->"115目录接口暂时限流"
+                        else->null
+                    }
                 }
-                check(safe()){"请关闭播放器或磁力窗口，等待传输及目录接口恢复"}
+                val initialBlock=blockedReason()
+                check(initialBlock==null){initialBlock?:"当前无法修复"}
                 if(apply==null){
-                    plan=service.previewPreciseCategoryRepair(account,useLocal=useLocal,historyPages=if(useHistory)pages else 0,
-                        inspectUnknown=inspectUnknown,allowMove={safe()},onProgress={message=it})
+                    val entries=service.previewPreciseCategoryRepair(account,useLocal=useLocal,historyPages=if(useHistory)pages else 0,
+                        inspectUnknown=inspectUnknown,allowMove={blockedReason()==null},onStatus={repairStatus=it})
+                    val status=repairStatus
+                    saveRepairResult((status?.stage?:"检查完成")+"\n"+status?.summary.orEmpty())
+                    plan=entries.takeIf{it.isNotEmpty()}
                 }else{
-                    val moved=service.applyPreciseCategoryRepair(account,apply,allowMove={safe()},onProgress={message=it})
-                    message="已移动 $moved / ${apply.size} 个任务；未核实项保留原位"
+                    val moved=service.applyPreciseCategoryRepair(account,apply,allowMove={blockedReason()==null},onStatus={repairStatus=it})
+                    val remaining=(apply.distinctBy{it.cid}.size-30).coerceAtLeast(0)
+                    saveRepairResult("本轮已移动 $moved 个目录"+(if(remaining>0)"；另有 $remaining 个候选未进入本轮，请重新生成名单继续" else "")+"\n"+repairStatus?.summary.orEmpty())
                 }
-            }catch(e:CancellationException){throw e}
-            catch(e:Exception){message=if(DirectoryRequestGuard.stop(e))"目录接口暂停或请求预算已用完；已有记录保留，稍后继续" else "分类未完成：${LogSafety.errorType(e)}"}
-            finally{busy=false;job=null}
+            }catch(e:CancellationException){
+                saveRepairResult("已停止；已完成的移动和待核实记录保留。\n"+repairStatus?.summary.orEmpty())
+                throw e
+            }catch(e:Exception){
+                val reason=if(DirectoryRequestGuard.stop(e))"目录接口限流或本轮请求预算已用完"
+                    else e.message?.take(100)?:LogSafety.errorType(e)
+                saveRepairResult("修复暂停：$reason\n"+repairStatus?.summary.orEmpty())
+            }finally{busy=false;applyingRepair=false;job=null}
         }
     }
     var converting by remember(account){mutableStateOf(false)}
@@ -160,8 +188,24 @@ fun TempCategorySettings(uiState:SettingUiState){
         }
         Text("仅修复有 LTX 正面证据的已完成任务；跳过手动分类。预览默认不访问网盘，每批最多30个目录。",style=MaterialTheme.typography.bodySmall)
         TextButton(onClick={start()},enabled=enabled&&!busy&&(useLocal||useHistory||inspectUnknown)){Text("生成修复名单")}
-        if(busy&&!converting){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={job?.cancel()}){Text("停止")}}
-        if(message.isNotBlank())Text(message,style=MaterialTheme.typography.bodySmall)
+        if(busy&&!converting){
+            val status=repairStatus
+            Text(if(applyingRepair)"正在执行分类移动" else "正在生成修复名单",style=MaterialTheme.typography.titleSmall)
+            Text(status?.stage?:"正在准备",style=MaterialTheme.typography.bodyMedium)
+            val history=(status?.historyPages?:0)>0
+            val denominator=if(history)status?.historyPages?:0 else status?.total?:0
+            val numerator=if(history)status?.historyPage?:0 else status?.processed?:0
+            if(denominator>0){
+                LinearProgressIndicator(progress={ (numerator.toFloat()/denominator).coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
+                Text((if(history)"历史页数：" else "当前阶段：")+"$numerator / $denominator",style=MaterialTheme.typography.labelMedium)
+            }else LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
+            status?.let{
+                Text(it.summary,style=MaterialTheme.typography.bodySmall)
+                if(it.current.isNotBlank())Text("当前任务："+it.current,style=MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick={job?.cancel()}){Text(if(applyingRepair)"停止移动" else "停止检查")}
+        }
+        if(repairResult.isNotBlank())Text(repairResult,style=MaterialTheme.typography.bodySmall)
     }
     plan?.let{entries->
         AlertDialog(onDismissRequest={plan=null},title={Text("确认分类移动")},
