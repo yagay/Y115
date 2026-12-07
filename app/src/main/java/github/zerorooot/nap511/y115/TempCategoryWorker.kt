@@ -27,7 +27,9 @@ class TempCategoryWorker @AssistedInject constructor(
         val store=PreviewStore(applicationContext)
         val records=store.records(account)
         val hasCleanup=records.any{!it.superseded&&it.oldCleanupKeys.orEmpty().isNotEmpty()}
-        if(!hasCleanup)return Result.success()
+        val hasConversion=store.batchReceipts(account).any{it.convertedCid==null&&it.outcome!=BatchSubmitOutcome.REJECTED&&
+            (it.migrationCid!=null||System.currentTimeMillis()-it.created<24*60*60*1000L)}
+        if(!hasCleanup&&!hasConversion)return Result.success()
         suspend fun safe():Boolean{
             val current=settings.settingUiStateFlow.value
             return current.uid==account&&UserSessionManager.uid==account&&current.cloudLayout()==state.cloudLayout()&&
@@ -37,6 +39,7 @@ class TempCategoryWorker @AssistedInject constructor(
         return try{withContext(DirectoryBudget(24)){
             val service=PreviewRepository(repo,store).apply{layout=state.cloudLayout()}
             if(hasCleanup)service.cleanupReplacedForAccount(account,allowDelete={safe()})
+            if(hasConversion&&safe())service.convertHistoricalBatches(account,maxRecords=3,recentOnly=true,allowMove={safe()})
             Result.success()
         }}catch(e:CancellationException){throw e}
         catch(e:Exception){UnifiedLog.event("magnet","temp_category_worker_failed",error=e);if(DirectoryRequestGuard.stop(e))Result.success() else if(runAttemptCount<3)Result.retry()else Result.success()}
