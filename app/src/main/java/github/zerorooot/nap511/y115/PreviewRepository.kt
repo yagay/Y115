@@ -465,25 +465,98 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         UnifiedLog.event("magnet_batch","converted_independent")
         record
     }
+    data class BatchConversionProgress(
+        val stage:String,val total:Int=0,val inspected:Int=0,val eligible:Int=0,
+        val processed:Int=0,val converted:Int=0,val missingHistory:Int=0,
+        val deferred:Int=0,val failed:Int=0,val limit:Int=0,
+        val current:String="",val finished:Boolean=false,val paused:Boolean=false
+    ){
+        val summary:String get()="待转换 $total · 已检查 $inspected · 有完成凭据 $eligible · 已转换 $converted · 缺少历史 $missingHistory · 待核实 $deferred · 异常 $failed"
+    }
     suspend fun convertHistoricalBatches(account:String,maxRecords:Int=20,recentOnly:Boolean=false,
-        allowMove:suspend ()->Boolean={true},onProgress:(String)->Unit={}):Pair<Int,Int>{
-        val candidates=store.batchReceipts(account).filter{it.convertedCid==null&&it.outcome!=BatchSubmitOutcome.REJECTED&&
-            (!recentOnly||it.migrationCid!=null||System.currentTimeMillis()-it.created<24*60*60*1000L)}
-            .sortedWith(compareByDescending<BatchDownloadReceipt>{it.migrationCid!=null}.thenBy{store.index.auditAt(account,"batch_convert:"+it.playbackKey)})
-        var moved=0
-        var checked=0
-        for(receipt in candidates){
-            if(!allowMove()||checked>=maxRecords)break
-            // Never query history pages in this repair path.
-            if(store.index.cloudHistory(account,hash=receipt.hash,completedOnly=true).none{it.task.status==2&&it.task.wpPathId==receipt.root})continue
-            checked++
-            store.index.auditDone(account,"batch_convert:"+receipt.playbackKey)
-            try{if(convertBatchResource(account,receipt.hash,receipt.root,allowMove)!=null)moved++}
-            catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet_batch","convert_pending",error=e)}
-            onProgress("已转换 $moved / $checked 个；其余保留原位")
+        allowMove:suspend ()->Boolean={true},onStatus:(BatchConversionProgress)->Unit={},
+        onProgress:(String)->Unit={}):Pair<Int,Int>{
+        var progress=BatchConversionProgress("正在读取本地批次记录")
+        fun publish(next:BatchConversionProgress){
+            progress=next
+            onStatus(next)
+            onProgress(next.stage+" · "+next.summary)
         }
-        return moved to checked
+        publish(progress)
+        val session=SessionGuard.capture(account)
+        val candidates=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+            store.batchReceipts(account).filter{it.convertedCid==null&&it.outcome!=BatchSubmitOutcome.REJECTED&&
+                (!recentOnly||it.migrationCid!=null||System.currentTimeMillis()-it.created<24*60*60*1000L)}
+                .sortedWith(compareByDescending<BatchDownloadReceipt>{it.migrationCid!=null}.thenBy{store.index.auditAt(account,"batch_convert:"+it.playbackKey)})
+        }
+        publish(progress.copy(stage="正在检查本地完成凭据",total=candidates.size))
+        val ready=mutableListOf<BatchDownloadReceipt>()
+        try{
+            if(candidates.isEmpty()){
+                publish(progress.copy(stage="没有待转换的本地批次记录",finished=true))
+                return 0 to 0
+            }
+            for(receipt in candidates){
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                session.requireValid()
+                if(!allowMove()){
+                    publish(progress.copy(stage="转换已暂停：账号、播放、传输或目录接口状态不允许操作",paused=true,finished=true))
+                    return 0 to 0
+                }
+                val hasProof=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                    store.index.cloudHistory(account,hash=receipt.hash,completedOnly=true).any{
+                        it.task.status==2&&it.task.wpPathId==receipt.root&&MagnetBatchPolicy.distinctResource(receipt.root,it.task.fileId)}
+                }
+                if(hasProof)ready.add(receipt)
+                publish(progress.copy(inspected=progress.inspected+1,eligible=ready.size,
+                    missingHistory=progress.missingHistory+if(hasProof)0 else 1))
+            }
+            val planned=ready.take(maxRecords.coerceAtLeast(0))
+            publish(progress.copy(stage="本地检查结束，准备转换",limit=planned.size))
+            if(planned.isEmpty()){
+                publish(progress.copy(stage="没有具备独立资源完成凭据的任务；请先同步云下载历史",finished=true))
+                return 0 to 0
+            }
+            for(receipt in planned){
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                session.requireValid()
+                if(!allowMove()){
+                    publish(progress.copy(stage="转换已暂停：账号、播放、传输或目录接口状态不允许操作",paused=true,finished=true))
+                    return progress.converted to progress.processed
+                }
+                val title=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                    store.index.cloudHistory(account,hash=receipt.hash,completedOnly=true).firstOrNull{
+                        it.task.status==2&&it.task.wpPathId==receipt.root}?.task?.name
+                }
+                publish(progress.copy(stage="正在核实、移动并更新索引（${progress.processed+1}/${planned.size}）",
+                    current=MagnetTitlePolicy.valid(receipt.hash,title)?:receipt.hash.take(12)))
+                var converted=false
+                var failed=false
+                try{
+                    store.index.auditDone(account,"batch_convert:"+receipt.playbackKey)
+                    converted=convertBatchResource(account,receipt.hash,receipt.root,allowMove)!=null
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){
+                    if(DirectoryRequestGuard.stop(e))throw e
+                    failed=true
+                    UnifiedLog.event("magnet_batch","convert_pending",error=e)
+                }
+                publish(progress.copy(processed=progress.processed+1,converted=progress.converted+if(converted)1 else 0,
+                    deferred=progress.deferred+if(!converted&&!failed)1 else 0,
+                    failed=progress.failed+if(failed)1 else 0,
+                    stage=if(converted)"独立目录已核实" else if(failed)"转换异常，已保留进度" else "资源归属或批次状态待核实"))
+            }
+            publish(progress.copy(stage=if(ready.size>planned.size)"本轮结束，仍有 ${ready.size-planned.size} 个有凭据的任务可继续"
+                else "本轮检查与转换结束",current="",finished=true))
+            return progress.converted to progress.processed
+        }catch(e:kotlinx.coroutines.CancellationException){
+            publish(progress.copy(stage="已停止；已保存的转换进度保留",paused=true,finished=true))
+            throw e
+        }catch(e:Exception){
+            publish(progress.copy(stage=if(DirectoryRequestGuard.stop(e))"目录接口限流或请求预算用完；已保存进度"
+                else "转换中止：${LogSafety.errorType(e)}",paused=true,finished=true))
+            throw e
+        }
     }
     /** Check all existing records and tasks before changing the active pointer. */
     suspend fun prepareAutomatic(account:String,magnet:String,dest:String,
