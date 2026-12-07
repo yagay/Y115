@@ -937,7 +937,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     /** Local-first repair. Preview never enumerates cloud directories unless explicitly requested. */
     enum class RepairReason(val label:String,val unknown:Boolean=false){
         CANDIDATE("需要修复"), ALREADY("已在正确分类"), MANUAL("手动分类，已保留"),
-        NON_LTX("已核实非 LTX"), MISSING_HISTORY("缺少下载完成凭据",true),
+        NON_LTX("上次完整内容检查未发现 LTX"), MISSING_HISTORY("缺少下载完成凭据",true),
         NO_EVIDENCE("LTX 分类证据不足",true), CONTENT_LIMIT("本轮内容检查额度已用完",true),
         CONTENT_INCOMPLETE("文件夹内容不完整",true), DIRECTORY_FAILED("目录核实失败",true),
         RECORD_CHANGED("本地任务记录已变化",true), OUTSIDE_TEMP("不在临时目录"),
@@ -956,7 +956,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     suspend fun previewPreciseCategoryRepair(account:String,useLocal:Boolean=true,historyPages:Int=0,inspectUnknown:Boolean=false,
         allowMove:suspend ()->Boolean={true},onStatus:(CategoryRepairProgress)->Unit={},onProgress:(String)->Unit={},
-        onlyUnknown:Boolean=false,onDetail:(RepairDetail)->Unit={}):List<CategoryRepair> =
+        onlyCids:Set<String>?=null,onDetail:(RepairDetail)->Unit={}):List<CategoryRepair> =
         kotlinx.coroutines.withContext(DirectoryBudget(100)){
             var progress=CategoryRepairProgress("等待分类操作锁")
             fun publish(next:CategoryRepairProgress){progress=next;onStatus(next);onProgress(next.stage+" · "+next.summary)}
@@ -966,7 +966,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val session=SessionGuard.capture(account)
                 publish(progress.copy(stage="读取本地索引和任务记录"))
                 val records=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
-                    store.activeRecords(account).filter{it.submitted&&it.name.startsWith("Y115-preview-")}
+                    store.activeRecords(account).filter{it.submitted&&it.name.startsWith("Y115-preview-")&&(onlyCids==null||it.cid in onlyCids)}
                 }
                 val indexed=if(useLocal)kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.index.ltxHashes(account)}else emptySet()
                 publish(progress.copy(stage="准备检查",total=records.size))
@@ -1026,13 +1026,12 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     var reason=if(knownNonLtx)RepairReason.NON_LTX else RepairReason.NO_EVIDENCE
                     // Negative classification is only durable for a matching completed content check.
                     // A name without LTX is not sufficient to prove it is non-LTX.
-                    if(onlyUnknown&&positive){finish(record,RepairReason.CANDIDATE);result.add(CategoryRepair(record.cid,record.name,record.parent,task?.name?:record.magnetName?:record.name,TempCategoryPolicy.LTX,record.key,record.hash));if(task!=null)store.markCompleted(record);publish(progress.copy(candidates=result.size));continue}
                     if(!positive&&inspectUnknown&&!knownNonLtx&&progress.inspected>=30)reason=RepairReason.CONTENT_LIMIT
                     if(!positive&&inspectUnknown&&progress.inspected<30&&!knownNonLtx){
                         publish(progress.copy(stage="检查指定文件夹内容",inspected=progress.inspected+1))
-                        val page=repo.getFiles(cid=record.cid,limit=200,fcMix=1)
+                        val page=try{repo.getFiles(cid=record.cid,limit=200,fcMix=1)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","category_content_check_failed",error=e);null}
                         session.requireValid()
-                        if(page.isSuccess&&DirectoryScope.matches(record.cid,page.cid,page.path.lastOrNull()?.cid)){
+                        if(page!=null&&page.isSuccess&&DirectoryScope.matches(record.cid,page.cid,page.path.lastOrNull()?.cid)&&page.path.lastOrNull()?.name==record.name){
                             positive=page.fileBeanList.any{it.name.contains("LTX",true)}
                             if(positive){store.observeLtx(record);store.index.recordLtx(account,record.hash,page.fileBeanList.map{it.name})}
                             else if(page.count>0&&page.count<=page.fileBeanList.size&&page.fileBeanList.none{it.fileId.isBlank()}){
@@ -1083,7 +1082,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     if(record==null||record.key!=entry.key||record.hash!=entry.hash||record.name!=entry.name){finish(entry,RepairReason.RECORD_CHANGED);continue}
                     if(store.manualCategory(account,record.cid,record.hash)!=null){finish(entry,RepairReason.MANUAL);continue}
                     if(!record.completedProof){finish(entry,RepairReason.MISSING_HISTORY);continue}
-                    val page=repo.getFiles(cid=record.cid,limit=1,fcMix=1)
+                    val page=try{repo.getFiles(cid=record.cid,limit=1,fcMix=1)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","category_directory_check_failed",error=e);finish(entry,RepairReason.DIRECTORY_FAILED);continue}
                     session.requireValid()
                     val last=page.path.lastOrNull()
                     val temp=page.path.firstOrNull{e->e.name==layout.temp&&page.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}
