@@ -364,6 +364,113 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         result
     }
+    /**
+     * Convert a completed batch resource to an ordinary independent preview folder.
+     * The batch receipt journals the destination before the move; retry reconciles by exact ID.
+     * Neither historical task records nor shared batch roots are deleted.
+     */
+    suspend fun convertBatchResource(account:String,hash:String,root:String,
+        allowMove:suspend ()->Boolean={true}):PreviewRecord?=submitLock.withLock{
+        val session=SessionGuard.capture(account)
+        val receipt=store.batchReceipts(account).singleOrNull{it.hash==hash&&it.root==root}?:return@withLock null
+        receipt.convertedCid?.let{cid->return@withLock store.records(account).firstOrNull{it.cid==cid&&it.key==receipt.playbackKey}}
+        if(receipt.outcome==BatchSubmitOutcome.REJECTED||!allowMove()||PreviewUse.busy())return@withLock null
+        if(store.activeRecords(account).any{it.hash==hash&&it.key!=receipt.playbackKey})return@withLock null
+        // Do not relocate a shared resource while a sibling could still be writing into it.
+        val siblings=store.batchReceipts(account).filter{it.root==root&&it.outcome!=BatchSubmitOutcome.REJECTED}
+        val proofs=siblings.associateWith{member->
+            store.index.cloudHistory(account,hash=member.hash,completedOnly=true).map{it.task}
+                .filter{it.status==2&&it.wpPathId==root&&MagnetBatchPolicy.distinctResource(root,it.fileId)}
+                .distinctBy{it.fileId}.singleOrNull()
+        }
+        if(proofs.values.any{it==null}||proofs.values.mapNotNull{it?.fileId}.distinct().size!=siblings.size)return@withLock null
+        val task=proofs[receipt]?:return@withLock null
+        val id=task.fileId
+        if(receipt.resourceId?.let{it!=id}==true||store.batchReceipts(account).any{it.root==id||it.hash!=hash&&it.resourceId==id})return@withLock null
+        val source=repo.getFiles(cid=root,limit=200,fcMix=1)
+        session.requireValid()
+        val last=source.path.lastOrNull()?:return@withLock null
+        if(!source.isSuccess||!DirectoryScope.matches(root,source.cid,last.cid)||!last.name.startsWith("Y115-batch-"))return@withLock null
+        val temp=source.path.firstOrNull{e->e.name==layout.temp&&source.path.any{p->p.cid==e.pid&&p.name==layout.root&&p.pid=="0"}}?:return@withLock null
+        if(last.pid!=temp.cid&&source.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return@withLock null
+        // Batch size is bounded; read only this exact root, not the entire category.
+        val sourceChild=source.fileBeanList.singleOrNull{e->
+            if(e.fileId.isNotBlank())e.fileId==id&&DirectoryScope.fileBelongs(root,e.parentId,e.categoryId)
+            else e.categoryId==id&&DirectoryScope.childFolder(root,e.categoryId,e.parentId)
+        }
+        if(sourceChild==null&&receipt.migrationCid==null)return@withLock null
+        if(!store.bindBatchResource(account,receipt,id))return@withLock null
+        var journal=store.batchReceipts(account).single{it.hash==hash&&it.root==root}
+        val title=MagnetTitlePolicy.valid(hash,task.name)
+        val category=if(!layout.classifyTemp)null else store.manualCategory(account,id,hash)
+            ?:if(store.index.hasLtx(account,hash)||title?.contains("LTX",true)==true||sourceChild?.name?.contains("LTX",true)==true)TempCategoryPolicy.LTX
+            else if(sourceChild?.fileId?.isNotBlank()==true&&title!=null)TempCategoryPolicy.OTHER else TempCategoryPolicy.UNKNOWN
+        if(journal.migrationCid==null){
+            if(!allowMove())return@withLock null
+            val parent=if(category==null)cloud.resolve(account,layout,CloudFolder.TEMP).cid else cloud.tempCategory(account,layout,category).cid
+            val name="Y115-preview-"+UUID.randomUUID().toString().take(12)
+            val created=repo.createFolder(parent,name)
+            session.requireValid()
+            check(created.state&&DirectoryScope.childFolder(parent,created.cid,parent)){"独立目录创建失败"}
+            journal=journal.copy(migrationCid=created.cid,migrationParent=parent,migrationName=name)
+            store.putBatchReceipts(account,listOf(journal))
+        }
+        val cid=journal.migrationCid?:return@withLock null
+        val parent=journal.migrationParent?:return@withLock null
+        val name=journal.migrationName?:return@withLock null
+        suspend fun targetPage():FilesBean{
+            val page=repo.getFiles(cid=cid,limit=200,fcMix=1)
+            session.requireValid()
+            val path=page.path.lastOrNull()
+            check(page.isSuccess&&DirectoryScope.matches(cid,page.cid,path?.cid)&&path?.name==name&&path?.pid==parent&&page.path.any{it.cid==temp.cid}){"独立目录归属未核实"}
+            return page
+        }
+        fun matchesTarget(page:FilesBean)=page.fileBeanList.any{e->
+            if(e.fileId.isNotBlank())e.fileId==id&&DirectoryScope.fileBelongs(cid,e.parentId,e.categoryId)
+            else e.categoryId==id&&DirectoryScope.childFolder(cid,e.categoryId,e.parentId)
+        }
+        var target=targetPage()
+        if(!matchesTarget(target)){
+            if(sourceChild==null||target.count!=0||target.fileBeanList.isNotEmpty()||!allowMove()||PreviewUse.busy())return@withLock null
+            session.requireValid()
+            repo.move(mapOf("pid" to cid,"fid[0]" to id))
+            session.requireValid()
+            target=targetPage()
+        }
+        check(matchesTarget(target)&&target.count==1&&target.fileBeanList.size==1){"移动未核实，保留转换进度"}
+        val now=System.currentTimeMillis()
+        val record=PreviewRecord(account,receipt.playbackKey,hash,cid,parent,name,receipt.created,now,
+            submitted=true,magnetName=title,completedProof=true,classificationVerified=category!=TempCategoryPolicy.UNKNOWN,
+            observedLtx=store.index.hasLtx(account,hash)||title?.contains("LTX",true)==true)
+        store.put(record)
+        store.markCompleted(record)
+        store.putBatchReceipts(account,listOf(journal.copy(convertedCid=cid)))
+        store.index.rememberReverseTask(account,cid,hash,title)
+        store.index.rememberReverseTask(account,id,hash,title)
+        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(root)
+        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(parent)
+        UnifiedLog.event("magnet_batch","converted_independent")
+        record
+    }
+    suspend fun convertHistoricalBatches(account:String,maxRecords:Int=20,recentOnly:Boolean=false,
+        allowMove:suspend ()->Boolean={true},onProgress:(String)->Unit={}):Pair<Int,Int>{
+        val candidates=store.batchReceipts(account).filter{it.convertedCid==null&&it.outcome!=BatchSubmitOutcome.REJECTED&&
+            (!recentOnly||it.migrationCid!=null||System.currentTimeMillis()-it.created<24*60*60*1000L)}
+            .sortedByDescending{it.migrationCid!=null}
+        var moved=0
+        var checked=0
+        for(receipt in candidates){
+            if(!allowMove()||checked>=maxRecords)break
+            // Never query history pages in this repair path.
+            if(store.index.cloudHistory(account,hash=receipt.hash,completedOnly=true).none{it.task.status==2&&it.task.wpPathId==receipt.root})continue
+            checked++
+            try{if(convertBatchResource(account,receipt.hash,receipt.root,allowMove)!=null)moved++}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet_batch","convert_pending",error=e)}
+            onProgress("已转换 $moved / $checked 个；其余保留原位")
+        }
+        return moved to checked
+    }
     /** Check all existing records and tasks before changing the active pointer. */
     suspend fun prepareAutomatic(account:String,magnet:String,dest:String,
         maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,
