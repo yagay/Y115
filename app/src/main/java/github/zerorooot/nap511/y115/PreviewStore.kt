@@ -134,7 +134,12 @@ class PreviewStore(context: Context) {
         gson.fromJson<List<BatchDownloadReceipt>>(prefs.getString("batch_receipts_"+account,"[]"),
             object:TypeToken<List<BatchDownloadReceipt>>(){}.type)?:emptyList()
     }
-    fun batchReceipt(account:String,hash:String)=batchReceipts(account).lastOrNull{it.hash.equals(hash,true)}
+    /** A confirmed independent redownload supersedes routing, not historical batch provenance. */
+    fun batchReceipt(account:String,hash:String):BatchDownloadReceipt?=synchronized(lock){
+        val receipt=batchReceipts(account).lastOrNull{it.hash.equals(hash,true)}?:return@synchronized null
+        val newer=activeRecords(account).any{it.hash.equals(hash,true)&&it.freshDownload&&it.submitted&&it.created>=receipt.created}
+        receipt.takeUnless{newer}
+    }
     fun putBatchReceipts(account:String,receipts:List<BatchDownloadReceipt>)=synchronized(lock){
         val old=batchReceipts(account)
         val keys=receipts.map{it.hash to it.root}.toSet()
