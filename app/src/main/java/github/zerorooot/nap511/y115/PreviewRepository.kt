@@ -28,7 +28,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun owned(record: PreviewRecord): Boolean {
         val session=SessionGuard.capture(record.account)
         if(!record.name.startsWith("Y115-preview-"))return false
-        return containsFolder(session,record.parent,record.cid,record.name)
+        val page=repo.getFiles(cid=record.cid,limit=1,fcMix=1)
+        session.requireValid()
+        val last=page.path.lastOrNull()
+        return page.isSuccess&&DirectoryScope.matches(record.cid,page.cid,last?.cid)&&last?.name==record.name&&last?.pid==record.parent
     }
     private suspend fun containsFolder(session:SessionGuard,parent:String,cid:String,name:String):Boolean{
         if(!DirectoryScope.childFolder(parent,cid,parent))return false
@@ -448,7 +451,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(matchesTarget(target)&&target.count==1&&target.fileBeanList.size==1){"移动未核实，保留转换进度"}
         val now=System.currentTimeMillis()
         val record=PreviewRecord(account,receipt.playbackKey,hash,cid,parent,name,receipt.created,now,
-            submitted=true,magnetName=title,completedProof=true,classificationVerified=category!=TempCategoryPolicy.UNKNOWN,
+            submitted=true,magnetName=title,completedProof=true,classificationVerified=target.path.none{it.cid==parent&&it.name==TempCategoryPolicy.UNKNOWN},
             observedLtx=store.index.hasLtx(account,hash)||title?.contains("LTX",true)==true)
         store.put(record)
         store.markCompleted(record)
@@ -466,7 +469,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         allowMove:suspend ()->Boolean={true},onProgress:(String)->Unit={}):Pair<Int,Int>{
         val candidates=store.batchReceipts(account).filter{it.convertedCid==null&&it.outcome!=BatchSubmitOutcome.REJECTED&&
             (!recentOnly||it.migrationCid!=null||System.currentTimeMillis()-it.created<24*60*60*1000L)}
-            .sortedByDescending{it.migrationCid!=null}
+            .sortedWith(compareByDescending<BatchDownloadReceipt>{it.migrationCid!=null}.thenBy{store.index.auditAt(account,"batch_convert:"+it.playbackKey)})
         var moved=0
         var checked=0
         for(receipt in candidates){
@@ -474,6 +477,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             // Never query history pages in this repair path.
             if(store.index.cloudHistory(account,hash=receipt.hash,completedOnly=true).none{it.task.status==2&&it.task.wpPathId==receipt.root})continue
             checked++
+            store.index.auditDone(account,"batch_convert:"+receipt.playbackKey)
             try{if(convertBatchResource(account,receipt.hash,receipt.root,allowMove)!=null)moved++}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet_batch","convert_pending",error=e)}
@@ -1639,6 +1643,14 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     ), maxPages: Int = 3, allowShared:Boolean=false): PreviewTaskState? {
         val session=SessionGuard.capture(record.account)
         if (record.hash.isBlank()) return null
+        if(record.completedProof&&OfflineTaskType.CompletedList in types){
+            val converted=store.batchReceipts(record.account).firstOrNull{it.convertedCid==record.cid&&it.playbackKey==record.key}
+            if(converted!=null){
+                val task=store.index.cloudHistory(record.account,hash=record.hash,completedOnly=true).map{it.task}
+                    .firstOrNull{it.status==2&&it.wpPathId==converted.root&&it.fileId==converted.resourceId}
+                if(task!=null)return PreviewTaskState(task,OfflineTaskType.CompletedList)
+            }
+        }
         val shared=readBatch.takeIf{allowShared}
         val sign = if(shared==null)repo.getOfflineSign().sign else ""
         if (shared==null&&sign.isBlank()) return null
