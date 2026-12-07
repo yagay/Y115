@@ -386,6 +386,7 @@ fun FileScreen(
         return bean.isFolder&&!state.isQueryState&&bean.name !in TempCategoryPolicy.categories&&
             (state.currentCid==temp.cid||path.any{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})
     }
+    fun canConvert(bean:FileBean):Boolean=canClassify(bean)&&bean.name.startsWith("Y115-batch-",true)
     fun classifyFolder(bean:FileBean,category:String?=null){
         if(categoryBusy||!canClassify(bean))return
         categoryBusy=true
@@ -393,11 +394,11 @@ fun FileScreen(
         scope.launch{
             try{
                 val service=PreviewRepository(fileViewModel.fileRepository,PreviewStore(context)).apply{layout=cfg.cloudLayout()}
-                val result=service.classifySelectedFolder(cfg.uid,bean.categoryId,bean.name,category){
+                val result=service.classifyOrConvertSelectedFolder(cfg.uid,bean.categoryId,bean.name,category,allowMove={
                     fileViewModel.settingUiStateFlow.value.let{it.uid==cfg.uid&&it.cloudLayout()==cfg.cloudLayout()}&&
                         !TransferGuard.active(context,cfg.uid)&&!DirectoryRequestGuard.blocked()
-                }
-                toastProvider.showToast("已分类到 "+result)
+                })
+                toastProvider.showToast(result)
                 categoryFolder=null
                 refresh(true)
             }catch(e:CancellationException){throw e}
@@ -466,7 +467,7 @@ fun FileScreen(
                 }
                 Text("本地历史关联不代表文件仍然可用。",style=MaterialTheme.typography.bodySmall)
                 TextButton(enabled=!magnetInfoBusy,onClick={showMagnetInfo(bean,true)}){Text("查询云下载历史（最多3页）")}
-                if(canClassify(bean))TextButton(enabled=!magnetInfoBusy,onClick={magnetInfoFile=null;classifyFolder(bean)}){Text("自动分类")}
+                if(canClassify(bean))TextButton(enabled=!magnetInfoBusy,onClick={magnetInfoFile=null;classifyFolder(bean)}){Text(if(canConvert(bean))"转换并自动分类" else "自动分类")}
             }},confirmButton={TextButton(enabled=!magnetInfoBusy,onClick={magnetInfoFile=null}){Text("关闭")}})
     }
 
@@ -678,6 +679,8 @@ fun FileScreen(
             onForceOpen = { showForceOpenDialogBean = it },
             canClassify = ::canClassify,
             onClassify = { classifyFolder(it) },
+            canConvert = ::canConvert,
+            onConvert = { classifyFolder(it) },
             onMagnetInfo = { showMagnetInfo(it) },
             onLoadImage = { fileBean ->
                 fileViewModel.getImage(fileBean)
