@@ -116,6 +116,36 @@ fun FileScreen(
     val contentState by fileViewModel.contentState.collectAsStateWithLifecycle()
     val fileBeanList = remember(contentState.fileBeanList,contentState.sizeFilterActive,contentState.minimumFileMiB){contentState.visibleFileBeanList}
     val refreshing = contentState.isRefreshing
+    // Direct children only. The unfiltered paging total includes folders and files.
+    val countSource=contentState.source as? FileListSource.Folder
+    val countCid=countSource?.cid
+    val countTotal=contentState.totalCount
+    val loadedCounts=remember(contentState.fileBeanList){
+        val rows=contentState.fileBeanList.distinctBy{it.uniqueId}
+        rows.count{it.isFolder} to rows.count{!it.isFolder}
+    }
+    val countReady=countCid!=null&&countCid==contentState.currentCid&&!contentState.isLoadingFolder&&!refreshing
+    val countComplete=countReady&&countTotal==loadedCounts.first+loadedCounts.second
+    var serverFileCount by remember(settingUiState.uid,countCid,countTotal,refreshing,contentState.isLoadingFolder){mutableStateOf<Int?>(null)}
+    LaunchedEffect(settingUiState.uid,countCid,countTotal,refreshing,contentState.isLoadingFolder,countComplete){
+        if(!countReady||countComplete||countTotal<=0||settingUiState.uid.isBlank()||countCid==null)return@LaunchedEffect
+        try{
+            // No paging loop, no recursive listing. One guarded metadata query only.
+            val files=fileViewModel.fileRepository.getDirectFileCount(countCid)
+            val state=fileViewModel.contentState.value
+            if(state.source is FileListSource.Folder&&state.currentCid==countCid&&state.totalCount==countTotal&&
+                fileViewModel.settingUiStateFlow.value.uid==settingUiState.uid&&files!=null&&files in 0..countTotal){
+                serverFileCount=files
+            }
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){/* Fall back to explicitly labeled loaded counts. */}
+    }
+    val validFileCount=serverFileCount?.takeIf{it>=loadedCounts.second&&countTotal-it>=loadedCounts.first}
+    val folderCountLabel=when{
+        countComplete->"文件夹 ${loadedCounts.first} · 文件 ${loadedCounts.second} · 共 $countTotal 项"
+        validFileCount!=null->"文件夹 ${countTotal-validFileCount} · 文件 $validFileCount · 共 $countTotal 项"
+        else->"已加载：文件夹 ${loadedCounts.first} · 文件 ${loadedCounts.second} · 共 $countTotal 项"
+    }
     val context = LocalContext.current
     val toastProvider = LocalToastProvider.current
     var showForceOpenDialogBean by remember { mutableStateOf<FileBean?>(null) }
@@ -789,6 +819,11 @@ fun FileScreen(
             actions = contentActions,
             isTopBarShow = isTopBarShow,
             folderFilter={
+                if(countReady&&isTopBarShow&&!contentState.isLongClickState){
+                    Text(folderCountLabel,style=MaterialTheme.typography.labelMedium,
+                        color=MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=5.dp))
+                }
                 if(contentState.sizeFilterActive){
                     Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
                         TextButton(enabled=!contentState.isLongClickState&&!contentState.isCutState,onClick={fileViewModel.openSearchDialog()}){
