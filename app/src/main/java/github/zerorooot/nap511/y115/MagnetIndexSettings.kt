@@ -24,6 +24,8 @@ fun MagnetIndexSettings(){
     var enabled by remember{mutableStateOf(index.enabled())}
     val historyPrefs=remember(context){context.getSharedPreferences("y115_cloud_history_settings",0)}
     var cloudCount by remember{mutableIntStateOf(0)}
+    var cloudRows by remember{mutableIntStateOf(0)}
+    var cloudSummary by remember{mutableStateOf("")}
     var cloudLtxCount by remember{mutableIntStateOf(0)}
     var cloudTime by remember{mutableLongStateOf(0L)}
     var cloudBusy by remember{mutableStateOf(false)}
@@ -44,6 +46,8 @@ fun MagnetIndexSettings(){
     suspend fun refreshCloudCounts(){
         val values=withContext(Dispatchers.IO){Triple(index.cloudHistoryCount(account),index.ltxHashes(account).size,index.historySyncTime(account))}
         cloudCount=values.first;cloudLtxCount=values.second;cloudTime=values.third
+        cloudRows=withContext(Dispatchers.IO){index.cloudHistoryRowCount(account)}
+        cloudSummary=index.historySyncSummary(account)
     }
     LaunchedEffect(account){refreshCloudCounts()}
     fun startCloudSync(full:Boolean){
@@ -57,7 +61,7 @@ fun MagnetIndexSettings(){
                 val pages=service.syncCloudHistory(account,full,allowSync={
                     UserSessionManager.uid==account&&!DirectoryRequestGuard.blocked()&&!TransferGuard.active(context,account)
                 },onProgress={cloudNote=it})
-                cloudNote="同步完成：本次读取 $pages 页"
+                cloudNote="本轮读取 $pages 页，具体覆盖情况见下方统计"
             }catch(e:CancellationException){cloudNote="已暂停，已保存的记录及完整同步进度保留";throw e}
             catch(e:Exception){cloudNote="同步中止，已保存进度："+LogSafety.errorType(e)}
             finally{cloudBusy=false;cloudJob=null}
@@ -89,7 +93,8 @@ fun MagnetIndexSettings(){
     }
     Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
         Text("云下载历史数据库",style=MaterialTheme.typography.titleMedium)
-        Text("本地永久保存 · $cloudCount 条磁力 · LTX 索引 $cloudLtxCount 条")
+        Text("本地永久保存 · $cloudCount 个不同 Hash · $cloudRows 条任务快照 · LTX 索引 $cloudLtxCount 条")
+        if(cloudSummary.isNotBlank())Text(cloudSummary,style=MaterialTheme.typography.bodySmall)
         Text(if(cloudTime==0L)"尚未手动同步" else "上次同步："+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(cloudTime)),style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("优先使用本地历史",Modifier.weight(1f))
