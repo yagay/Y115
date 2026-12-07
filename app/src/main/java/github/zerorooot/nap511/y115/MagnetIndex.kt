@@ -192,6 +192,9 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
     fun setHistorySyncPage(account:String,type:String,page:Int){
         check(app.getSharedPreferences(PREFS,0).edit().putInt("cloud_sync_page_${account}_$type",page).commit()){"历史同步进度保存失败"}
     }
+    fun cloudHistoryRowCount(account:String):Int=readableDatabase.rawQuery("SELECT COUNT(*) FROM cloud_history WHERE account=?",arrayOf(account)).use{if(it.moveToFirst())it.getInt(0)else 0}
+    fun historySyncSummary(account:String):String=app.getSharedPreferences(PREFS,0).getString("cloud_sync_summary_$account","").orEmpty()
+    fun saveHistorySyncSummary(account:String,summary:String){app.getSharedPreferences(PREFS,0).edit().putString("cloud_sync_summary_$account",summary).apply()}
     fun historySyncTime(account:String):Long=app.getSharedPreferences(PREFS,0).getLong("cloud_sync_time_$account",0L)
     fun markHistorySynced(account:String){app.getSharedPreferences(PREFS,0).edit().putLong("cloud_sync_time_$account",System.currentTimeMillis()).apply()}
     fun preferLocalHistory(account:String)=app.getSharedPreferences(PREFS,0).getBoolean("prefer_cloud_history_$account",true)
