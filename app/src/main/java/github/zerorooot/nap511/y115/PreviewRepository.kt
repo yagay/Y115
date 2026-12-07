@@ -719,6 +719,80 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         return store.reverseMagnets(account,id,isFolder,pickCode)
     }
+    /** The folder menu handles batches as individual resources, never as one category. */
+    suspend fun classifyOrConvertSelectedFolder(account:String,cid:String,name:String,category:String?=null,
+        allowMove:suspend ()->Boolean={true},onProgress:(String)->Unit={}):String{
+        val isBatch=name.startsWith("Y115-batch-",true)||store.batchReceipts(account).any{it.root==cid}
+        if(!isBatch)return "已分类到 "+classifySelectedFolder(account,cid,name,category,allowMove)
+        require(category==null){"批次必须逐个自动分类"}
+        return convertSelectedBatchFolder(account,cid,name,allowMove,onProgress)
+    }
+    suspend fun convertSelectedBatchFolder(account:String,cid:String,name:String,
+        allowMove:suspend ()->Boolean={true},onProgress:(String)->Unit={}):String =
+        kotlinx.coroutines.withContext(DirectoryBudget(100)){
+            val session=SessionGuard.capture(account)
+            require(DirectoryScope.validId(cid)&&cid!="0")
+            suspend fun verifyRoot():FilesBean{
+                session.requireValid()
+                val page=repo.getFiles(cid=cid,limit=200,fcMix=1)
+                session.requireValid()
+                val last=page.path.lastOrNull()?:error("无法核实批次目录")
+                check(page.isSuccess&&DirectoryScope.matches(cid,page.cid,last.cid)&&last.name==name&&
+                    last.name.startsWith("Y115-batch-",true)){"批次目录已变化"}
+                val temp=page.path.firstOrNull{e->e.name==layout.temp&&page.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}?:error("不在Y115临时目录")
+                check(last.pid==temp.cid||page.path.any{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){"不在临时下载分类目录"}
+                return page
+            }
+            check(allowMove()&&!PreviewUse.busy()){"请先结束播放或传输"}
+            verifyRoot()
+            val members=store.batchReceipts(account).filter{it.root==cid&&it.outcome!=BatchSubmitOutcome.REJECTED}
+            if(members.isEmpty())return@withContext "未找到可靠批次凭据，文件保留原位"
+            val pending=members.filter{it.convertedCid==null}
+            var moved=0
+            var checked=0
+            for(member in pending){
+                if(!allowMove()||PreviewUse.busy())break
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                checked++
+                try{
+                    if(convertBatchResource(account,member.hash,cid,allowMove)!=null)moved++
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){
+                    if(DirectoryRequestGuard.stop(e))throw e
+                    UnifiedLog.event("magnet_batch","selected_convert_pending",error=e)
+                }
+                onProgress("已转换 $moved / ${pending.size} 个磁力")
+            }
+            val remaining=store.batchReceipts(account).filter{it.root==cid&&it.outcome!=BatchSubmitOutcome.REJECTED&&it.convertedCid==null}
+            var recycled=false
+            if(remaining.isEmpty()&&allowMove()&&!PreviewUse.busy()){
+                // Recheck under the same mutation lock. Never recycle a nonempty shared root,
+                // an unconfirmed listing, or a directory with pending playback/archive work.
+                recycled=submitLock.withLock{
+                    val all=store.batchReceipts(account).filter{it.root==cid}
+                    if(all.isEmpty()||all.any{it.outcome!=BatchSubmitOutcome.REJECTED&&it.convertedCid==null}||
+                        store.pendingPlayed(account).any{p->all.any{it.playbackKey==p.recordKey}}||
+                        !allowMove()||PreviewUse.busy())return@withLock false
+                    val after=verifyRoot()
+                    if(after.count!=0||after.fileBeanList.isNotEmpty())return@withLock false
+                    val final=verifyRoot()
+                    if(final.count!=0||final.fileBeanList.isNotEmpty()||!allowMove()||PreviewUse.busy())return@withLock false
+                    val parent=final.path.last().pid
+                    session.requireValid()
+                    val result=repo.delete(parent,cid)
+                    session.requireValid()
+                    if(result.state){
+                        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(parent)
+                        UnifiedLog.event("magnet_batch","selected_empty_root_recycled")
+                    }
+                    result.state
+                }
+            }
+            UnifiedLog.event("magnet_batch","selected_convert_done",code=moved)
+            "已转换 $moved 个磁力"+(if(remaining.isNotEmpty())"；${remaining.size} 个待核实，保留原位" else "")+
+                (if(recycled)"；空批次已移入回收站" else "；未删除批次目录")
+        }
+
     /** Explicit single-folder operation. No history lookup or sibling directory traversal. */
     suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,allowMove:suspend ()->Boolean={true}):String=submitLock.withLock{
         require(DirectoryScope.validId(cid)&&cid!="0"&&name !in TempCategoryPolicy.categories)
