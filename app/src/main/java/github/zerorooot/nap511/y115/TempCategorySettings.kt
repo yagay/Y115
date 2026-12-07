@@ -88,7 +88,7 @@ fun TempCategorySettings(uiState:SettingUiState){
                 check(kotlinx.coroutines.withTimeoutOrNull(15000L){AccountRuntime.awaitReady()}==true){"账号初始化未完成"}
                 val access=EntryPointAccessors.fromApplication(context,CategorySettingsAccess::class.java)
                 val service=PreviewRepository(access.categoryFileRepository(),store).apply{this.layout=layout}
-                fun blockedReason():String?{
+                suspend fun blockedReason():String?{
                     val latest=access.categorySettingsRepository().settingUiStateFlow.value
                     return when{
                         latest.uid!=account||UserSessionManager.uid!=account||latest.cloudLayout()!=layout->"账号或目录设置已变化"
@@ -98,7 +98,8 @@ fun TempCategorySettings(uiState:SettingUiState){
                         else->null
                     }
                 }
-                check(blockedReason()==null){blockedReason()?:"当前无法转换"}
+                val initialBlock=blockedReason()
+                check(initialBlock==null){initialBlock?:"当前无法转换"}
                 service.convertHistoricalBatches(account,maxRecords=20,allowMove={blockedReason()==null},
                     onStatus={conversionStatus=it})
                 val status=conversionStatus
