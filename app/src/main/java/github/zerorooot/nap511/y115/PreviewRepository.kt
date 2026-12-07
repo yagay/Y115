@@ -383,7 +383,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 .filter{it.status==2&&it.wpPathId==root&&MagnetBatchPolicy.distinctResource(root,it.fileId)}
                 .distinctBy{it.fileId}.singleOrNull()
         }
-        if(proofs.values.any{it==null}||proofs.values.mapNotNull{it?.fileId}.distinct().size!=siblings.size)return@withLock null
+        val completedIds=proofs.values.mapNotNull{it?.fileId}
+        if(proofs.values.any{it==null}||completedIds.distinct().size!=completedIds.size)return@withLock null
         val task=proofs[receipt]?:return@withLock null
         val id=task.fileId
         if(receipt.resourceId?.let{it!=id}==true||store.batchReceipts(account).any{it.root==id||it.hash!=hash&&it.resourceId==id})return@withLock null
@@ -402,9 +403,16 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(!store.bindBatchResource(account,receipt,id))return@withLock null
         var journal=store.batchReceipts(account).single{it.hash==hash&&it.root==root}
         val title=MagnetTitlePolicy.valid(hash,task.name)
-        val category=if(!layout.classifyTemp)null else store.manualCategory(account,id,hash)
+        val manual=store.manualCategory(account,id,hash)
+        var category=if(!layout.classifyTemp)null else manual
             ?:if(store.index.hasLtx(account,hash)||title?.contains("LTX",true)==true||sourceChild?.name?.contains("LTX",true)==true)TempCategoryPolicy.LTX
             else if(sourceChild?.fileId?.isNotBlank()==true&&title!=null)TempCategoryPolicy.OTHER else TempCategoryPolicy.UNKNOWN
+        if(category==TempCategoryPolicy.UNKNOWN&&journal.migrationCid==null&&sourceChild?.isFolder==true){
+            val evidence=scanDirectory(account,id,root,null)
+            val paths=evidence.files.map{it.path}
+            category=TempCategoryPolicy.completedCategory(title,paths,!evidence.truncated)?:TempCategoryPolicy.UNKNOWN
+            if(paths.any{it.contains("LTX",true)})store.index.recordLtx(account,hash,paths)
+        }
         if(journal.migrationCid==null){
             if(!allowMove())return@withLock null
             val parent=if(category==null)cloud.resolve(account,layout,CloudFolder.TEMP).cid else cloud.tempCategory(account,layout,category).cid
@@ -447,6 +455,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         store.putBatchReceipts(account,listOf(journal.copy(convertedCid=cid)))
         store.index.rememberReverseTask(account,cid,hash,title)
         store.index.rememberReverseTask(account,id,hash,title)
+        if(manual!=null)store.setManualCategory(account,cid,hash,manual)
+        try{scan(record)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","converted_index_pending",error=e)}
         github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(root)
         github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(parent)
         UnifiedLog.event("magnet_batch","converted_independent")
@@ -1543,6 +1553,12 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     suspend fun scanExisting(account:String,item:PreviewTaskState,allowShared:Boolean=false):PreviewScan {
         val task=item.task
+        val converted=store.batchReceipts(account).firstOrNull{it.hash.equals(task.infoHash,true)&&it.root==task.wpPathId&&it.convertedCid!=null}
+        if(converted!=null){
+            val record=store.records(account).firstOrNull{it.cid==converted.convertedCid&&it.key==converted.playbackKey}?:error("独立任务记录不存在")
+            check(cleanupFolderParent(SessionGuard.capture(account),record)!=null){"独立目录已变化"}
+            return scan(record)
+        }
         check(MagnetRoutePolicy.readableTask(item.type==OfflineTaskType.CompletedList,task.status,task.fileId)){"尚未确认完成的资源目录"}
         // Revalidate the known task page only, not the entire history again.
         val session=SessionGuard.capture(account)
@@ -1731,7 +1747,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         for(key in keys.take(10)){
             if(!allowDelete()||PreviewUse.videoBusy())break
             try{
-                if(key.startsWith("batch:")){
+                if(key.startsWith("batch:")&&store.records(current.account).none{it.key==key}){
                     if(cleanupBatchResource(current,key,newScan,session,allowDelete))deleted++
                     else UnifiedLog.event("magnet","redownload_batch_cleanup_pending")
                     continue
