@@ -71,7 +71,30 @@ fun TempCategorySettings(uiState:SettingUiState){
             finally{busy=false;job=null}
         }
     }
+    fun convertOldBatches(){
+        if(busy||account.isBlank())return
+        busy=true;message="正在核实已有批次"
+        job=scope.launch{
+            try{
+                check(AccountRuntime.awaitReady()){"账号尚未准备好"}
+                val access=EntryPointAccessors.fromApplication(context,CategorySettingsAccess::class.java)
+                val service=PreviewRepository(access.categoryFileRepository(),store).apply{this.layout=layout}
+                val result=service.convertHistoricalBatches(account,maxRecords=20,allowMove={
+                    val latest=access.categorySettingsRepository().settingUiStateFlow.value
+                    latest.uid==account&&UserSessionManager.uid==account&&latest.cloudLayout()==layout&&
+                        !PreviewUse.busy()&&!TransferGuard.active(context,account)&&!DirectoryRequestGuard.blocked()
+                },onProgress={message=it})
+                message="本轮转换 ${result.first} / ${result.second} 个；无可靠历史或未完成的任务保留原位"
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){message="转换暂停，已有进度保留："+LogSafety.errorType(e)}
+            finally{busy=false;job=null}
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Text("批量下载目录转换",style=MaterialTheme.typography.titleSmall)
+        Text("新批次完成后自动拆分。旧批次按本地历史定位，不下载文件、不扫描整个网盘；每轮最多20个。",style=MaterialTheme.typography.bodySmall)
+        TextButton(onClick={convertOldBatches()},enabled=!busy&&account.isNotBlank()){Text("转换旧批次 / 继续")}
+        HorizontalDivider()
         Text("旧任务不再后台自动扫描。可在临时目录的文件夹菜单直接分类。",style=MaterialTheme.typography.bodySmall)
         Text("精准历史分类修复",style=MaterialTheme.typography.titleSmall)
         Row(verticalAlignment=Alignment.CenterVertically){
