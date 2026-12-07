@@ -48,12 +48,35 @@ fun TempCategorySettings(uiState:SettingUiState){
     var repairStatus by remember(account){mutableStateOf<PreviewRepository.CategoryRepairProgress?>(null)}
     var repairResult by remember(account){mutableStateOf(prefs.getString("repair_result_"+account,"").orEmpty())}
     var applyingRepair by remember(account){mutableStateOf(false)}
+    val detailGson=remember{com.google.gson.Gson()}
+    val detailType=remember{object:com.google.gson.reflect.TypeToken<List<PreviewRepository.RepairDetail>>(){}.type}
+    val detailKey="repair_details_"+account
+    val repairDetails=remember(account,layout){
+        mutableStateMapOf<String,PreviewRepository.RepairDetail>().apply{
+            runCatching{
+                if(prefs.getString("repair_details_layout_"+account,null)==layout.toString())
+                    detailGson.fromJson<List<PreviewRepository.RepairDetail>>(prefs.getString(detailKey,"[]"),detailType).orEmpty()
+                else emptyList()
+            }.getOrDefault(emptyList()).forEach{put(it.cid,it)}
+        }
+    }
+    var detailReason by remember(account){mutableStateOf<PreviewRepository.RepairReason?>(null)}
+    fun persistDetails(){
+        prefs.edit().putString(detailKey,detailGson.toJson(repairDetails.values.toList()))
+            .putString("repair_details_layout_"+account,layout.toString()).apply()
+    }
+    val unknownIds=repairDetails.values.filter{it.reason.unknown}.map{it.cid}.toSet()
+    val detailCounts=repairDetails.values.groupingBy{it.reason}.eachCount()
+
     fun saveRepairResult(value:String){
         repairResult=value
         prefs.edit().putString("repair_result_"+account,value).apply()
     }
-    fun start(apply:List<PreviewRepository.CategoryRepair>?=null){
+    fun start(apply:List<PreviewRepository.CategoryRepair>?=null,onlyUnknown:Boolean=false){
         if(busy||!enabled)return
+        val selectedIds=if(onlyUnknown)unknownIds.toSet() else null
+        if(selectedIds!=null&&selectedIds.isEmpty())return
+        if(apply==null&&!onlyUnknown)repairDetails.clear()
         busy=true
         applyingRepair=apply!=null
         message=""
@@ -80,12 +103,13 @@ fun TempCategorySettings(uiState:SettingUiState){
                 check(initialBlock==null){initialBlock?:"当前无法修复"}
                 if(apply==null){
                     val entries=service.previewPreciseCategoryRepair(account,useLocal=useLocal,historyPages=if(useHistory)pages else 0,
-                        inspectUnknown=inspectUnknown,allowMove={blockedReason()==null},onStatus={repairStatus=it})
+                        inspectUnknown=inspectUnknown||onlyUnknown,allowMove={blockedReason()==null},onStatus={repairStatus=it},onlyCids=selectedIds,
+                        onDetail={repairDetails[it.cid]=it})
                     val status=repairStatus
                     saveRepairResult((status?.stage?:"检查完成")+"\n"+status?.summary.orEmpty())
                     plan=entries.takeIf{it.isNotEmpty()}
                 }else{
-                    val moved=service.applyPreciseCategoryRepair(account,apply,allowMove={blockedReason()==null},onStatus={repairStatus=it})
+                    val moved=service.applyPreciseCategoryRepair(account,apply,allowMove={blockedReason()==null},onStatus={repairStatus=it},onDetail={repairDetails[it.cid]=it})
                     val remaining=(apply.distinctBy{it.cid}.size-30).coerceAtLeast(0)
                     saveRepairResult("本轮已移动 $moved 个目录"+(if(remaining>0)"；另有 $remaining 个候选未进入本轮，请重新生成名单继续" else "")+"\n"+repairStatus?.summary.orEmpty())
                 }
@@ -96,7 +120,7 @@ fun TempCategorySettings(uiState:SettingUiState){
                 val reason=if(DirectoryRequestGuard.stop(e))"目录接口限流或本轮请求预算已用完"
                     else e.message?.take(100)?:LogSafety.errorType(e)
                 saveRepairResult("修复暂停：$reason\n"+repairStatus?.summary.orEmpty())
-            }finally{busy=false;applyingRepair=false;job=null}
+            }finally{persistDetails();busy=false;applyingRepair=false;job=null}
         }
     }
     var converting by remember(account){mutableStateOf(false)}
@@ -188,6 +212,10 @@ fun TempCategorySettings(uiState:SettingUiState){
         }
         Text("仅修复有 LTX 正面证据的已完成任务；跳过手动分类。预览默认不访问网盘，每批最多30个目录。",style=MaterialTheme.typography.bodySmall)
         TextButton(onClick={start()},enabled=enabled&&!busy&&(useLocal||useHistory||inspectUnknown)){Text("生成修复名单")}
+        if(unknownIds.isNotEmpty()){
+            TextButton(onClick={start(onlyUnknown=true)},enabled=enabled&&!busy){Text("仅核实未知任务（${unknownIds.size}）")}
+            Text("仅重新检查上次待核实的任务，包含最多30个指定目录内容检查；云历史仍按上方开关。",style=MaterialTheme.typography.bodySmall)
+        }
         if(busy&&!converting){
             val status=repairStatus
             Text(if(applyingRepair)"正在执行分类移动" else "正在生成修复名单",style=MaterialTheme.typography.titleSmall)
@@ -206,6 +234,28 @@ fun TempCategorySettings(uiState:SettingUiState){
             TextButton(onClick={job?.cancel()}){Text(if(applyingRepair)"停止移动" else "停止检查")}
         }
         if(repairResult.isNotBlank())Text(repairResult,style=MaterialTheme.typography.bodySmall)
+        if(detailCounts.isNotEmpty()){
+            Text("任务最近检查结果（点击查看明细）",style=MaterialTheme.typography.titleSmall)
+            PreviewRepository.RepairReason.entries.forEach{reason->
+                val count=detailCounts[reason]?:0
+                if(count>0)TextButton(onClick={detailReason=reason}){Text("${reason.label}：$count")}
+            }
+        }
+    }
+    detailReason?.let{reason->
+        val details=repairDetails.values.filter{it.reason==reason}.sortedBy{it.name}
+        AlertDialog(onDismissRequest={detailReason=null},title={Text("${reason.label}（${details.size}）")},
+            text={LazyColumn(Modifier.heightIn(max=380.dp)){
+                items(details,key={it.cid}){entry->
+                    Column(Modifier.fillMaxWidth().padding(vertical=7.dp)){
+                        Text(entry.name,style=MaterialTheme.typography.bodyMedium)
+                        Text("CID："+entry.cid,style=MaterialTheme.typography.bodySmall)
+                        Text("Hash："+entry.hash,style=MaterialTheme.typography.bodySmall)
+                        Text(reason.label,style=MaterialTheme.typography.labelSmall)
+                    }
+                    HorizontalDivider()
+                }
+            }},confirmButton={TextButton(onClick={detailReason=null}){Text("关闭")}})
     }
     plan?.let{entries->
         AlertDialog(onDismissRequest={plan=null},title={Text("确认分类移动")},
