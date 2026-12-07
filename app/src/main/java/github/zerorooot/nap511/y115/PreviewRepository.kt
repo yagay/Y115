@@ -373,12 +373,11 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val hash=MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()){"无效磁力"}
         val batch=store.batchReceipt(account,hash)
-        if(batch!=null&&batch.outcome!=BatchSubmitOutcome.REJECTED){
+        if(force)UnifiedLog.event("magnet","redownload_explicit_bypass",code=if(batch!=null)1 else 0)
+        if(!force&&batch!=null&&batch.outcome!=BatchSubmitOutcome.REJECTED){
             val tasks=batchHistory(account,setOf(hash),maxOf(1,maxPages),includeFailed=true)[hash].orEmpty()
             if(tasks.any{it.type!=OfflineTaskType.FailedList})return@withLock AutoCloudResult.Existing(tasks.filter{it.type!=OfflineTaskType.FailedList})
-            if(tasks.any{it.type==OfflineTaskType.FailedList}&&force){
-                store.putBatchReceipts(account,listOf(batch.copy(outcome=BatchSubmitOutcome.REJECTED)))
-            }else return@withLock AutoCloudResult.NeedsConfirmation("批量提交记录尚未核实，不会重复提交",MagnetActionReason.BATCH_UNCONFIRMED)
+            return@withLock AutoCloudResult.NeedsConfirmation("批量提交记录尚未核实，可手动重新下载",MagnetActionReason.BATCH_UNCONFIRMED)
         }
         val previous=store.activeRecords(account).filter{it.hash==hash}
         if(!force&&previous.isEmpty()&&hasLocalCloudHistory(account,hash))
@@ -397,7 +396,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         val pending=store.pendingPlayed(account).any{p->previous.any{it.key==p.recordKey}}
         val matches=try{
-            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=if(force)maxOf(1,maxPages)else maxPages,requireComplete=previous.isNotEmpty()&&!force,includeFailed=force,allowShared=false)
+            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=if(force)1 else maxPages,requireComplete=previous.isNotEmpty()&&!force,includeFailed=force,allowShared=false)
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){
             UnifiedLog.event("magnet","history_check_unconfirmed",error=e)
@@ -450,7 +449,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(store.playedRoot(account)?.cid!=dest){"请勿把临时下载目标设置为已播放文件夹"}
         val hash=MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()){"暂仅支持含有效 BTIH 的磁力链接"}
-        check(store.batchReceipt(account,hash)?.outcome.let{it==null||it==BatchSubmitOutcome.REJECTED}){"批量任务尚未核实，禁止重复提交"}
+        check(redownload||store.batchReceipt(account,hash)?.outcome.let{it==null||it==BatchSubmitOutcome.REJECTED}){"批量任务尚未核实，禁止重复提交"}
         val previous=store.activeRecords(account).filter{it.hash==hash}
         if(previous.isNotEmpty()&&!replace){
             val item=previous.firstOrNull{it.parent==dest}?:previous.first()
