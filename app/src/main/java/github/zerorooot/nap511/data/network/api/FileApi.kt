@@ -45,6 +45,13 @@ interface FileApi {
         @Query("fc_mix") fcMix: Int = 0,
     ): FilesBean
 
+    // Count direct files only; no directory recursion and no large page download.
+    @GET("files")
+    suspend fun directFileCount(@Query("cid") cid:String,@Query("aid") aid:Int=1,
+        @Query("show_dir") showDir:Int=0,@Query("count_folders") countFolders:Int=0,
+        @Query("cur") cur:Int=1,@Query("limit") limit:Int=1,@Query("offset") offset:Int=0,
+        @Query("fc_mix") fcMix:Int=1):FilesBean
+
     // Alternate native directory listing, used only for missing thumbnail metadata.
     @GET("https://aps.115.com/natsort/files.php")
     suspend fun nativeThumbnailDirectory(
