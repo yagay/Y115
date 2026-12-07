@@ -382,7 +382,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val previous=store.activeRecords(account).filter{it.hash==hash}
         if(!force&&previous.isEmpty()&&hasLocalCloudHistory(account,hash))
             return@withLock AutoCloudResult.NeedsConfirmation("本地永久历史显示已下载，请核实已有文件或手动重新下载",MagnetActionReason.HISTORY_LOCATION)
-        val cleanupKeys=if(force&&deleteOld)store.records(account).filter{it.hash==hash&&it.submitted}.map{it.key}.distinct()else emptyList()
+        val cleanupKeys=if(force&&deleteOld)(store.records(account).filter{it.hash==hash&&it.submitted}.map{it.key}+
+            store.batchReceipts(account).filter{it.hash==hash&&it.outcome!=BatchSubmitOutcome.REJECTED}.map{it.playbackKey}).distinct()else emptyList()
+        if(force)UnifiedLog.event("magnet","redownload_cleanup_targets",code=cleanupKeys.size)
         var allMissing=previous.isNotEmpty()
         if(!force)for(item in previous){
             try{
@@ -1545,57 +1547,121 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     /** Explicit retry cleanup: only after the new task is complete and has a real readable file list.
      * No archive, manual-save, arbitrary hash match, or currently downloading folder is a target.
      */
+    private suspend fun cleanupFolderParent(session:SessionGuard,record:PreviewRecord):String?{
+        val page=repo.getFiles(cid=record.cid,limit=1,fcMix=1)
+        session.requireValid()
+        val last=page.path.lastOrNull()?:return null
+        if(!page.isSuccess||!DirectoryScope.matches(record.cid,page.cid,last.cid)||last.name!=record.name)return null
+        val temp=page.path.firstOrNull{e->e.name==layout.temp&&page.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}?:return null
+        if(last.pid!=temp.cid&&page.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return null
+        return last.pid
+    }
+    private fun duplicateCopies(old:PreviewScan,new:PreviewScan):Boolean{
+        if(old.truncated||new.truncated||new.files.isEmpty())return false
+        val newIds=new.files.map{it.file.fileId}.toSet()
+        val available=new.files.toMutableList()
+        for(entry in old.files){
+            if(entry.file.fileId in newIds)return false
+            val index=available.indexOfFirst{copy->
+                val sameSize=copy.file.size==entry.file.size
+                val bothSha=entry.file.sha1.isNotBlank()&&copy.file.sha1.isNotBlank()
+                sameSize&&if(bothSha)entry.file.sha1.equals(copy.file.sha1,true)
+                else copy.path==entry.path&&copy.file.name==entry.file.name
+            }
+            if(index<0)return false
+            available.removeAt(index)
+        }
+        return true
+    }
+    /** Only the exact independently identified child of an old batch may be recycled. */
+    private suspend fun cleanupBatchResource(current:PreviewRecord,key:String,newScan:PreviewScan,
+        session:SessionGuard,allowDelete:suspend ()->Boolean):Boolean{
+        val receipts=store.batchReceipts(current.account)
+        val receipt=receipts.singleOrNull{it.playbackKey==key&&it.hash==current.hash}?:return false
+        val cached=store.index.cloudHistory(current.account,hash=current.hash,completedOnly=true)
+            .map{it.task}.filter{it.status==2&&it.wpPathId==receipt.root&&MagnetBatchPolicy.distinctResource(receipt.root,it.fileId)}
+        val ids=(cached.map{it.fileId}+listOfNotNull(receipt.resourceId)).distinct()
+        val resource=ids.singleOrNull()?:return false
+        if(resource==current.cid||receipts.any{it.root==resource||it.hash!=current.hash&&it.resourceId==resource})return false
+        val rootPage=repo.getFiles(cid=receipt.root,limit=200,fcMix=1)
+        session.requireValid()
+        val last=rootPage.path.lastOrNull()?:return false
+        if(!rootPage.isSuccess||!DirectoryScope.matches(receipt.root,rootPage.cid,last.cid)||!last.name.startsWith("Y115-batch-"))return false
+        val temp=rootPage.path.firstOrNull{e->e.name==layout.temp&&rootPage.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}?:return false
+        if(last.pid!=temp.cid&&rootPage.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return false
+        val child=rootPage.fileBeanList.singleOrNull{e->
+            if(e.fileId.isNotBlank())e.fileId==resource&&DirectoryScope.fileBelongs(receipt.root,e.parentId,e.categoryId)
+            else e.categoryId==resource&&DirectoryScope.childFolder(receipt.root,e.categoryId,e.parentId)
+        }?:return false
+        if(store.pendingPlayed(current.account).any{it.recordKey==key})return false
+        val oldScan=if(child.fileId.isNotBlank())PreviewScan(listOf(PreviewEntry(child,receipt.root,child.name)),false)
+            else scanDirectory(current.account,resource,receipt.root,null)
+        if(!duplicateCopies(oldScan,newScan)){UnifiedLog.event("magnet","redownload_batch_files_unmatched");return false}
+        if(!allowDelete()||PreviewUse.videoBusy()||cleanupFolderParent(session,current)==null)return false
+        session.requireValid()
+        val result=repo.delete(receipt.root,resource)
+        session.requireValid()
+        if(!result.state)return false
+        store.finishOldCleanup(current,key)
+        store.index.invalidateIds(current.account,listOf(resource)+oldScan.files.map{it.file.fileId})
+        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(receipt.root)
+        UnifiedLog.event("magnet","redownload_old_batch_resource_recycled")
+        return true
+    }
     suspend fun cleanupReplaced(item:PreviewRecord,allowDelete:suspend ()->Boolean={true}):Int=submitLock.withLock{
         val current=store.latest(item)?:return@withLock 0
         val keys=current.oldCleanupKeys.orEmpty()
         if(keys.isEmpty()||current.superseded||!current.freshDownload||!current.submitted||
             !allowDelete()||PreviewUse.videoBusy())return@withLock 0
         val session=SessionGuard.capture(current.account)
-        if(!owned(current)||!finished(current))return@withLock 0
+        if(cleanupFolderParent(session,current)==null){UnifiedLog.event("magnet","redownload_cleanup_new_location_unconfirmed");return@withLock 0}
+        if(!finished(current)){UnifiedLog.event("magnet","redownload_cleanup_new_incomplete");return@withLock 0}
         val newScan=scan(current)
-        if(newScan.truncated||newScan.files.none{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()})return@withLock 0
-        val temp=existingManagedFolder(current.account,CloudFolder.TEMP)?:return@withLock 0
-        val copies=newScan.files.groupBy{it.path}
-        val newIds=newScan.files.map{it.file.fileId}.toSet()
+        if(newScan.truncated||newScan.files.none{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}){
+            UnifiedLog.event("magnet","redownload_cleanup_new_files_unconfirmed");return@withLock 0
+        }
         var deleted=0
-        for(key in keys){
+        for(key in keys.take(10)){
             if(!allowDelete()||PreviewUse.videoBusy())break
-            val old=store.records(current.account).firstOrNull{it.key==key}
-            if(old==null){store.finishOldCleanup(current,key);continue}
-            if(!MagnetRoutePolicy.mayDeleteReplaced(current.hash,current.cid,old.hash,old.cid,old.superseded,old.submitted,true))continue
-            if(store.pendingPlayed(current.account).any{it.recordKey==old.key})continue
             try{
-                if(!owned(old)){
-                    if(confirmedMissing(old)){store.remove(old);store.finishOldCleanup(current,key)}
+                if(key.startsWith("batch:")){
+                    if(cleanupBatchResource(current,key,newScan,session,allowDelete))deleted++
+                    else UnifiedLog.event("magnet","redownload_batch_cleanup_pending")
                     continue
                 }
-                if(!finished(old))continue
-                val page=repo.getFiles(cid=old.cid,limit=1,fcMix=1)
-                session.requireValid()
-                val last=page.path.lastOrNull()
-                if(last==null||!page.isSuccess||!DirectoryScope.matches(old.cid,page.cid,last.cid)||
-                    last.name!=old.name||last.pid!=old.parent||page.path.none{it.cid==temp}||
-                    page.path.any{it.cid==current.cid})continue
+                val old=store.records(current.account).firstOrNull{it.key==key}
+                if(old==null){store.finishOldCleanup(current,key);continue}
+                if(!MagnetRoutePolicy.mayDeleteReplaced(current.hash,current.cid,old.hash,old.cid,old.superseded,old.submitted,true))continue
+                if(store.pendingPlayed(current.account).any{it.recordKey==old.key})continue
+                val parent=cleanupFolderParent(session,old)
+                if(parent==null){
+                    if(confirmedMissing(old)){store.remove(old);store.finishOldCleanup(current,key)}
+                    else UnifiedLog.event("magnet","redownload_cleanup_old_location_unconfirmed")
+                    continue
+                }
+                // The old exact directory may outlive its cloud task row. Cached completion
+                // evidence can restore the proof, but never substitutes for comparing files.
+                if(!old.completedProof){
+                    val cached=store.index.cloudHistory(current.account,hash=old.hash,completedOnly=true).any{
+                        it.task.status==2&&(it.task.wpPathId==old.cid||it.task.fileId==old.cid)}
+                    if(cached)store.markCompleted(old)
+                    else if(!finished(old)){UnifiedLog.event("magnet","redownload_cleanup_old_incomplete");continue}
+                }
                 val oldScan=scan(old)
-                // An added/unmatched file is not a proven duplicate. Leave that folder untouched.
-                if(oldScan.truncated||oldScan.files.any{entry->
-                    entry.file.fileId in newIds||copies[entry.path].orEmpty().none{copy->
-                        copy.file.size==entry.file.size&&copy.file.fileId!=entry.file.fileId&&
-                            (entry.file.sha1.isBlank()||copy.file.sha1.isBlank()||entry.file.sha1.equals(copy.file.sha1,true))
-                    }
-                }){UnifiedLog.event("magnet","redownload_old_files_unmatched");continue}
-                if(!allowDelete()||PreviewUse.videoBusy()||!owned(old)||!owned(current)||
+                if(!duplicateCopies(oldScan,newScan)){UnifiedLog.event("magnet","redownload_old_files_unmatched");continue}
+                if(!allowDelete()||PreviewUse.videoBusy()||cleanupFolderParent(session,old)!=parent||cleanupFolderParent(session,current)==null||
                     store.pendingPlayed(current.account).any{it.recordKey==old.key})continue
                 session.requireValid()
-                val result=repo.delete(old.parent,old.cid)
+                val result=repo.delete(parent,old.cid)
                 session.requireValid()
                 if(result.state){
                     store.remove(old);store.finishOldCleanup(current,key);deleted++
-                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(old.parent)
+                    store.index.invalidateIds(current.account,oldScan.files.map{it.file.fileId})
+                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(parent)
                     UnifiedLog.event("magnet","redownload_old_folder_recycled")
                 }else UnifiedLog.event("magnet","redownload_old_folder_delete_failed")
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){UnifiedLog.event("magnet","redownload_old_cleanup_failed",error=e)}
+            catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","redownload_old_cleanup_failed",error=e)}
         }
         deleted
     }
