@@ -71,29 +71,71 @@ fun TempCategorySettings(uiState:SettingUiState){
             finally{busy=false;job=null}
         }
     }
+    var converting by remember(account){mutableStateOf(false)}
+    var conversionStatus by remember(account){mutableStateOf<PreviewRepository.BatchConversionProgress?>(null)}
+    var conversionResult by remember(account){mutableStateOf(prefs.getString("batch_result_"+account,"").orEmpty())}
+    fun saveConversionResult(value:String){
+        conversionResult=value
+        prefs.edit().putString("batch_result_"+account,value).apply()
+    }
     fun convertOldBatches(){
         if(busy||account.isBlank())return
-        busy=true;message="正在核实已有批次"
+        busy=true;converting=true
+        conversionResult=""
+        conversionStatus=PreviewRepository.BatchConversionProgress("正在准备账号和本地索引")
         job=scope.launch{
             try{
-                check(AccountRuntime.awaitReady()){"账号尚未准备好"}
+                check(kotlinx.coroutines.withTimeoutOrNull(15000L){AccountRuntime.awaitReady()}==true){"账号初始化未完成"}
                 val access=EntryPointAccessors.fromApplication(context,CategorySettingsAccess::class.java)
                 val service=PreviewRepository(access.categoryFileRepository(),store).apply{this.layout=layout}
-                val result=service.convertHistoricalBatches(account,maxRecords=20,allowMove={
+                fun blockedReason():String?{
                     val latest=access.categorySettingsRepository().settingUiStateFlow.value
-                    latest.uid==account&&UserSessionManager.uid==account&&latest.cloudLayout()==layout&&
-                        !PreviewUse.busy()&&!TransferGuard.active(context,account)&&!DirectoryRequestGuard.blocked()
-                },onProgress={message=it})
-                message="本轮转换 ${result.first} / ${result.second} 个；无可靠历史或未完成的任务保留原位"
-            }catch(e:CancellationException){throw e}
-            catch(e:Exception){message="转换暂停，已有进度保留："+LogSafety.errorType(e)}
-            finally{busy=false;job=null}
+                    return when{
+                        latest.uid!=account||UserSessionManager.uid!=account||latest.cloudLayout()!=layout->"账号或目录设置已变化"
+                        PreviewUse.busy()->"请关闭播放器和磁力窗口"
+                        TransferGuard.active(context,account)->"存在上传或下载传输任务"
+                        DirectoryRequestGuard.blocked()->"115目录接口暂时限流"
+                        else->null
+                    }
+                }
+                check(blockedReason()==null){blockedReason()?:"当前无法转换"}
+                service.convertHistoricalBatches(account,maxRecords=20,allowMove={blockedReason()==null},
+                    onStatus={conversionStatus=it})
+                val status=conversionStatus
+                if(status!=null){
+                    val reason=if(status.paused)blockedReason()?.let{"；原因：$it"}.orEmpty() else ""
+                    saveConversionResult(status.stage+reason+"\n"+status.summary)
+                }
+            }catch(e:CancellationException){
+                saveConversionResult("已停止转换，已完成的移动和转换记录保留。\n"+conversionStatus?.summary.orEmpty())
+                throw e
+            }catch(e:Exception){
+                val reason=if(DirectoryRequestGuard.stop(e))"目录接口限流或本轮预算已用完，稍后继续"
+                    else e.message?.take(100)?:LogSafety.errorType(e)
+                saveConversionResult("转换暂停：$reason\n"+conversionStatus?.summary.orEmpty())
+            }finally{busy=false;converting=false;job=null}
         }
     }
     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text("批量下载目录转换",style=MaterialTheme.typography.titleSmall)
         Text("新批次完成后自动拆分。旧批次按本地历史定位，不下载文件、不扫描整个网盘；每轮最多20个。",style=MaterialTheme.typography.bodySmall)
         TextButton(onClick={convertOldBatches()},enabled=!busy&&account.isNotBlank()){Text("转换旧批次 / 继续")}
+        if(converting){
+            val status=conversionStatus
+            Text(status?.stage?:"正在准备转换",style=MaterialTheme.typography.bodyMedium)
+            val denominator=if((status?.limit?:0)>0)status?.limit?:0 else status?.total?:0
+            val numerator=if((status?.limit?:0)>0)status?.processed?:0 else status?.inspected?:0
+            if(denominator>0){
+                LinearProgressIndicator(progress={ (numerator.toFloat()/denominator).coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
+                Text("当前阶段：$numerator / $denominator",style=MaterialTheme.typography.labelMedium)
+            }else LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
+            status?.let{
+                Text(it.summary,style=MaterialTheme.typography.bodySmall)
+                if(it.current.isNotBlank())Text("当前磁力："+it.current,style=MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick={job?.cancel()}){Text("停止转换")}
+        }
+        if(conversionResult.isNotBlank())Text(conversionResult,style=MaterialTheme.typography.bodySmall)
         HorizontalDivider()
         Text("旧任务不再后台自动扫描。可在临时目录的文件夹菜单直接分类。",style=MaterialTheme.typography.bodySmall)
         Text("精准历史分类修复",style=MaterialTheme.typography.titleSmall)
@@ -117,7 +159,7 @@ fun TempCategorySettings(uiState:SettingUiState){
         }
         Text("仅修复有 LTX 正面证据的已完成任务；跳过手动分类。预览默认不访问网盘，每批最多30个目录。",style=MaterialTheme.typography.bodySmall)
         TextButton(onClick={start()},enabled=enabled&&!busy&&(useLocal||useHistory||inspectUnknown)){Text("生成修复名单")}
-        if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={job?.cancel()}){Text("停止")}}
+        if(busy&&!converting){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={job?.cancel()}){Text("停止")}}
         if(message.isNotBlank())Text(message,style=MaterialTheme.typography.bodySmall)
     }
     plan?.let{entries->
