@@ -234,6 +234,18 @@ class DefaultFileRepository @Inject constructor(
 
     //-----------------离线下载结束--------------------------------
 
+    override suspend fun getDirectFileCount(cid:String):Int?{
+        val account=UserSessionManager.uid
+        val session=github.zerorooot.nap511.y115.SessionGuard.capture(account)
+        val result=github.zerorooot.nap511.y115.DirectoryRequestGuard.read(listOf(account,
+            github.zerorooot.nap511.y115.AccountRuntime.namespace,"direct_file_count",cid)){fileApi.directFileCount(cid)}
+        session.requireValid()
+        if(!result.isSuccess||!github.zerorooot.nap511.y115.DirectoryScope.matches(cid,result.cid,result.path.lastOrNull()?.cid)||
+            result.count<0||result.fileBeanList.any{it.fileId.isBlank()}||
+            (result.count>0&&result.fileBeanList.isEmpty()))return null
+        return result.count
+    }
+
     override suspend fun getFiles(
         cid: String,
         showDir: Int,
