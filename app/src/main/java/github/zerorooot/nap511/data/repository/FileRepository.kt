@@ -40,6 +40,9 @@ interface FileRepository {
         uid: String, sign: String, page: Int, offlineTaskType: OfflineTaskType
     ): OfflineInfo
 
+    suspend fun getAllOfflineTaskList(uid:String,page:Int):OfflineInfo =
+        error("当前仓储不支持全部云任务列表")
+
     suspend fun getOfflineTorrentTaskList(
         sha1: String = "",
         sign: String = "",
