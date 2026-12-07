@@ -106,6 +106,13 @@ class DefaultFileRepository @Inject constructor(
     }
 
 
+    override suspend fun getAllOfflineTaskList(uid:String,page:Int):OfflineInfo {
+        val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
+        val result=offlineApi.allTaskList(page)
+        session.requireValid()
+        return result
+    }
+
     override suspend fun getOfflineTorrentTaskList(
         sha1: String,
         sign: String,
