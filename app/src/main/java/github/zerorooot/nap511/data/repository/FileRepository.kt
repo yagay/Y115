@@ -155,6 +155,8 @@ interface FileRepository {
 
     suspend fun video(pickCode: String): VideoInfoBean
 
+    suspend fun getDirectFileCount(cid:String):Int?=null
+
     suspend fun getFileInfo(cid: String): FileInfo
 
     suspend fun createFolder(
