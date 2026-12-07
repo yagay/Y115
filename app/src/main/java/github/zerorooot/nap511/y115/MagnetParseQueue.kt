@@ -364,7 +364,21 @@ class MagnetParseWorker @AssistedInject constructor(
             .named(cloud=state?.task?.name,storedName=current.magnetName)
     }
     private suspend fun cloud(item:MagnetQueueItem,tasks:List<PreviewTaskState>,service:PreviewRepository):MagnetQueueItem{
+        val account=itemAccount()
         val completed=tasks.firstOrNull{it.type==OfflineTaskType.CompletedList&&it.task.status==2}
+        val receipt=store.batchReceipt(account,item.hash)
+        if(completed!=null&&receipt!=null&&completed.task.wpPathId==receipt.root){
+            try{
+                store.index.saveCloudHistory(account,OfflineTaskType.CompletedList,listOf(completed.task))
+                val converted=service.convertBatchResource(account,item.hash,receipt.root){
+                    settings.settingUiStateFlow.value.let{it.uid==account&&it.cloudLayout()==service.layout}&&
+                        !TransferGuard.active(applicationContext,account)&&!DirectoryRequestGuard.blocked()&&!PreviewUse.busy()
+                }
+                if(converted!=null)return item.copy(state=MagnetQueueState.MANAGED,recordCid=converted.cid,cloudTasks=null,
+                    detail="已转换独立任务 · 点击查看文件",completionKnown=true,progressPercent=null,actionReason=null,localConflict=false).named(storedName=converted.magnetName)
+                TempCategoryWorker.schedule(applicationContext,immediate=true)
+            }catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","convert_pending",error=e)}
+        }
         val active=tasks.firstOrNull{it.type==OfflineTaskType.DownloadingList}
         if(completed!=null)store.index.recordLtx(itemAccount(),item.hash,listOf(completed.task.name))
         return item.copy(state=MagnetQueueState.CLOUD,recordCid=null,cloudTasks=tasks.take(10),
