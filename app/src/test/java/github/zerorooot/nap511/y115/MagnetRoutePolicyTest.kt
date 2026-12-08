@@ -59,6 +59,12 @@ class MagnetRoutePolicyTest {
         assertEquals(8,MagnetRoutePolicy.historyPageLimit(8))
         assertEquals(200,MagnetRoutePolicy.historyPageLimit(1000))
     }
+    @Test fun localTerminalProofDoesNotDependOnHistoryScan(){
+        assertTrue(MagnetRoutePolicy.localTerminalEvidence(true,false))
+        assertTrue(MagnetRoutePolicy.localTerminalEvidence(false,true))
+        assertFalse(MagnetRoutePolicy.localTerminalEvidence(false,false))
+        assertEquals(0,MagnetRoutePolicy.RedownloadChecks().duplicatePages)
+    }
     @Test fun redownloadChecksDefaultToNoNetworkHistory(){
         val defaults=MagnetRoutePolicy.RedownloadChecks()
         assertEquals(0,defaults.preflightPages)

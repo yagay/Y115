@@ -742,9 +742,10 @@ class MagnetActivity : ComponentActivity() {
         check(unresolvedLink==link && MagnetRoutePolicy.maySubmit(lookupSucceeded,localConflict)){"请先完成已有资源查询"}
         submitRecovered(link,automatic,false)
     }
-    private suspend fun submitRecovered(link:String,automatic:Boolean,force:Boolean,deleteOld:Boolean=false){
+    private suspend fun submitRecovered(link:String,automatic:Boolean,force:Boolean,deleteOld:Boolean=false,allowHistoryOnce:Boolean=false){
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
-        val checks=MagnetRoutePolicy.RedownloadChecks(cfg.redownloadPreflight,cfg.redownloadDuplicateCheck,cfg.redownloadHistoryPages)
+        val configuredChecks=MagnetRoutePolicy.RedownloadChecks(cfg.redownloadPreflight,cfg.redownloadDuplicateCheck,cfg.redownloadHistoryPages)
+        val checks=if(force&&allowHistoryOnce)configuredChecks.copy(duplicate=true,pages=configuredChecks.pages.takeIf{it>0}?:10)else configuredChecks
         val budget=cfg.magnetHistoryPages
         val displayBudget=if(force)maxOf(checks.preflightPages,checks.duplicatePages)else budget
         historyPages=budget;cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
@@ -755,7 +756,7 @@ class MagnetActivity : ComponentActivity() {
             message="检查云任务 第 $page 页 / "+(if(total>0)minOf(total,displayBudget)else displayBudget)+"（每类）"
         },beforeMutation={
             val latest=settings.settingUiStateFlow.first{it.isLoaded}
-            check(latest.cloudLayout()==cloudLayout&&(if(force)MagnetRoutePolicy.RedownloadChecks(latest.redownloadPreflight,latest.redownloadDuplicateCheck,latest.redownloadHistoryPages)==checks else latest.magnetHistoryPages==budget)){"目录或历史检查设置已变更，请重新查询"}
+            check(latest.cloudLayout()==cloudLayout&&(if(force)MagnetRoutePolicy.RedownloadChecks(latest.redownloadPreflight,latest.redownloadDuplicateCheck,latest.redownloadHistoryPages)==configuredChecks else latest.magnetHistoryPages==budget)){"目录或历史检查设置已变更，请重新查询"}
             check(!automatic||latest.magnetAutoConfirm){"自动确认已关闭"}
             check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未提交"}
             message=if(deleteOld)"提交云下载；新任务完成后核实并清理旧临时文件" else "提交云下载；不会删除原有网盘文件"
@@ -766,9 +767,16 @@ class MagnetActivity : ComponentActivity() {
             is AutoCloudResult.Managed->{unresolvedLink=null;waitForFiles(result.record)}
         }
     }
-    private fun retryDownload(link:String,deleteOld:Boolean)=runTask{
+    private fun retryDownload(link:String,deleteOld:Boolean,allowHistoryOnce:Boolean=false)=runTask{
         retryLink=link
-        submitRecovered(link,false,true,deleteOld)
+        message="正在提交重新下载"
+        try{submitRecovered(link,false,true,deleteOld,allowHistoryOnce)}
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){
+            message=e.message?:"重新下载失败"
+            UnifiedLog.event("magnet","redownload_ui_failed",error=e)
+            toastProvider.showToast(message)
+        }
     }
     private suspend fun waitForFiles(item:PreviewRecord){
         openRecord(item); updateRecords()
@@ -1263,10 +1271,15 @@ class MagnetActivity : ComponentActivity() {
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
         confirmRetry?.let{link->
             var deleteOld by remember(link){mutableStateOf(true)}
+            var allowHistoryOnce by remember(link){mutableStateOf(false)}
             AlertDialog(onDismissRequest={confirmRetry=null},
                 title={Text("完全重新下载？")},
                 text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                    Text("新建独立临时目录。默认不检测旧云任务；若115拒绝重复任务，将按重新下载检测设置处理。关闭检测时不会自动删除旧任务。可能再次消耗配额。")
+                    Text("新建独立临时目录。遇到重复任务时优先使用本地完成凭证，仅核实当前下载列表；默认不扫描已完成历史。可能再次消耗配额。")
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(checked=allowHistoryOnce,onCheckedChange={allowHistoryOnce=it})
+                        Text("本次允许历史补查（仅本地无凭证时，按设置页数，未设置则10页）")
+                    }
                     downloadLocations?.takeIf{locationHash==MagnetIdentity.hash(link)}?.let{report->
                         if(report.locations.isNotEmpty())Text("已核实的位置：\n"+report.locations.take(3).joinToString("\n"){it.path},style=MaterialTheme.typography.bodySmall)
                         else Text("尚未核实旧文件位置。",style=MaterialTheme.typography.bodySmall)
@@ -1277,7 +1290,7 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Text("默认在新下载完成且核对文件无误后，将同一磁力的旧临时目录移入回收站。取消勾选可保留旧文件。已播放归档、手动保存及无法确认的文件不删除。",style=MaterialTheme.typography.bodySmall)
                 }},
-                confirmButton={TextButton(onClick={confirmRetry=null;retryDownload(link,deleteOld)}){Text("重新下载")}},
+                confirmButton={TextButton(onClick={confirmRetry=null;retryDownload(link,deleteOld,allowHistoryOnce)}){Text("重新下载")}},
                 dismissButton={TextButton(onClick={confirmRetry=null}){Text("取消")}})
         }
         confirmCloud?.let{link->AlertDialog(onDismissRequest={confirmCloud=null},

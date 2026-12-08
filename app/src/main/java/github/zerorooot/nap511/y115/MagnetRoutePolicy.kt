@@ -30,6 +30,7 @@ object MagnetRoutePolicy {
     const val DEFAULT_HISTORY_PAGES=3
     const val MAX_HISTORY_PAGES=200
     fun historyPageLimit(requested:Int)=requested.coerceIn(0,MAX_HISTORY_PAGES)
+    fun localTerminalEvidence(cachedCompleted:Boolean,managedCompleted:Boolean)=cachedCompleted||managedCompleted
     data class RedownloadChecks(val preflight:Boolean=false,val duplicate:Boolean=false,val pages:Int=0){
         val preflightPages:Int get()=if(preflight)historyPageLimit(pages)else 0
         val duplicatePages:Int get()=if(duplicate)historyPageLimit(pages)else 0

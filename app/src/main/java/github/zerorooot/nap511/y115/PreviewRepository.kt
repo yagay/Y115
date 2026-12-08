@@ -196,7 +196,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun existingTasks(account:String,hash:String,activeFirst:Boolean=false,
         onProgress:(Int,Int)->Unit={_,_->},
         maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,requireComplete:Boolean=false,includeFailed:Boolean=false,
-        allowShared:Boolean=true):List<PreviewTaskState> {
+        allowShared:Boolean=true,typesOverride:List<OfflineTaskType>?=null):List<PreviewTaskState> {
         val session=SessionGuard.capture(account)
         require(hash.matches(Regex("[0-9a-fA-F]{40}")))
         val limit=MagnetRoutePolicy.historyPageLimit(maxPages)
@@ -211,8 +211,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(shared!=null||sign.isNotBlank()) { "无法获取115签名" }
         val matches=mutableListOf<PreviewTaskState>()
         // Active tasks first for submissions, completed tasks first for read-only discovery.
-        val types=(if(activeFirst)listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList)
-            else listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList))+(if(includeFailed)listOf(OfflineTaskType.FailedList)else emptyList())
+        val types=typesOverride?:((if(activeFirst)listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList)
+            else listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList))+(if(includeFailed)listOf(OfflineTaskType.FailedList)else emptyList()))
         for(type in types) {
             val seen=mutableSetOf<List<String>>()
             var finished=false
@@ -643,6 +643,47 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun prepare(account:String,magnet:String,dest:String):PreviewRecord=submitLock.withLock{
         prepareLocked(account,magnet,dest)
     }
+    /** A duplicate response establishes existence, not terminal status. Check the live active
+     * list immediately before deleting a task row; never infer inactivity from cached history. */
+    private suspend fun requireInactiveForRedownload(account:String,hash:String,sign:String){
+        val session=SessionGuard.capture(account)
+        val response=repo.getOfflineTaskList(account,sign,1,OfflineTaskType.DownloadingList)
+        session.requireValid()
+        check(response.state){"无法核实当前下载任务，未删除旧记录"}
+        val active=response.tasks.any{it.infoHash.equals(hash,true)}
+        val complete=runCatching{MagnetRoutePolicy.pageFinished(1,response.page,response.pageCount,response.tasks.size)}.getOrDefault(false)
+        UnifiedLog.event("magnet","redownload_active_check",code=if(active)2 else if(complete)1 else 0)
+        check(!active){"同一磁力正在下载，未取消旧任务"}
+        check(complete){"当前下载列表超过一页或分页不完整；请在离线任务中核实，未删除旧记录"}
+    }
+    /** Only a freshly created, explicitly rejected destination may be recycled. No uncertain
+     * network result or existing download directory is eligible. */
+    private suspend fun recycleRejectedDestination(record:PreviewRecord,beforeMutation:suspend ()->Unit){
+        try{
+            val session=SessionGuard.capture(record.account)
+            val current=store.latest(record)?:return
+            if(current.submitted||!current.freshDownload||!current.superseded||!owned(current))return
+            val page=repo.getFiles(cid=current.cid,limit=1,fcMix=1)
+            session.requireValid()
+            if(!page.isSuccess||!DirectoryScope.matches(current.cid,page.cid,page.path.lastOrNull()?.cid)||
+                page.path.lastOrNull()?.name!=current.name||page.path.lastOrNull()?.pid!=current.parent||
+                page.count!=0||page.fileBeanList.isNotEmpty())return
+            beforeMutation()
+            session.requireValid()
+            val final=repo.getFiles(cid=current.cid,limit=1,fcMix=1)
+            session.requireValid()
+            if(!final.isSuccess||!DirectoryScope.matches(current.cid,final.cid,final.path.lastOrNull()?.cid)||
+                final.path.lastOrNull()?.name!=current.name||final.path.lastOrNull()?.pid!=current.parent||
+                final.count!=0||final.fileBeanList.isNotEmpty())return
+            if(repo.delete(current.parent,current.cid).state){
+                session.requireValid()
+                store.remove(current)
+                github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(current.parent)
+                UnifiedLog.event("magnet","redownload_rejected_empty_recycled")
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){UnifiedLog.event("magnet","redownload_rejected_cleanup_failed",error=e)}
+    }
     private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null,redownload:Boolean=false,onProgress:(Int,Int)->Unit={_,_->},oldCleanupKeys:List<String> = emptyList(),duplicateCheckPages:Int=0):PreviewRecord {
         val session=SessionGuard.capture(account)
         require(DirectoryScope.validId(dest)){"无效目标目录"}
@@ -683,37 +724,61 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         session.requireValid()
         if(redownload&&!result.first&&MagnetRoutePolicy.duplicateTaskError(result.second)){
             UnifiedLog.event("magnet","redownload_duplicate_detected")
-            if(duplicateCheckPages==0){
-                UnifiedLog.event("magnet","redownload_duplicate_check_disabled")
-                error("115提示任务已存在；重复任务自动检测已关闭，未查询或删除旧任务。请在离线任务中核实，或开启有限页数检测后重试。")
-            }
-            beforeMutation()
-            // Only an explicit retry may clear an exact, terminal cloud task. Never clear the whole list.
-            val duplicate=existingTasks(account,hash,activeFirst=true,onProgress=onProgress,
-                maxPages=duplicateCheckPages,requireComplete=true,includeFailed=true,allowShared=false)
-            session.requireValid()
-            check(duplicate.isNotEmpty()){"115报告任务已存在，但无法确认旧任务；未删除任何记录"}
-            check(duplicate.none{it.type==OfflineTaskType.DownloadingList}){"同一磁力正在下载，未取消旧任务"}
-            check(duplicate.all{it.type==OfflineTaskType.FailedList||it.type==OfflineTaskType.CompletedList&&it.task.status==2}){"旧任务未确认结束，未删除记录"}
-            // Preserve completion evidence for managed old folders before the cloud history row disappears.
-            for(match in duplicate.filter{it.type==OfflineTaskType.CompletedList}){
-                for(old in store.records(account).filter{it.hash==hash&&(it.cid==match.task.wpPathId||it.cid==match.task.fileId)}){
-                    if(owned(old))store.markCompleted(old)
+            // A known rejection is safe to clean up, but a lost retry response is not.
+            var rejected=true
+            try{
+                beforeMutation()
+                val rows=store.index.cloudHistory(account,hash=hash)
+                val oldRecords=store.records(account).filter{it.hash==hash&&it.key!=record.key}
+                val localCompleted=rows.filter{it.type==OfflineTaskType.CompletedList&&it.task.status==2}
+                val hasLocalProof=MagnetRoutePolicy.localTerminalEvidence(
+                    localCompleted.isNotEmpty(),oldRecords.any{it.submitted&&it.completedProof})
+                val terminal=if(hasLocalProof){
+                    UnifiedLog.event("magnet","redownload_local_terminal_evidence",code=localCompleted.size)
+                    localCompleted.map{PreviewTaskState(it.task,OfflineTaskType.CompletedList)}
+                }else{
+                    if(duplicateCheckPages==0){
+                        UnifiedLog.event("magnet","redownload_history_fallback_disabled")
+                        error("115提示任务已存在，但本地没有已完成凭证。请勾选本次允许历史补查后重试，或在离线任务中手动核实旧任务。")
+                    }
+                    UnifiedLog.event("magnet","redownload_history_fallback",code=duplicateCheckPages)
+                    existingTasks(account,hash,onProgress=onProgress,maxPages=duplicateCheckPages,
+                        requireComplete=false,includeFailed=true,allowShared=false,
+                        typesOverride=listOf(OfflineTaskType.CompletedList,OfflineTaskType.FailedList))
                 }
+                session.requireValid()
+                check(hasLocalProof||terminal.isNotEmpty()){"未在限定页数内找到旧任务，请提高补查页数或手动核实；未删除旧记录"}
+                check(terminal.all{it.type==OfflineTaskType.FailedList||it.type==OfflineTaskType.CompletedList&&it.task.status==2}){"旧任务未确认结束，未删除记录"}
+                // Preserve exact old destination evidence before deleting the history row.
+                for(match in terminal.filter{it.type==OfflineTaskType.CompletedList}){
+                    for(old in oldRecords.filter{it.cid==match.task.wpPathId||it.cid==match.task.fileId}){
+                        if(!old.completedProof&&owned(old))store.markCompleted(old)
+                    }
+                }
+                beforeMutation()
+                val sign=repo.getOfflineSign().sign
+                session.requireValid()
+                check(sign.isNotBlank()){"无法获取离线授权"}
+                requireInactiveForRedownload(account,hash,sign)
+                session.requireValid()
+                // Delete only the exact hash's task record, never its source files.
+                val removed=repo.deleteOfflineTask(hashMapOf("hash[0]" to hash,"uid" to account,"sign" to sign,
+                    "time" to (System.currentTimeMillis()/1000).toString(),"del_source_file" to "0"))
+                session.requireValid()
+                check(removed.state){"无法清除该磁力的旧离线记录："+removed.errorMsg.ifBlank{removed.error.ifBlank{removed.message}}}
+                UnifiedLog.event("magnet","redownload_old_task_record_removed")
+                beforeMutation()
+                rejected=false
+                result=repo.addManagedOfflineTask(listOf(magnet),record.cid,name)
+                session.requireValid()
+                rejected=!result.first&&MagnetRoutePolicy.duplicateTaskError(result.second)
+                if(!result.first)error(result.second.ifBlank{"重新提交失败"})
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){
+                UnifiedLog.event("magnet","redownload_recovery_failed",error=e)
+                if(rejected)recycleRejectedDestination(record,beforeMutation)
+                throw e
             }
-            beforeMutation()
-            val sign=repo.getOfflineSign().sign
-            session.requireValid()
-            check(sign.isNotBlank()){"无法获取离线授权"}
-            val removed=repo.deleteOfflineTask(hashMapOf("hash[0]" to hash,"uid" to account,"sign" to sign,
-                "time" to (System.currentTimeMillis()/1000).toString(),"del_source_file" to "0"))
-            session.requireValid()
-            check(removed.state){"无法清除该磁力的旧离线记录："+removed.errorMsg.ifBlank{removed.error.ifBlank{removed.message}}}
-            UnifiedLog.event("magnet","redownload_old_task_record_removed")
-            // Submit exactly once more into the same new folder. Never change the magnet hash.
-            beforeMutation()
-            result=repo.addManagedOfflineTask(listOf(magnet),record.cid,name)
-            session.requireValid()
         }
         check(result.first){result.second}
         val accepted=record.copy(submitted=true,superseded=false)
