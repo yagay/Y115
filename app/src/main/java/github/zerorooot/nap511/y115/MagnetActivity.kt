@@ -745,7 +745,7 @@ class MagnetActivity : ComponentActivity() {
     private suspend fun submitRecovered(link:String,automatic:Boolean,force:Boolean,deleteOld:Boolean=false,allowHistoryOnce:Boolean=false){
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         val configuredChecks=MagnetRoutePolicy.RedownloadChecks(cfg.redownloadPreflight,cfg.redownloadDuplicateCheck,cfg.redownloadHistoryPages)
-        val checks=if(force&&allowHistoryOnce)configuredChecks.copy(duplicate=true,pages=configuredChecks.pages.takeIf{it>0}?:10)else configuredChecks
+        val checks=if(force&&allowHistoryOnce)configuredChecks.copy(preflight=configuredChecks.preflightPages>0,duplicate=true,pages=configuredChecks.pages.takeIf{it>0}?:10)else configuredChecks
         val budget=cfg.magnetHistoryPages
         val displayBudget=if(force)maxOf(checks.preflightPages,checks.duplicatePages)else budget
         historyPages=budget;cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
@@ -775,7 +775,7 @@ class MagnetActivity : ComponentActivity() {
         catch(e:Exception){
             message=e.message?:"重新下载失败"
             UnifiedLog.event("magnet","redownload_ui_failed",error=e)
-            toastProvider.showToast(message)
+            android.widget.Toast.makeText(this@MagnetActivity,message,android.widget.Toast.LENGTH_LONG).show()
         }
     }
     private suspend fun waitForFiles(item:PreviewRecord){
