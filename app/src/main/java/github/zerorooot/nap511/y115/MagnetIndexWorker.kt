@@ -57,7 +57,7 @@ class MagnetIndexWorker @AssistedInject constructor(
                 else service.syncMagnetHistory(account,if(historyOnly)historyBudget else 1,
                     incremental=!scoped&&!historyOnly&&index.incrementalEnabled()){publish(it)}
             }
-            if(scoped&&!historyOnly){
+            if(scoped&&!historyOnly&&(manualRebuild||inputData.getBoolean("scope_manual",false)||applicationContext.getSharedPreferences("y115_cloud_history_settings",0).getBoolean("scope_auto_"+account,true))){
                 val prefs=applicationContext.getSharedPreferences("y115_cloud_history_settings",0)
                 val roots=rootConfig.split(",").filter{DirectoryScope.validId(it)&&it!="0"}.distinct()
                 val key="scope_queue_"+account
@@ -91,7 +91,7 @@ class MagnetIndexWorker @AssistedInject constructor(
                             if(f.categoryId !in seen&&child !in queue)queue.addLast(child)
                         }else if(f.fileId.isNotBlank()&&DirectoryScope.fileBelongs(cid,f.parentId,f.categoryId)){
                             val hashes=(known[f.fileId].orEmpty().map{it.infoHash}+index.reverseHashes(account,f.fileId,false,f.pickCode)).distinct()
-                            for(hash in hashes)index.recordScan(account,hash,cid,PreviewScan(listOf(PreviewEntry(f,cid,f.name)),true),epoch)
+                            if(prefs.getBoolean("scope_repair_"+account,true))for(hash in hashes)index.recordScan(account,hash,cid,PreviewScan(listOf(PreviewEntry(f,cid,f.name)),true),epoch)
                         }
                     }
                     queue.removeFirst()
@@ -128,7 +128,7 @@ class MagnetIndexWorker @AssistedInject constructor(
             if(!MagnetIndex.get(context).enabled())return null
             val manager=WorkManager.getInstance(context)
             manager.enqueueUniquePeriodicWork(PERIODIC,ExistingPeriodicWorkPolicy.UPDATE,PeriodicWorkRequestBuilder<MagnetIndexWorker>(15,TimeUnit.MINUTES).setInitialDelay(15,TimeUnit.MINUTES).setConstraints(constraints()).build())
-            return if(immediate)manager.enqueueUniqueWork(IMMEDIATE,ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<MagnetIndexWorker>().setInputData(workDataOf("manual_rebuild" to manualRebuild,"history_only" to historyOnly)).setConstraints(constraints()).build()) else null
+            return if(immediate)manager.enqueueUniqueWork(IMMEDIATE,ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<MagnetIndexWorker>().setInputData(workDataOf("manual_rebuild" to manualRebuild,"history_only" to historyOnly,"scope_manual" to true)).setConstraints(constraints()).build()) else null
         }
         fun cancelRebuild(context:Context)=WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE)
         fun cancel(context:Context){
