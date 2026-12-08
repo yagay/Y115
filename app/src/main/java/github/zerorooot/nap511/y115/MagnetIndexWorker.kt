@@ -47,14 +47,58 @@ class MagnetIndexWorker @AssistedInject constructor(
             }
             val service=PreviewRepository(repo,PreviewStore(applicationContext)).apply{layout=state.cloudLayout()}
             index.markAttempted(account)
-            val scoped=applicationContext.getSharedPreferences("y115_cloud_history_settings",0)
-                .getString("scope_"+account,"").orEmpty().isNotBlank()
+            val rootConfig=applicationContext.getSharedPreferences("y115_cloud_history_settings",0)
+                .getString("scope_"+account,"").orEmpty()
+            val scoped=rootConfig.isNotBlank()
             val historyBudget=IndexScanPolicy.historyBudget(manualRebuild||historyOnly,state.magnetHistoryPages)
             index.migrateCompletedPreviews(account)
             val report=withContext(DirectoryBudget(if(manualRebuild)100 else 24)){
                 if(manualRebuild&&!scoped)service.rebuildMagnetIndex(account,historyBudget,1,completionPages=historyBudget){publish(it)}
                 else service.syncMagnetHistory(account,if(historyOnly)historyBudget else 1,
                     incremental=!scoped&&!historyOnly&&index.incrementalEnabled()){publish(it)}
+            }
+            if(scoped&&!historyOnly){
+                val prefs=applicationContext.getSharedPreferences("y115_cloud_history_settings",0)
+                val roots=rootConfig.split(",").filter{DirectoryScope.validId(it)&&it!="0"}.distinct()
+                val key="scope_queue_"+account
+                val signature="scope_signature_"+account
+                val queue=ArrayDeque<String>()
+                val saved=if(prefs.getString(signature,"")==rootConfig)prefs.getString(key,"").orEmpty() else ""
+                queue.addAll(if(saved.isBlank())roots.map{"$it:0"} else saved.split(","))
+                val session=SessionGuard.capture(account)
+                var checked=0
+                val known=index.cloudHistory(account,completedOnly=true).map{it.task}.groupBy{it.fileId}
+                while(queue.isNotEmpty()&&checked<20){
+                    session.requireValid()
+                    check(prefs.getString("scope_"+account,"")==rootConfig){"同步范围已改变"}
+                    DirectoryRequestGuard.checkReady()
+                    val item=queue.first().split(":")
+                    val cid=item[0]
+                    val offset=item[1].toInt()
+                    kotlinx.coroutines.delay(2000)
+                    val page=withContext(DirectoryBudget(1)){repo.getFiles(cid=cid,limit=200,offset=offset,fcMix=1)}
+                    session.requireValid()
+                    check(page.isSuccess&&DirectoryScope.matches(cid,page.cid,page.path.lastOrNull()?.cid)){"目录响应不一致"}
+                    check(page.path.any{it.cid in roots}||cid in roots){"目录已移出同步范围"}
+                    val items=page.fileBeanList
+                    check(items.isNotEmpty()||offset>=page.count){"目录分页不完整"}
+                    val epoch=MagnetIndex.epoch()
+                    for(f in items){
+                        if(f.fileId.isBlank()&&DirectoryScope.childFolder(cid,f.categoryId,f.parentId)){
+                            val child=f.categoryId+":0"
+                            if(child !in queue)queue.addLast(child)
+                        }else if(f.fileId.isNotBlank()&&DirectoryScope.fileBelongs(cid,f.parentId,f.categoryId)){
+                            val hashes=(known[f.fileId].orEmpty().map{it.infoHash}+index.reverseHashes(account,f.fileId,false,f.pickCode)).distinct()
+                            for(hash in hashes)index.recordScan(account,hash,cid,PreviewScan(listOf(PreviewEntry(f,cid,f.name)),true),epoch)
+                        }
+                    }
+                    queue.removeFirst()
+                    if(items.isNotEmpty()&&offset+items.size<page.count)queue.addFirst(cid+":"+(offset+items.size))
+                    prefs.edit().putString(signature,rootConfig).putString(key,queue.joinToString(",")).commit()
+                    checked++
+                    publish(MagnetIndexProgress("指定目录校验",done=checked,checked=checked,pending=queue.size))
+                }
+                return@withContext finish(latest.copy(stage=if(queue.isEmpty())"指定目录本轮校验完成" else "指定目录已保存断点",reason="生活事件接口尚未接入；使用分批目录校验"))
             }
             if(report.complete)index.markRebuilt(account)
             val final=MagnetIndexProgress(if(report.complete)action+"完成" else action+"结束（部分待核实）",
@@ -81,7 +125,7 @@ class MagnetIndexWorker @AssistedInject constructor(
         fun schedule(context:Context,immediate:Boolean=false,manualRebuild:Boolean=false,historyOnly:Boolean=false):Operation?{
             if(!MagnetIndex.get(context).enabled())return null
             val manager=WorkManager.getInstance(context)
-            manager.enqueueUniquePeriodicWork(PERIODIC,ExistingPeriodicWorkPolicy.KEEP,PeriodicWorkRequestBuilder<MagnetIndexWorker>(6,TimeUnit.HOURS).setInitialDelay(6,TimeUnit.HOURS).setConstraints(constraints()).build())
+            manager.enqueueUniquePeriodicWork(PERIODIC,ExistingPeriodicWorkPolicy.UPDATE,PeriodicWorkRequestBuilder<MagnetIndexWorker>(15,TimeUnit.MINUTES).setInitialDelay(15,TimeUnit.MINUTES).setConstraints(constraints()).build())
             return if(immediate)manager.enqueueUniqueWork(IMMEDIATE,ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<MagnetIndexWorker>().setInputData(workDataOf("manual_rebuild" to manualRebuild,"history_only" to historyOnly)).setConstraints(constraints()).build()) else null
         }
         fun cancelRebuild(context:Context)=WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE)
