@@ -17,6 +17,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.widget.FrameLayout;
 import android.view.View;
+import android.view.Surface;
+import android.view.TextureView;
+import android.os.SystemClock;
 import android.widget.TextView;
 
 import androidx.constraintlayout.widget.ConstraintLayout;
@@ -101,6 +104,78 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
     private FeedbackKind feedbackKind = FeedbackKind.SEEK;
     private int safeLeft, safeTop, safeRight, safeBottom;
     private boolean loadingDisabled;
+    private Runnable onRepairVideo;
+    private long renderGeneration;
+    private long lastTextureUpdateMs;
+
+    public void setOnRepairVideo(Runnable action) { onRepairVideo = action; }
+    public long getRenderGeneration() { return renderGeneration; }
+    public long getLastTextureUpdateMs() { return lastTextureUpdateMs; }
+    public boolean isTextureRender() {
+        return mTextureView != null && mTextureView.getShowView() instanceof TextureView;
+    }
+    public boolean hasValidVideoSurface() { return mSurface != null && mSurface.isValid(); }
+    public boolean isVideoRenderVisible() {
+        View render = mTextureView == null ? null : mTextureView.getShowView();
+        return render != null && render.isAttachedToWindow() && render.isShown()
+                && render.getAlpha() > 0f && render.getWidth() > 0 && render.getHeight() > 0
+                && mTextureViewContainer != null && mTextureViewContainer.isShown();
+    }
+    public boolean isVideoCoverVisible() {
+        return mThumbImageViewLayout != null && mThumbImageViewLayout.isShown()
+                && mThumbImageViewLayout.getAlpha() > 0f;
+    }
+
+    @Override public void onSurfaceAvailable(Surface surface) {
+        renderGeneration++;
+        lastTextureUpdateMs = 0L;
+        super.onSurfaceAvailable(surface);
+    }
+
+    @Override public boolean onSurfaceDestroyed(Surface surface) {
+        // A late destruction callback from the previous render view must not detach the new output.
+        if (mSurface != null && mSurface != surface) {
+            releaseSurface(surface);
+            return true;
+        }
+        renderGeneration++;
+        lastTextureUpdateMs = 0L;
+        mSurface = null;
+        if (!isCurrentMediaListener()) {
+            releaseSurface(surface);
+            return true;
+        }
+        return super.onSurfaceDestroyed(surface);
+    }
+
+    @Override public void onSurfaceUpdated(Surface surface) {
+        if (surface != mSurface) return;
+        lastTextureUpdateMs = SystemClock.elapsedRealtime();
+        super.onSurfaceUpdated(surface);
+    }
+
+    /** Keep GSY as the sole owner of the render target; do not replace ExoPlayer or its source. */
+    public boolean repairVideoSurface(boolean recreate) {
+        if (!isAttachedToWindow() || !isCurrentMediaListener() || !mHadPlay
+                || mTextureViewContainer == null) return false;
+        if (mThumbImageViewLayout != null) mThumbImageViewLayout.setVisibility(INVISIBLE);
+        mTextureViewContainer.setVisibility(VISIBLE);
+        mTextureViewContainer.setAlpha(1f);
+        if (recreate || !hasValidVideoSurface() || mTextureView == null
+                || mTextureView.getShowView() == null) {
+            // GSY's addTextureView replaces the render child and delivers the new surface callback.
+            addTextureView();
+            if (mTextureView != null) mTextureView.onResume();
+        } else {
+            View render = mTextureView.getShowView();
+            render.setVisibility(VISIBLE);
+            render.setAlpha(1f);
+            setDisplay(mSurface);
+        }
+        applyEffectiveRotation();
+        mTextureViewContainer.requestLayout();
+        return true;
+    }
     private final Runnable revealLoading = () -> {
         if (!loadingDisabled && mLoadingProgressBar != null &&
                 (mCurrentState == CURRENT_STATE_PREPAREING || mCurrentState == CURRENT_STATE_PLAYING_BUFFERING_START)) {
@@ -366,6 +441,11 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
 
     @Override protected void resolveUIState(int state) {
         super.resolveUIState(state);
+        // Never let the opaque thumbnail hide an already prepared video.
+        if ((state == CURRENT_STATE_PLAYING || state == CURRENT_STATE_PLAYING_BUFFERING_START
+                || state == CURRENT_STATE_PAUSE) && mThumbImageViewLayout != null) {
+            mThumbImageViewLayout.setVisibility(INVISIBLE);
+        }
         // A brief seek-related buffer should not flash the spinner or the full controls.
         if (isOngoingPlayback() && !controlsWanted) super.hideAllWidget();
         syncTransportButton();
@@ -529,6 +609,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
         menu.add(0, 4, 3, "媒体信息");
         menu.add(0, 5, 4, starLabel).setEnabled(star != null && star.isEnabled());
         menu.add(0, 6, 5, "移除").setEnabled(discard != null && discard.isEnabled());
+        menu.add(0, 8, 6, "修复视频画面").setEnabled(onRepairVideo != null && mHadPlay);
         if (timeTextView != null && batteryTextView != null)
             menu.add(0, 7, 6, timeTextView.getText() + "  " + batteryTextView.getText()).setEnabled(false);
         popup.setOnMenuItemClickListener(item -> {
@@ -539,6 +620,7 @@ public class MyGSYVideoPlayer extends StandardGSYVideoPlayer {
                 case 4: openDrawer(DrawerType.MEDIA_INFO, "媒体信息"); break;
                 case 5: if (star != null && star.isEnabled()) star.performClick(); break;
                 case 6: if (discard != null && discard.isEnabled()) discard.performClick(); break;
+                case 8: if (onRepairVideo != null) onRepairVideo.run(); break;
                 default: return false;
             }
             return true;

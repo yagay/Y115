@@ -45,6 +45,7 @@ import com.shuyu.gsyvideoplayer.player.PlayerFactory
 import github.zerorooot.nap511.R
 import github.zerorooot.nap511.ui.activity.helper.ExoPlayerInitializer
 import github.zerorooot.nap511.ui.activity.helper.PlayerEngineBridge
+import github.zerorooot.nap511.ui.activity.helper.VideoRenderRecovery
 import github.zerorooot.nap511.y115.PlaybackArchivePolicy
 import github.zerorooot.nap511.y115.PlaybackArchiveDecision
 import github.zerorooot.nap511.y115.PlaybackStallMonitor
@@ -153,12 +154,13 @@ class VideoActivity : AppCompatActivity() {
     private var activeSnackbar: Snackbar? = null
     private var recoverySnackbar:Snackbar?=null
     private val stallMonitor=PlaybackStallMonitor()
+    private val renderRecovery=VideoRenderRecovery()
     private var monitoredEngine:ExoPlayer?=null
     private var monitoredSource:String?=null
     private var monitoredMode=PlaybackStallMonitor.Mode.IDLE
     private var lastHealthLog=0L
     private fun resetPlaybackMonitor(){
-        stallMonitor.reset();monitoredEngine=null;monitoredSource=null
+        stallMonitor.reset();renderRecovery.reset();monitoredEngine=null;monitoredSource=null
         monitoredMode=PlaybackStallMonitor.Mode.IDLE;lastHealthLog=0L
     }
     @OptIn(UnstableApi::class)
@@ -191,6 +193,11 @@ class VideoActivity : AppCompatActivity() {
             UnifiedLog.event("player","health_position_seconds",code=(position/1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             UnifiedLog.event("player","health_buffer_seconds",code=(player.totalBufferedDuration/1000).coerceIn(0,Int.MAX_VALUE.toLong()).toInt())
             frames?.let{UnifiedLog.event("player","health_rendered_frames",code=it)}
+        }
+        // Surface and first-frame health are independent of decoder counters and audio position.
+        if(renderRecovery.sample(videoPlayer,player,mode==PlaybackStallMonitor.Mode.PLAYING,now,frames)){
+            stallMonitor.reset()
+            return
         }
         val fault=stallMonitor.sample(now,mode,position,frames)?:return
         UnifiedLog.event("player","watchdog_"+fault.name.lowercase(java.util.Locale.ROOT))
@@ -302,6 +309,12 @@ class VideoActivity : AppCompatActivity() {
         // 3. 播放器控件绑定与底层内核 (ExoPlayer) 初始化
         // ----------------------------------------------------
         videoPlayer = findViewById(R.id.pre_video_player)
+        videoPlayer.setOnRepairVideo {
+            if (renderRecovery.manualRepair(videoPlayer)) {
+                stallMonitor.reset()
+                toastProvider.showToast("正在恢复视频画面")
+            } else toastProvider.showToast("视频尚未准备完成")
+        }
         // 根据 ViewModel 配置设置是否隐藏加载中的等待视图
         videoPlayer.setHideLoadingView(viewModel.hideLoading)
 
@@ -803,6 +816,7 @@ class VideoActivity : AppCompatActivity() {
         applyImmersivePlayback()
         val root=findViewById<View>(R.id.video_safe_root)
         root?.post{ViewCompat.requestApplyInsets(root)}
+        if (::videoPlayer.isInitialized) renderRecovery.geometryChanged()
     }
 
     override fun onPause() {
@@ -903,7 +917,10 @@ class VideoActivity : AppCompatActivity() {
         activeSnackbar = null
         captchaDialog?.dismiss()
         captchaDialog = null
-        if (::videoPlayer.isInitialized) videoPlayer.endTemporarySpeed()
+        if (::videoPlayer.isInitialized) {
+            videoPlayer.setOnRepairVideo(null)
+            videoPlayer.endTemporarySpeed()
+        }
         viewModel.stopMediaPrefetch()
         GSYVideoManager.releaseAllVideos()
         github.zerorooot.nap511.y115.PreviewUse.videoClosed()
