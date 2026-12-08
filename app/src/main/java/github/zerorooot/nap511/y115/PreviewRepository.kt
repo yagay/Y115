@@ -562,7 +562,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun prepareAutomatic(account:String,magnet:String,dest:String,
         maxPages:Int=MagnetRoutePolicy.DEFAULT_HISTORY_PAGES,
         onProgress:(Int,Int)->Unit={_,_->},force:Boolean=false,
-        resolvedName:String?=null,deleteOld:Boolean=false,beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
+        resolvedName:String?=null,deleteOld:Boolean=false,
+        redownloadChecks:MagnetRoutePolicy.RedownloadChecks=MagnetRoutePolicy.RedownloadChecks(),
+        beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(magnet)
         require(hash.isNotBlank()){"无效磁力"}
@@ -592,7 +594,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }
         val pending=store.pendingPlayed(account).any{p->previous.any{it.key==p.recordKey}}
         val matches=try{
-            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=if(force)1 else maxPages,requireComplete=previous.isNotEmpty()&&!force,includeFailed=force,allowShared=false)
+            val budget=if(force)redownloadChecks.preflightPages else maxPages
+            if(force&&budget==0)UnifiedLog.event("magnet","redownload_preflight_disabled")
+            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=budget,requireComplete=previous.isNotEmpty()&&!force,includeFailed=force,allowShared=false)
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){
             UnifiedLog.event("magnet","history_check_unconfirmed",error=e)
@@ -633,13 +637,13 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if(owned(old))store.markCompleted(old)
             }
         }
-        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty(),resolvedName=knownName,redownload=force,onProgress=onProgress,oldCleanupKeys=cleanupKeys)
+        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty(),resolvedName=knownName,redownload=force,onProgress=onProgress,oldCleanupKeys=cleanupKeys,duplicateCheckPages=redownloadChecks.duplicatePages)
         AutoCloudResult.Managed(record,true)
     }
     suspend fun prepare(account:String,magnet:String,dest:String):PreviewRecord=submitLock.withLock{
         prepareLocked(account,magnet,dest)
     }
-    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null,redownload:Boolean=false,onProgress:(Int,Int)->Unit={_,_->},oldCleanupKeys:List<String> = emptyList()):PreviewRecord {
+    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null,redownload:Boolean=false,onProgress:(Int,Int)->Unit={_,_->},oldCleanupKeys:List<String> = emptyList(),duplicateCheckPages:Int=0):PreviewRecord {
         val session=SessionGuard.capture(account)
         require(DirectoryScope.validId(dest)){"无效目标目录"}
         check(store.playedRoot(account)?.cid!=dest){"请勿把临时下载目标设置为已播放文件夹"}
@@ -679,9 +683,14 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         session.requireValid()
         if(redownload&&!result.first&&MagnetRoutePolicy.duplicateTaskError(result.second)){
             UnifiedLog.event("magnet","redownload_duplicate_detected")
+            if(duplicateCheckPages==0){
+                UnifiedLog.event("magnet","redownload_duplicate_check_disabled")
+                error("115提示任务已存在；重复任务自动检测已关闭，未查询或删除旧任务。请在离线任务中核实，或开启有限页数检测后重试。")
+            }
+            beforeMutation()
             // Only an explicit retry may clear an exact, terminal cloud task. Never clear the whole list.
             val duplicate=existingTasks(account,hash,activeFirst=true,onProgress=onProgress,
-                maxPages=MagnetRoutePolicy.MAX_HISTORY_PAGES,requireComplete=true,includeFailed=true)
+                maxPages=duplicateCheckPages,requireComplete=true,includeFailed=true,allowShared=false)
             session.requireValid()
             check(duplicate.isNotEmpty()){"115报告任务已存在，但无法确认旧任务；未删除任何记录"}
             check(duplicate.none{it.type==OfflineTaskType.DownloadingList}){"同一磁力正在下载，未取消旧任务"}

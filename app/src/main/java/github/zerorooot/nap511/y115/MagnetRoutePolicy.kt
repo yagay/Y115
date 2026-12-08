@@ -30,6 +30,10 @@ object MagnetRoutePolicy {
     const val DEFAULT_HISTORY_PAGES=3
     const val MAX_HISTORY_PAGES=200
     fun historyPageLimit(requested:Int)=requested.coerceIn(0,MAX_HISTORY_PAGES)
+    data class RedownloadChecks(val preflight:Boolean=false,val duplicate:Boolean=false,val pages:Int=0){
+        val preflightPages:Int get()=if(preflight)historyPageLimit(pages)else 0
+        val duplicatePages:Int get()=if(duplicate)historyPageLimit(pages)else 0
+    }
     fun pageFinished(requested:Int,reported:Int,pageCount:Int,itemCount:Int):Boolean {
         check(requested>0&&itemCount>=0){"离线任务分页无效"}
         check(reported<=0||reported==requested){"服务器返回了不同的离线任务页"}

@@ -744,15 +744,18 @@ class MagnetActivity : ComponentActivity() {
     }
     private suspend fun submitRecovered(link:String,automatic:Boolean,force:Boolean,deleteOld:Boolean=false){
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        val checks=MagnetRoutePolicy.RedownloadChecks(cfg.redownloadPreflight,cfg.redownloadDuplicateCheck,cfg.redownloadHistoryPages)
         val budget=cfg.magnetHistoryPages
+        val displayBudget=if(force)maxOf(checks.preflightPages,checks.duplicatePages)else budget
         historyPages=budget;cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
+        if(force&&checks.preflightPages==0)message="已跳过重新下载历史检查，准备提交"
         if(!force&&openIndexed(MagnetIdentity.hash(link)))return
-        val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,deleteOld=deleteOld,
+        val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,deleteOld=deleteOld,redownloadChecks=checks,
             resolvedName=cachedTorrent?.takeIf{it.infoHash.equals(MagnetIdentity.hash(link),true)}?.torrentName,onProgress={page,total->
-            message="检查云任务 第 $page 页 / "+(if(total>0)minOf(total,budget)else budget)
+            message="检查云任务 第 $page 页 / "+(if(total>0)minOf(total,displayBudget)else displayBudget)+"（每类）"
         },beforeMutation={
             val latest=settings.settingUiStateFlow.first{it.isLoaded}
-            check(latest.cloudLayout()==cloudLayout&&latest.magnetHistoryPages==budget){"目录或历史检查设置已变更，请重新查询"}
+            check(latest.cloudLayout()==cloudLayout&&(if(force)MagnetRoutePolicy.RedownloadChecks(latest.redownloadPreflight,latest.redownloadDuplicateCheck,latest.redownloadHistoryPages)==checks else latest.magnetHistoryPages==budget)){"目录或历史检查设置已变更，请重新查询"}
             check(!automatic||latest.magnetAutoConfirm){"自动确认已关闭"}
             check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未提交"}
             message=if(deleteOld)"提交云下载；新任务完成后核实并清理旧临时文件" else "提交云下载；不会删除原有网盘文件"
@@ -1263,7 +1266,7 @@ class MagnetActivity : ComponentActivity() {
             AlertDialog(onDismissRequest={confirmRetry=null},
                 title={Text("完全重新下载？")},
                 text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                    Text("新建独立临时目录；若115拒绝重复任务，仅清除该Hash已结束的离线任务记录。可能再次消耗配额。")
+                    Text("新建独立临时目录。默认不检测旧云任务；若115拒绝重复任务，将按重新下载检测设置处理。关闭检测时不会自动删除旧任务。可能再次消耗配额。")
                     downloadLocations?.takeIf{locationHash==MagnetIdentity.hash(link)}?.let{report->
                         if(report.locations.isNotEmpty())Text("已核实的位置：\n"+report.locations.take(3).joinToString("\n"){it.path},style=MaterialTheme.typography.bodySmall)
                         else Text("尚未核实旧文件位置。",style=MaterialTheme.typography.bodySmall)

@@ -107,6 +107,14 @@ fun LazyListScope.downloadAria2PreferenceItems(
             }}
         )
     }
+    item { SwitchPreferenceItem(title="重新下载前检测云任务",summary="默认关闭：跳过历史扫描，直接提交新任务",
+        checked=uiState.redownloadPreflight,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_REDOWNLOAD_PREFLIGHT,it)}) }
+    item { SwitchPreferenceItem(title="重复任务自动检测",summary="默认关闭：115提示任务重复时停止，不自动查询或删除旧任务",
+        checked=uiState.redownloadDuplicateCheck,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_REDOWNLOAD_DUPLICATE_CHECK,it)}) }
+    item { EditTextPreferenceItem(title="重新下载最大检测页数",
+        summary=if(uiState.redownloadHistoryPages==0)"0页：两个重新下载检测均关闭" else "各类任务最多 ${uiState.redownloadHistoryPages} 页；仅对已开启的检测生效",
+        value=uiState.redownloadHistoryPages.toString(),label="0–200（0关闭，每类任务）",isNumber=true,
+        onValueSave={value->value.toIntOrNull()?.let{onSaveConfig(ConfigKeyUtil.Y115_REDOWNLOAD_HISTORY_PAGES,github.zerorooot.nap511.y115.MagnetRoutePolicy.historyPageLimit(it))}}) }
     item { PreferenceItem(title="本地传输任务",summary="上传、下载、断点恢复与任务管理",onClick={onActionClick("Y115Transfers")}) }
     item { PreferenceCategoryHeader("云端目录管理") }
     item { EditTextPreferenceItem(title="Y115专属目录",summary="/${uiState.magnetRootName}",value=uiState.magnetRootName,
