@@ -24,7 +24,7 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
     private val limit=prefs.getInt(key("pages"),20).coerceIn(1,100)
     private val interval=prefs.getInt(key("delay"),2).coerceIn(2,60)*1000L
     private val signature=config+"|"+recursive
-    private fun ready(){
+    private suspend fun ready(){
         session.requireValid()
         check(prefs.getString("scope_"+account,"")==config){"同步范围已修改"}
         check(prefs.getBoolean(key("recursive"),true)==recursive){"子目录设置已修改"}
@@ -82,7 +82,7 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
                 seen.remove(cid);queue.addLast(cid+":0")
             }
         }
-        fun checkpoint(){
+        suspend fun checkpoint(){
             ready()
             check(prefs.edit().putString(key("signature"),signature).putString(key("parents"),parents.toString())
                 .putString(key("queue"),queue.joinToString(",")).putStringSet(key("seen"),seen.toSet())
