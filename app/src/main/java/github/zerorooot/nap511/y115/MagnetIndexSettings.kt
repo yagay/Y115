@@ -41,6 +41,8 @@ fun MagnetIndexSettings(){
     var last by remember{mutableStateOf<MagnetIndex.RebuildOutcome?>(null)}
     val scope=rememberCoroutineScope()
     val account=UserSessionManager.uid
+    var scopedAuto by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_auto_"+account,true))}
+    var scopedRepair by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_repair_"+account,true))}
     var syncRoots by remember(account){mutableStateOf(historyPrefs.getString("scope_"+account,"").orEmpty())}
     var preferLocal by remember(account){mutableStateOf(index.preferLocalHistory(account))}
     var autoCloud by remember(account){mutableStateOf(historyPrefs.getBoolean("auto_"+account,false))}
@@ -127,6 +129,20 @@ fun MagnetIndexSettings(){
                 note="同步范围已保存"
             }
         }){Text("保存同步目录")}
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("自动同步指定目录（15分钟）",Modifier.weight(1f))
+            Switch(scopedAuto,{scopedAuto=it;historyPrefs.edit().putBoolean("scope_auto_"+account,it).apply()},enabled=!busy)
+        }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("自动恢复已知 FileID 的磁力关联",Modifier.weight(1f))
+            Switch(scopedRepair,{scopedRepair=it;historyPrefs.edit().putBoolean("scope_repair_"+account,it).apply()},enabled=!busy)
+        }
+        Text("包含子目录 · 永久保留磁力历史 · 每轮最多20页 · 请求间隔2秒",style=MaterialTheme.typography.bodySmall)
+        Text("生活事件增量同步尚未接入，目前使用分批目录校验。",style=MaterialTheme.typography.bodySmall)
+        TextButton(enabled=!busy&&account.isNotBlank(),onClick={
+            historyPrefs.edit().remove("scope_queue_"+account).remove("scope_seen_"+account).remove("scope_signature_"+account).apply()
+            note="扫描断点已重置，永久磁力历史不受影响"
+        }){Text("重置扫描断点")}
         Text("设置指定目录后，旧版无范围目录核实将被停用，历史同步仍可使用。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("允许 YProjectJAV / YJavDB 读取资源 Hash",Modifier.weight(1f))
