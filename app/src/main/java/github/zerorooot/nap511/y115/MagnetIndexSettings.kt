@@ -41,6 +41,7 @@ fun MagnetIndexSettings(){
     var last by remember{mutableStateOf<MagnetIndex.RebuildOutcome?>(null)}
     val scope=rememberCoroutineScope()
     val account=UserSessionManager.uid
+    var syncRoots by remember(account){mutableStateOf(historyPrefs.getString("scope_"+account,"").orEmpty())}
     var preferLocal by remember(account){mutableStateOf(index.preferLocalHistory(account))}
     var autoCloud by remember(account){mutableStateOf(historyPrefs.getBoolean("auto_"+account,false))}
     suspend fun refreshCloudCounts(){
@@ -117,6 +118,16 @@ fun MagnetIndexSettings(){
         if(cloudNote.isNotBlank())Text(cloudNote,style=MaterialTheme.typography.bodySmall)
         HorizontalDivider()
         Text("115 磁力索引联动",style=MaterialTheme.typography.titleMedium)
+        OutlinedTextField(value=syncRoots,onValueChange={syncRoots=it},label={Text("同步根目录 CID（逗号分隔）")},modifier=Modifier.fillMaxWidth(),enabled=!busy)
+        TextButton(enabled=account.isNotBlank()&&!busy,onClick={
+            val roots=syncRoots.split(Regex("[,，\\s]+")).filter{it.isNotBlank()}.distinct()
+            if(roots.any{!DirectoryScope.validId(it)||it=="0"})note="请输入有效的非根目录 CID"
+            else {
+                historyPrefs.edit().putString("scope_"+account,roots.joinToString(",")).apply()
+                note="同步范围已保存"
+            }
+        }){Text("保存同步目录")}
+        Text("设置指定目录后，旧版无范围目录核实将被停用，历史同步仍可使用。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("允许 YProjectJAV / YJavDB 读取资源 Hash",Modifier.weight(1f))
             Switch(checked=enabled,onCheckedChange={value->
