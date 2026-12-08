@@ -47,17 +47,19 @@ class MagnetIndexWorker @AssistedInject constructor(
             }
             val service=PreviewRepository(repo,PreviewStore(applicationContext)).apply{layout=state.cloudLayout()}
             index.markAttempted(account)
+            val scoped=applicationContext.getSharedPreferences("y115_cloud_history_settings",0)
+                .getString("scope_"+account,"").orEmpty().isNotBlank()
             val historyBudget=IndexScanPolicy.historyBudget(manualRebuild||historyOnly,state.magnetHistoryPages)
             index.migrateCompletedPreviews(account)
             val report=withContext(DirectoryBudget(if(manualRebuild)100 else 24)){
-                if(manualRebuild)service.rebuildMagnetIndex(account,historyBudget,1,completionPages=historyBudget){publish(it)}
+                if(manualRebuild&&!scoped)service.rebuildMagnetIndex(account,historyBudget,1,completionPages=historyBudget){publish(it)}
                 else service.syncMagnetHistory(account,if(historyOnly)historyBudget else 1,
-                    incremental=!historyOnly&&index.incrementalEnabled()){publish(it)}
+                    incremental=!scoped&&!historyOnly&&index.incrementalEnabled()){publish(it)}
             }
             if(report.complete)index.markRebuilt(account)
             val final=MagnetIndexProgress(if(report.complete)action+"完成" else action+"结束（部分待核实）",
                 checked=report.checked,unresolved=report.unresolved,errors=report.errors,
-                verified=index.verifiedCount(account),reason=report.reason)
+                verified=index.verifiedCount(account),reason=if(scoped)listOf(report.reason,"指定目录模式：旧版无范围核实已停用").filter{it.isNotBlank()}.joinToString("；") else report.reason)
             UnifiedLog.event("magnet_index",if(report.complete)"rebuild_complete" else "rebuild_partial",code=final.verified)
             finish(final)
         }catch(e:CancellationException){throw e}
