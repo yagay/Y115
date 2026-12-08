@@ -33,7 +33,6 @@ fun MagnetIndexSettings(){
     var cloudNote by remember{mutableStateOf("")}
 
     var javDbBridge by remember { mutableStateOf(index.javDbBridgeEnabled()) }
-    var incremental by remember{mutableStateOf(index.incrementalEnabled())}
     var count by remember{mutableIntStateOf(0)}
     var historyCount by remember{mutableIntStateOf(0)}
     var note by remember{mutableStateOf("")}
@@ -43,6 +42,11 @@ fun MagnetIndexSettings(){
     val account=UserSessionManager.uid
     var scopedAuto by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_auto_"+account,true))}
     var scopedRepair by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_repair_"+account,true))}
+    var recursive by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_recursive_"+account,true))}
+    var lifeEvents by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_events_"+account,true))}
+    var minutes by remember(account){mutableStateOf(historyPrefs.getInt("scope_minutes_"+account,15).toString())}
+    var pages by remember(account){mutableStateOf(historyPrefs.getInt("scope_pages_"+account,20).toString())}
+    var delaySeconds by remember(account){mutableStateOf(historyPrefs.getInt("scope_delay_"+account,2).toString())}
     var syncRoots by remember(account){mutableStateOf(historyPrefs.getString("scope_"+account,"").orEmpty())}
     var preferLocal by remember(account){mutableStateOf(index.preferLocalHistory(account))}
     var autoCloud by remember(account){mutableStateOf(historyPrefs.getBoolean("auto_"+account,false))}
@@ -130,20 +134,39 @@ fun MagnetIndexSettings(){
             }
         }){Text("保存同步目录")}
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("自动同步指定目录（15分钟）",Modifier.weight(1f))
+            Text("自动同步指定目录",Modifier.weight(1f))
             Switch(scopedAuto,{scopedAuto=it;historyPrefs.edit().putBoolean("scope_auto_"+account,it).apply()},enabled=!busy)
         }
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("自动恢复已知 FileID 的磁力关联",Modifier.weight(1f))
+            Text("自动修复磁力与 CID 关联",Modifier.weight(1f))
             Switch(scopedRepair,{scopedRepair=it;historyPrefs.edit().putBoolean("scope_repair_"+account,it).apply()},enabled=!busy)
         }
-        Text("包含子目录 · 永久保留磁力历史 · 每轮最多20页 · 请求间隔2秒",style=MaterialTheme.typography.bodySmall)
-        Text("生活事件增量同步尚未接入，目前使用分批目录校验。",style=MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("包含子目录",Modifier.weight(1f))
+            Switch(recursive,{recursive=it;historyPrefs.edit().putBoolean("scope_recursive_"+account,it).apply()},enabled=!busy)
+        }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("生活事件增量同步",Modifier.weight(1f))
+            Switch(lifeEvents,{lifeEvents=it;historyPrefs.edit().putBoolean("scope_events_"+account,it).apply()},enabled=!busy)
+        }
+        OutlinedTextField(minutes,{minutes=it},label={Text("同步间隔（15–1440分钟）")},enabled=!busy,singleLine=true)
+        OutlinedTextField(pages,{pages=it},label={Text("每轮目录请求上限（1–100）")},enabled=!busy,singleLine=true)
+        OutlinedTextField(delaySeconds,{delaySeconds=it},label={Text("目录请求间隔（2–60秒）")},enabled=!busy,singleLine=true)
         TextButton(enabled=!busy&&account.isNotBlank(),onClick={
-            historyPrefs.edit().remove("scope_queue_"+account).remove("scope_seen_"+account).remove("scope_signature_"+account).apply()
+            val m=minutes.toIntOrNull();val p=pages.toIntOrNull();val d=delaySeconds.toIntOrNull()
+            if(m==null||m !in 15..1440||p==null||p !in 1..100||d==null||d !in 2..60)note="同步参数超出范围"
+            else {
+                historyPrefs.edit().putInt("scope_minutes_"+account,m).putInt("scope_pages_"+account,p).putInt("scope_delay_"+account,d).apply()
+                MagnetIndexWorker.schedule(context)
+                note="同步参数已保存"
+            }
+        }){Text("保存同步参数")}
+        Text("保留移出目录的永久磁力历史：开启 · 断点续扫：开启 · 每日范围内补偿校验 · 生活事件请求至少间隔6秒",style=MaterialTheme.typography.bodySmall)
+        TextButton(enabled=!busy&&account.isNotBlank(),onClick={
+            historyPrefs.edit().remove("scope_queue_"+account).remove("scope_seen_"+account).remove("scope_signature_"+account).remove("scope_cursor_"+account).remove("scope_parents_"+account).remove("scope_full_"+account).remove("scope_page_ids_"+account).apply()
             note="扫描断点已重置，永久磁力历史不受影响"
         }){Text("重置扫描断点")}
-        Text("设置指定目录后，旧版无范围目录核实将被停用，历史同步仍可使用。",style=MaterialTheme.typography.bodySmall)
+        Text("未配置根目录时，仅同步历史，不扫描任何网盘目录。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("允许 YProjectJAV / YJavDB 读取资源 Hash",Modifier.weight(1f))
             Switch(checked=enabled,onCheckedChange={value->
@@ -161,11 +184,7 @@ fun MagnetIndexSettings(){
             })
         }
         Text("永久历史标记不需要目录扫描。默认后台只读取一页完成任务；实时索引24小时过期。",style=MaterialTheme.typography.bodySmall)
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Text("增量核实目录（可选）",Modifier.weight(1f))
-            Switch(incremental,{incremental=it;index.setIncrementalEnabled(it)},enabled=enabled)
-        }
-        Text("开启后每次最多核实5个变化任务；后台24次目录请求上限，手动核实100次，遇405/429/503暂停。",style=MaterialTheme.typography.bodySmall)
+        Text("遇405/429/503暂停，保留已保存的同步断点。",style=MaterialTheme.typography.bodySmall)
         Text("当前已核实："+(if(running&&taskProgress!=null&&taskProgress.stage.isNotBlank())taskProgress.verified else count)+" 条磁力",
             style=MaterialTheme.typography.titleSmall)
         Text("永久历史索引：$historyCount 条磁力",style=MaterialTheme.typography.titleSmall)
