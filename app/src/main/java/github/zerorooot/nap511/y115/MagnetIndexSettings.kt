@@ -1,6 +1,10 @@
 package github.zerorooot.nap511.y115
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import github.zerorooot.nap511.data.model.FileBean
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,6 +51,12 @@ fun MagnetIndexSettings(){
     var minutes by remember(account){mutableStateOf(historyPrefs.getInt("scope_minutes_"+account,15).toString())}
     var pages by remember(account){mutableStateOf(historyPrefs.getInt("scope_pages_"+account,20).toString())}
     var delaySeconds by remember(account){mutableStateOf(historyPrefs.getInt("scope_delay_"+account,2).toString())}
+    var pickerOpen by remember(account){mutableStateOf(false)}
+    var advancedRoots by remember(account){mutableStateOf(false)}
+    var folderNames by remember(account){mutableStateOf(runCatching{
+        val json=org.json.JSONObject(historyPrefs.getString("scope_names_"+account,"{}").orEmpty())
+        json.keys().asSequence().associateWith{json.getString(it)}
+    }.getOrDefault(emptyMap<String,String>()))}
     var syncRoots by remember(account){mutableStateOf(historyPrefs.getString("scope_"+account,"").orEmpty())}
     var preferLocal by remember(account){mutableStateOf(index.preferLocalHistory(account))}
     var autoCloud by remember(account){mutableStateOf(historyPrefs.getBoolean("auto_"+account,false))}
@@ -124,15 +134,53 @@ fun MagnetIndexSettings(){
         if(cloudNote.isNotBlank())Text(cloudNote,style=MaterialTheme.typography.bodySmall)
         HorizontalDivider()
         Text("115 磁力索引联动",style=MaterialTheme.typography.titleMedium)
-        OutlinedTextField(value=syncRoots,onValueChange={syncRoots=it},label={Text("同步根目录 CID（逗号分隔）")},modifier=Modifier.fillMaxWidth(),enabled=!busy)
-        TextButton(enabled=account.isNotBlank()&&!busy,onClick={
-            val roots=syncRoots.split(Regex("[,，\\s]+")).filter{it.isNotBlank()}.distinct()
-            if(roots.any{!DirectoryScope.validId(it)||it=="0"})note="请输入有效的非根目录 CID"
-            else {
-                historyPrefs.edit().putString("scope_"+account,roots.joinToString(",")).apply()
-                note="同步范围已保存"
+        val savedRoots=historyPrefs.getString("scope_"+account,"").orEmpty().split(",").filter{DirectoryScope.validId(it)&&it!="0"}.distinct()
+        Text("同步根目录（${savedRoots.size}）",style=MaterialTheme.typography.titleSmall)
+        if(savedRoots.isEmpty())Text("尚未选择文件夹",style=MaterialTheme.typography.bodySmall)
+        savedRoots.forEach{cid->
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text(folderNames[cid]?: "目录 $cid")
+                    Text("CID: $cid",style=MaterialTheme.typography.bodySmall)
+                }
+                TextButton(enabled=!busy,onClick={
+                    val remaining=savedRoots.filter{it!=cid}
+                    folderNames=folderNames.filterKeys{it in remaining}
+                    syncRoots=remaining.joinToString(",")
+                    historyPrefs.edit().putString("scope_"+account,syncRoots)
+                        .putString("scope_names_"+account,org.json.JSONObject(folderNames).toString()).apply()
+                    note="同步范围已更新"
+                }){Text("移除")}
             }
-        }){Text("保存同步目录")}
+        }
+        Button(enabled=!busy&&account.isNotBlank(),onClick={pickerOpen=true}){Text("选择网盘文件夹")}
+        TextButton(enabled=!busy,onClick={advancedRoots=!advancedRoots}){Text(if(advancedRoots)"收起手动 CID" else "手动输入 CID（高级）")}
+        if(advancedRoots){
+            OutlinedTextField(value=syncRoots,onValueChange={syncRoots=it},label={Text("同步根目录 CID（逗号分隔）")},modifier=Modifier.fillMaxWidth(),enabled=!busy)
+            TextButton(enabled=account.isNotBlank()&&!busy,onClick={
+                val roots=syncRoots.split(Regex("[,，\\s]+")).filter{it.isNotBlank()}.distinct()
+                if(roots.any{!DirectoryScope.validId(it)||it=="0"})note="请输入有效的非根目录 CID"
+                else {
+                    syncRoots=roots.joinToString(",")
+                    folderNames=folderNames.filterKeys{it in roots}
+                    historyPrefs.edit().putString("scope_"+account,syncRoots)
+                        .putString("scope_names_"+account,org.json.JSONObject(folderNames).toString()).apply()
+                    note="同步范围已保存"
+                }
+            }){Text("保存同步目录")}
+        }
+        if(pickerOpen){
+            ScopedRootPicker(account,savedRoots.associateWith{folderNames[it]?: "目录 $it"},onDismiss={pickerOpen=false},
+                onSave={chosen->
+                    folderNames=chosen.toMap()
+                    syncRoots=chosen.keys.joinToString(",")
+                    historyPrefs.edit().putString("scope_"+account,syncRoots)
+                        .putString("scope_names_"+account,org.json.JSONObject(folderNames).toString()).apply()
+                    pickerOpen=false
+                    note="已保存 ${chosen.size} 个同步目录"
+                    if(enabled&&chosen.isNotEmpty())scope.launch{enqueue(true)}
+                })
+        }
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("自动同步指定目录",Modifier.weight(1f))
             Switch(scopedAuto,{scopedAuto=it;historyPrefs.edit().putBoolean("scope_auto_"+account,it).apply()},enabled=!busy)
@@ -229,4 +277,84 @@ fun MagnetIndexSettings(){
         }
         if(note.isNotBlank())Text(note,style=MaterialTheme.typography.bodySmall)
     }
+}
+
+
+/** User-driven directory navigation; no recursive listing or file mutations. */
+@Composable
+private fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismiss:()->Unit,onSave:(Map<String,String>)->Unit){
+    val context=LocalContext.current.applicationContext
+    val selected=remember(account){mutableStateMapOf<String,String>().apply{putAll(initial)}}
+    var trail by remember(account){mutableStateOf(listOf("0" to "我的网盘"))}
+    val cid=trail.last().first
+    var entries by remember(account,cid){mutableStateOf(emptyList<FileBean>())}
+    var offset by remember(account,cid){mutableIntStateOf(0)}
+    var total by remember(account,cid){mutableIntStateOf(0)}
+    var more by remember(account,cid){mutableStateOf(false)}
+    var loading by remember(account,cid){mutableStateOf(true)}
+    var error by remember(account,cid){mutableStateOf("")}
+    var request by remember(account,cid){mutableIntStateOf(0)}
+    var retry by remember(account,cid){mutableIntStateOf(0)}
+    LaunchedEffect(account,cid,request,retry){
+        loading=true;error=""
+        try{
+            check(AccountRuntime.awaitReady()){"账号尚未准备好"}
+            val session=SessionGuard.capture(account)
+            session.requireValid()
+            val access=dagger.hilt.android.EntryPointAccessors.fromApplication(context,CategorySettingsAccess::class.java)
+            val page=withContext(Dispatchers.IO){access.categoryFileRepository().getFiles(cid=cid,limit=200,offset=request,fcMix=0)}
+            session.requireValid()
+            check(page.isSuccess&&DirectoryScope.matches(cid,page.cid,page.path.lastOrNull()?.cid)){"目录响应不一致"}
+            val folders=page.fileBeanList.filter{it.fileId.isBlank()&&DirectoryScope.childFolder(cid,it.categoryId,it.parentId)}
+            entries=((if(request==0)emptyList() else entries)+folders).distinctBy{it.categoryId}
+            offset=request+page.fileBeanList.size
+            total=page.count
+            more=page.fileBeanList.isNotEmpty()&&offset<total&&offset>request
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){error=if(DirectoryRequestGuard.stop(e))"目录接口暂时限流" else "读取目录失败："+LogSafety.errorType(e)}
+        finally{loading=false}
+    }
+    fun toggle(id:String,name:String){if(id in selected)selected.remove(id) else selected[id]=name}
+    AlertDialog(onDismissRequest=onDismiss,title={Text("选择同步文件夹（${selected.size}）")},
+        text={Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            Text(trail.joinToString(" / "){it.second},style=MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment=Alignment.CenterVertically){
+                TextButton(enabled=trail.size>1,onClick={trail=trail.dropLast(1)}){Text("上一级")}
+                if(cid!="0")TextButton(onClick={toggle(cid,trail.last().second)}){Text(if(cid in selected)"取消当前目录" else "选择当前目录")}
+            }
+            if(loading)LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
+            if(error.isNotBlank()){
+                Text(error,color=MaterialTheme.colorScheme.error)
+                TextButton(onClick={retry++},enabled=!loading){Text("重试")}
+            }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max=320.dp)){
+                items(entries,key={it.categoryId}){folder->
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(folder.categoryId in selected,{toggle(folder.categoryId,folder.name)})
+                        Column(Modifier.weight(1f).clickable{trail=trail+(folder.categoryId to folder.name)}.padding(vertical=12.dp)){
+                            Text(folder.name)
+                            Text("进入子目录",style=MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton(onClick={trail=trail+(folder.categoryId to folder.name)}){Text("进入")}
+                    }
+                    HorizontalDivider()
+                }
+                if(more)item{TextButton(enabled=!loading,onClick={request=offset}){Text("加载更多")}}
+            }
+            if(entries.isEmpty()&&!loading&&error.isBlank())Text("当前页没有子文件夹")
+            if(selected.isNotEmpty()){
+                Text("已选目录",style=MaterialTheme.typography.titleSmall)
+                LazyColumn(Modifier.heightIn(max=100.dp)){
+                    items(selected.entries.toList(),key={it.key}){item->
+                        Row(verticalAlignment=Alignment.CenterVertically){
+                            Text(item.value,Modifier.weight(1f))
+                            TextButton(onClick={selected.remove(item.key)}){Text("移除")}
+                        }
+                    }
+                }
+            }
+            Text("只读取你打开的目录；不会自动遍历整个网盘。",style=MaterialTheme.typography.bodySmall)
+        }},
+        confirmButton={TextButton(enabled=UserSessionManager.uid==account,onClick={onSave(selected.toMap())}){Text("保存选择")}},
+        dismissButton={TextButton(onClick=onDismiss){Text("取消")}})
 }
