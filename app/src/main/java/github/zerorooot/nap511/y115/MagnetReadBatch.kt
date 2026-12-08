@@ -13,8 +13,9 @@ import kotlinx.coroutines.sync.withLock
 /** Short-lived shared read-only cache for one worker run/account. Never use for mutation authorization. */
 class MagnetReadBatch(private val repo:FileRepository,private val account:String){
     private val session=SessionGuard.capture(account)
-    private val historyLock=Mutex()
-    private val folderLocks=Array(4){Mutex()}
+    private val signLock=Mutex()
+    private val historyLocks=Array(16){Mutex()}
+    private val folderLocks=Array(16){Mutex()}
     private val folderCache=android.util.LruCache<String,Timed<List<FileBean>>>(32)
     private val historyCache=android.util.LruCache<String,Timed<OfflineInfo>>(100)
     private data class Timed<T>(val value:T,val at:Long)
@@ -39,24 +40,30 @@ class MagnetReadBatch(private val repo:FileRepository,private val account:String
         return try{call().also{session.requireValid()}}catch(e:CancellationException){throw e}
         catch(e:Exception){observe(e);throw e}
     }
-    suspend fun page(type:OfflineTaskType,page:Int):OfflineInfo=historyLock.withLock{
-        session.requireValid()
+    private suspend fun historySign():String=signLock.withLock{
+        sign?.takeIf{now()-it.at<30000L}?.value?:read{repo.getOfflineSign().sign}.also{
+            check(it.isNotBlank()){"无法获取115签名"}
+            sign=Timed(it,now())
+        }
+    }
+    suspend fun page(type:OfflineTaskType,page:Int):OfflineInfo{
         val key=type.name+":"+page
+        val lock=historyLocks[(key.hashCode() and Int.MAX_VALUE)%historyLocks.size]
+        return lock.withLock{
+        session.requireValid()
         val ttl=if(type==OfflineTaskType.DownloadingList)10000L else 30000L
         historyCache.get(key)?.takeIf{now()-it.at<ttl}?.let{
             UnifiedLog.event("magnet_parallel","history_page_hit")
             return@withLock it.value
         }
-        val token=sign?.takeIf{now()-it.at<30000L}?.value?:read{repo.getOfflineSign().sign}.also{
-            check(it.isNotBlank()){"无法获取115签名"}
-            sign=Timed(it,now())
-        }
+        val token=historySign()
         val response=read{repo.getOfflineTaskList(account,token,page,type)}
         if(response.state){
             historyCache.put(key,Timed(response,now()))
-        }else sign=null
+        }else signLock.withLock{if(sign?.value==token)sign=null}
         UnifiedLog.event("magnet_parallel","history_page_fetch",code=page)
         response
+        }
     }
     suspend fun folder(cid:String,load:suspend ()->List<FileBean>):List<FileBean>{
         val lock=folderLocks[(cid.hashCode() and Int.MAX_VALUE)%folderLocks.size]

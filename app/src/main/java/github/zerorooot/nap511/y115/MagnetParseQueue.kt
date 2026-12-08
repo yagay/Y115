@@ -184,7 +184,7 @@ class MagnetParseWorker @AssistedInject constructor(
 ):CoroutineWorker(context,params){
     private val queue=MagnetParseQueue(applicationContext)
     private val store=PreviewStore(applicationContext)
-    override suspend fun doWork():Result=withContext(DirectoryBudget(48)){mutex.withLock{
+    override suspend fun doWork():Result=withContext(DirectoryBudget(48,parallelReads=true)){mutex.withLock{
         val account=inputData.getString("account").orEmpty()
         if(account.isBlank())return@withLock Result.success()
         if(!AccountRuntime.awaitReady())return@withLock Result.retry()
@@ -221,11 +221,11 @@ class MagnetParseWorker @AssistedInject constructor(
                     UnifiedLog.event("magnet_parallel","parse_batch",code=batch.size)
                     val parseStart=android.os.SystemClock.elapsedRealtime()
                     val deferred=mutableListOf<MagnetQueueItem>()
-                    for(chunk in batch.chunked(count)){
-                    val resolved=coroutineScope{
-                        chunk.map{item->async{
+                    suspend fun parseOne(item:MagnetQueueItem):MagnetQueueItem?{
                             val service=PreviewRepository(repo,store,readBatch).apply{layout=latest.cloudLayout()}
-                            try{
+                            val itemStart=android.os.SystemClock.elapsedRealtime()
+                            UnifiedLog.event("magnet_parallel","parse_item_start")
+                            return try{
                                 readBatch.awaitReady()
                                 val result=resolve(account,item,service,deferBatch=bulk)
                                 SessionGuard.capture(account).requireValid()
@@ -240,10 +240,36 @@ class MagnetParseWorker @AssistedInject constructor(
                                     queue.update(account,item.copy(state=MagnetQueueState.ACTION,detail="接口限流，请稍后检查",actionReason=MagnetActionReason.HISTORY_QUERY,localConflict=true))
                                 else queue.update(account,item.copy(state=MagnetQueueState.FAILED,detail="解析失败，请重试"))
                                 null
+                            }finally{
+                                UnifiedLog.event("magnet_parallel","parse_item_end",elapsed=android.os.SystemClock.elapsedRealtime()-itemStart)
                             }
-                        }}.awaitAll()
                     }
-                    deferred.addAll(resolved.filterNotNull())
+                    if(bulk){
+                        // Keep the batch submission boundary while running each preflight concurrently.
+                        for(chunk in batch.chunked(count)){
+                            val resolved=coroutineScope{chunk.map{item->async{parseOne(item)}}.awaitAll()}
+                            deferred.addAll(resolved.filterNotNull())
+                        }
+                    }else{
+                        // Each slot takes the next queued item immediately; a slow item cannot stall the other slots.
+                        coroutineScope{
+                            batch.mapIndexed{slot,initial->async{
+                                var item:MagnetQueueItem?=initial
+                                while(item!=null){
+                                    parseOne(item)
+                                    item=if(android.os.SystemClock.elapsedRealtime()-start<6*60*1000L&&
+                                        (!readBatch.throttled||slot==0)){
+                                        readBatch.awaitReady()
+                                        val live=settings.settingUiStateFlow.first{it.isLoaded}
+                                        if(live.uid==account&&live.magnetParallel==latest.magnetParallel&&
+                                            live.magnetHistoryPages==latest.magnetHistoryPages&&live.cloudLayout()==latest.cloudLayout()&&
+                                            live.magnetCloudFirst==latest.magnetCloudFirst&&live.magnetAutoConfirm==latest.magnetAutoConfirm&&
+                                            live.magnetBatch==latest.magnetBatch)
+                                            queue.claimBatch(account,1).firstOrNull() else null
+                                    }else null
+                                }
+                            }}.awaitAll()
+                        }
                     }
                     UnifiedLog.event("magnet_batch","preflight_done",code=deferred.size,elapsed=android.os.SystemClock.elapsedRealtime()-parseStart)
                     if(deferred.isNotEmpty()){
@@ -410,7 +436,10 @@ class MagnetParseWorker @AssistedInject constructor(
                     check(now.uid==account&&now.magnetAutoConfirm&&now.magnetCloudFirst&&now.cloudLayout()==cfg.cloudLayout()&&now.magnetHistoryPages==cfg.magnetHistoryPages){"自动下载设置已改变"}
                     SessionGuard.capture(account).requireValid()
                 })){
-                is AutoCloudResult.Managed->managed(item,result.record,service)
+                is AutoCloudResult.Managed->if(result.newlySubmitted)
+                    item.copy(state=MagnetQueueState.MANAGED,recordCid=result.record.cid,cloudTasks=null,
+                        detail="等待云端文件",completionKnown=false,progressPercent=null).named(storedName=result.record.magnetName)
+                    else managed(item,result.record,service)
                 is AutoCloudResult.Existing->cloud(item,result.tasks,service)
                 is AutoCloudResult.NeedsConfirmation->item.copy(state=MagnetQueueState.ACTION,detail=result.reason,localConflict=true,actionReason=result.category)
             }

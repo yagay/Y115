@@ -6,6 +6,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import retrofit2.HttpException
 import java.io.IOException
@@ -14,7 +16,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
 internal class DirectoryScanStopped(message:String):IOException(message)
-internal class DirectoryBudget(val limit:Int):AbstractCoroutineContextElement(Key){
+internal class DirectoryBudget(val limit:Int,val parallelReads:Boolean=false):AbstractCoroutineContextElement(Key){
     companion object Key:CoroutineContext.Key<DirectoryBudget>
     private val used=AtomicInteger()
     fun take(){
@@ -24,6 +26,8 @@ internal class DirectoryBudget(val limit:Int):AbstractCoroutineContextElement(Ke
 internal object DirectoryRequestGuard {
     private val lock=Any()
     private val background=Mutex()
+    private val backgroundStart=Mutex()
+    private val backgroundSlots=Semaphore(MagnetParallelPolicy.MAX)
     private val inFlight=mutableMapOf<List<Any?>,CompletableDeferred<FilesBean>>()
     private val foreground=AtomicInteger()
     @Volatile private var until=0L
@@ -65,13 +69,20 @@ internal object DirectoryRequestGuard {
             val result=if(budget==null){
                 foreground.incrementAndGet()
                 try{checkReady();load()}finally{foreground.decrementAndGet()}
-            }else background.withLock{
-                while(foreground.get()>0){checkReady();delay(200)}
-                checkReady()
-                budget.take()
-                delay(250)
-                checkReady()
-                load()
+            }else{
+                suspend fun pacedLoad():FilesBean=backgroundSlots.withPermit{
+                    // Pace starts globally, not the entire network round trip.
+                    backgroundStart.withLock{
+                        while(foreground.get()>0){checkReady();delay(200)}
+                        checkReady()
+                        budget.take()
+                        delay(250)
+                        checkReady()
+                    }
+                    load()
+                }
+                // Only explicitly opted-in magnet parsing can overlap background directory reads.
+                if(budget.parallelReads)pacedLoad() else background.withLock{pacedLoad()}
             }
             deferred.complete(result)
             return result

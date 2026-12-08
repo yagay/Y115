@@ -59,6 +59,28 @@ class MagnetRoutePolicyTest {
         assertEquals(8,MagnetRoutePolicy.historyPageLimit(8))
         assertEquals(200,MagnetRoutePolicy.historyPageLimit(1000))
     }
+    @Test fun redownloadChecksDefaultToNoNetworkHistory(){
+        val defaults=MagnetRoutePolicy.RedownloadChecks()
+        assertEquals(0,defaults.preflightPages)
+        assertEquals(0,defaults.duplicatePages)
+        val off=MagnetRoutePolicy.RedownloadChecks(false,false,200)
+        assertEquals(0,off.preflightPages)
+        assertEquals(0,off.duplicatePages)
+        val zero=MagnetRoutePolicy.RedownloadChecks(true,true,0)
+        assertEquals(0,zero.preflightPages)
+        assertEquals(0,zero.duplicatePages)
+    }
+    @Test fun redownloadChecksUseIndependentSwitchesAndBoundedPages(){
+        val pre=MagnetRoutePolicy.RedownloadChecks(true,false,4)
+        assertEquals(4,pre.preflightPages)
+        assertEquals(0,pre.duplicatePages)
+        val duplicate=MagnetRoutePolicy.RedownloadChecks(false,true,7)
+        assertEquals(0,duplicate.preflightPages)
+        assertEquals(7,duplicate.duplicatePages)
+        val limited=MagnetRoutePolicy.RedownloadChecks(true,true,1000)
+        assertEquals(200,limited.preflightPages)
+        assertEquals(200,limited.duplicatePages)
+    }
     @Test fun paginationEndsAtServerPage(){
         assertFalse(MagnetRoutePolicy.pageFinished(5,5,9,20))
         assertTrue(MagnetRoutePolicy.pageFinished(9,9,9,3))
