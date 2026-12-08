@@ -44,6 +44,9 @@ fun MagnetIndexSettings(){
     var last by remember{mutableStateOf<MagnetIndex.RebuildOutcome?>(null)}
     val scope=rememberCoroutineScope()
     val account=UserSessionManager.uid
+    var scopePaused by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_paused_"+account,false))}
+    var scopeResult by remember(account){mutableStateOf<MagnetIndexProgress?>(null)}
+    var scopeResultTime by remember(account){mutableLongStateOf(0L)}
     var scopedAuto by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_auto_"+account,true))}
     var scopedRepair by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_repair_"+account,true))}
     var recursive by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_recursive_"+account,true))}
@@ -100,10 +103,14 @@ fun MagnetIndexSettings(){
         val values=withContext(Dispatchers.IO){index.migrateCompletedPreviews(account);Triple(index.verifiedCount(account),index.lastOutcome(account),index.historyCount(account))}
         count=values.first;last=values.second;historyCount=values.third
     }
-    suspend fun enqueue(manualRebuild:Boolean=false,historyOnly:Boolean=false){
+    LaunchedEffect(account,manual,periodic){
+        scopeResult=runCatching{com.google.gson.Gson().fromJson(historyPrefs.getString("scope_result_"+account,null),MagnetIndexProgress::class.java)}.getOrNull()
+        scopeResultTime=historyPrefs.getLong("scope_result_time_"+account,0L)
+    }
+    suspend fun enqueue(manualRebuild:Boolean=false,historyOnly:Boolean=false,scopeOnly:Boolean=false,latestHistory:Boolean=false){
         submitting=true;note=""
         try{
-            withContext(Dispatchers.IO){MagnetIndexWorker.schedule(context,true,manualRebuild,historyOnly)?.result?.await()}
+            withContext(Dispatchers.IO){MagnetIndexWorker.schedule(context,true,manualRebuild,historyOnly,scopeOnly,latestHistory)?.result?.await()}
         }catch(e:CancellationException){throw e}
         catch(e:Exception){note="无法启动重建任务："+LogSafety.errorType(e)}
         finally{submitting=false}
@@ -178,9 +185,46 @@ fun MagnetIndexSettings(){
                         .putString("scope_names_"+account,org.json.JSONObject(folderNames).toString()).apply()
                     pickerOpen=false
                     note="已保存 ${chosen.size} 个同步目录"
-                    if(enabled&&chosen.isNotEmpty())scope.launch{enqueue(true)}
+                    // Saving the selection does not start a manual job; use the explicit sync button.
                 })
         }
+        HorizontalDivider()
+        Text("指定目录同步",style=MaterialTheme.typography.titleSmall)
+        val scopedLive=taskProgress?.takeIf{it.scoped&&running}
+        val displayedScope=scopedLive?:scopeResult
+        val remaining=historyPrefs.getString("scope_queue_"+account,"").orEmpty().split(",").count{it.isNotBlank()}
+        Text(when{
+            scopePaused->if(scopedLive!=null)"正在暂停，等待当前请求结束" else "已暂停（包括自动目录同步）"
+            scopedLive!=null->scopedLive.stage
+            displayedScope!=null->displayedScope.stage
+            else->"尚未开始手动同步"
+        },style=MaterialTheme.typography.bodyMedium)
+        if(scopedLive!=null){
+            if(scopedLive.total>0){
+                LinearProgressIndicator(progress={ (scopedLive.done.toFloat()/scopedLive.total).coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
+                Text("本轮请求：${scopedLive.done} / ${scopedLive.total}（请求预算，非全量百分比）",style=MaterialTheme.typography.bodySmall)
+            }else LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
+        }
+        displayedScope?.let{p->
+            if(p.current.isNotBlank())Text("当前目录："+p.current,style=MaterialTheme.typography.bodySmall)
+            Text("本轮已读取 ${p.done} 页 · 已完成目录 ${p.directories} 个 · 待处理 "+(if(scopedLive!=null&&p.pending>=0)p.pending else remaining)+" 个",style=MaterialTheme.typography.bodySmall)
+            Text("本轮已检查文件 ${p.files} 个 · 关联核实 ${p.recovered} 条 · 异常 ${p.errors} 次",style=MaterialTheme.typography.bodySmall)
+            if(p.reason.isNotBlank())Text(p.reason,style=MaterialTheme.typography.bodySmall)
+            if(scopedLive==null&&scopeResultTime>0)Text("最后更新："+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(scopeResultTime)),style=MaterialTheme.typography.bodySmall)
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Button(enabled=enabled&&!busy&&!cloudBusy&&savedRoots.isNotEmpty()&&account.isNotBlank(),onClick={
+                scopePaused=false
+                historyPrefs.edit().putBoolean("scope_paused_"+account,false).apply()
+                scope.launch{enqueue(scopeOnly=true)}
+            }){Text(if(remaining>0||scopePaused)"继续同步" else "立即手动同步")}
+            TextButton(enabled=scopedLive!=null&&!scopePaused,onClick={
+                scopePaused=true
+                historyPrefs.edit().putBoolean("scope_paused_"+account,true).apply()
+            }){Text("暂停")}
+        }
+        if(!enabled)Text("请先开启下方磁力索引联动。",style=MaterialTheme.typography.bodySmall)
+        Text("手动同步仅检查已选目录，不先读取云下载历史；每轮达到请求上限后保留断点。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("自动同步指定目录",Modifier.weight(1f))
             Switch(scopedAuto,{scopedAuto=it;historyPrefs.edit().putBoolean("scope_auto_"+account,it).apply()},enabled=!busy)
@@ -236,7 +280,7 @@ fun MagnetIndexSettings(){
         Text("当前已核实："+(if(running&&taskProgress!=null&&taskProgress.stage.isNotBlank())taskProgress.verified else count)+" 条磁力",
             style=MaterialTheme.typography.titleSmall)
         Text("永久历史索引：$historyCount 条磁力",style=MaterialTheme.typography.titleSmall)
-        if(enabled&&(busy||manualActive!=null)){
+        if(enabled&&(busy||manualActive!=null)&&taskProgress?.scoped!=true){
             val stage=when{
                 submitting->"正在提交索引任务"
                 running->taskProgress?.stage?.ifBlank{"正在启动扫描"}?:"正在启动扫描"
@@ -260,7 +304,7 @@ fun MagnetIndexSettings(){
         if(!busy&&enabled){
             val ended=manual.firstOrNull{it.state==WorkInfo.State.CANCELLED}
             if(last==null&&ended!=null)Text("手动重建已取消",style=MaterialTheme.typography.bodySmall)
-            last?.let{outcome->
+            last?.takeIf{!it.progress.stage.startsWith("指定目录")&&!it.progress.stage.startsWith("目录同步")&&!it.progress.stage.startsWith("本轮结束")}?.let{outcome->
                 val p=outcome.progress
                 Text(p.stage,style=MaterialTheme.typography.titleSmall)
                 Text("已核实磁力 ${p.verified} 条 · 目录 ${p.checked} 个 · 未匹配 ${p.unresolved} · 异常 ${p.errors}",style=MaterialTheme.typography.bodySmall)
@@ -270,9 +314,9 @@ fun MagnetIndexSettings(){
             if(last==null&&manual.any{it.state==WorkInfo.State.FAILED})Text("重建失败，请检查网络及账号后重试",color=MaterialTheme.colorScheme.error)
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(false)}}){Text("同步最新历史")}
+            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(latestHistory=true)}}){Text("同步最新历史")}
             TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(historyOnly=true)}}){Text("恢复历史")}
-            TextButton(enabled=enabled&&account.isNotBlank()&&!busy,onClick={scope.launch{enqueue(true)}}){Text("核实目录 / 继续")}
+
             if(manualActive!=null)TextButton(onClick={scope.launch{withContext(Dispatchers.IO){MagnetIndexWorker.cancelRebuild(context).result.await()};note="手动重建已取消"}}){Text("取消重建")}
         }
         if(note.isNotBlank())Text(note,style=MaterialTheme.typography.bodySmall)

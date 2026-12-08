@@ -11,6 +11,8 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+internal class ScopedSyncPaused:IOException("手动暂停指定目录同步")
+
 /** Account-scoped, read-only cloud reconciliation. Events are hints, never proof of a new hash. */
 internal class ScopedMagnetSync(private val context:Context, private val repo:FileRepository,
     private val index:MagnetIndex,private val account:String,private val config:String){
@@ -25,12 +27,16 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
     private val interval=prefs.getInt(key("delay"),2).coerceIn(2,60)*1000L
     private val signature=config+"|"+recursive
     private suspend fun ready(){
+        validateScope()
+        if(prefs.getBoolean(key("paused"),false))throw ScopedSyncPaused()
+        DirectoryRequestGuard.checkReady()
+        if(TransferGuard.active(context,account))throw DirectoryScanStopped("传输任务正在运行")
+    }
+    private fun validateScope(){
         session.requireValid()
         check(prefs.getString("scope_"+account,"")==config){"同步范围已修改"}
         check(prefs.getBoolean(key("recursive"),true)==recursive){"子目录设置已修改"}
         check(index.enabled()){"索引已关闭"}
-        DirectoryRequestGuard.checkReady()
-        if(TransferGuard.active(context,account))throw DirectoryScanStopped("传输任务正在运行")
     }
     private fun loadObject(name:String):JSONObject=JSONObject(prefs.getString(key(name),"{}")?: "{}")
     private fun inside(id:String,parents:JSONObject):Boolean{
@@ -59,7 +65,7 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
         return removed
     }
     suspend fun run(manual:Boolean,cookie:String,publish:suspend(MagnetIndexProgress)->Unit):MagnetIndexProgress{
-        if(!lock.tryLock())return MagnetIndexProgress("已有目录同步任务")
+        if(!lock.tryLock())return MagnetIndexProgress("已有目录同步任务",scoped=true)
         try{return reconcile(manual,cookie,publish)}finally{lock.unlock()}
     }
     private suspend fun reconcile(manual:Boolean,cookie:String,publish:suspend(MagnetIndexProgress)->Unit):MagnetIndexProgress{
@@ -83,7 +89,7 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
             }
         }
         suspend fun checkpoint(){
-            ready()
+            validateScope()
             check(prefs.edit().putString(key("signature"),signature).putString(key("parents"),parents.toString())
                 .putString(key("queue"),queue.joinToString(",")).putStringSet(key("seen"),seen.toSet())
                 .putLong(key("cursor"),cursor).putLong(key("full"),lastFull).commit()){"保存同步断点失败"}
@@ -91,9 +97,12 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
         if(queue.isEmpty()&&(manual||!same||lastFull==0L||System.currentTimeMillis()-lastFull>=86400000L)){
             seen.clear();roots.forEach{enqueue(it)};lastFull=System.currentTimeMillis()
         }
+        checkpoint()
+        publish(MagnetIndexProgress("准备同步指定目录",pending=queue.size,scoped=true,directories=seen.size))
         // Poll account events; only known in-scope parent IDs can enqueue directory reads.
         if(events&&System.currentTimeMillis()>=prefs.getLong(key("life_pause"),0L)){
             try{
+                publish(MagnetIndexProgress("读取生活事件",pending=queue.size,scoped=true,directories=seen.size))
                 val delta=readEvents(cookie,cursor)
                 ready()
                 for(event in delta.first.asReversed()){
@@ -119,6 +128,7 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
                 else {reason="事件数量超过单轮预算，使用范围内补偿校验";roots.forEach{enqueue(it)}}
                 checkpoint()
             }catch(e:CancellationException){throw e}
+            catch(e:ScopedSyncPaused){throw e}
             catch(e:DirectoryScanStopped){throw e}
             catch(e:Exception){
                 reason="生活事件读取失败，保留游标并补偿校验"
@@ -129,6 +139,10 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
         }else if(!events&&queue.isEmpty())roots.forEach{enqueue(it)}
         var checked=0
         var recovered=0
+        var scannedFiles=0
+        var currentLabel=""
+        fun status(stage:String)=MagnetIndexProgress(stage,done=checked,total=limit,checked=checked,pending=queue.size,
+            reason=reason,scoped=true,current=currentLabel,directories=seen.size,files=scannedFiles,recovered=recovered)
         val idsKey=key("page_ids")
         while(queue.isNotEmpty()&&checked<limit){
             ready()
@@ -136,7 +150,10 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
             val cid=item.substringBefore(':')
             val offset=item.substringAfter(':').toInt()
             if(!inside(cid,parents)){queue.removeFirst();checkpoint();continue}
+            currentLabel="CID $cid · 偏移 $offset"
+            publish(status("读取目录清单"))
             delay(interval)
+            ready()
             val page=kotlinx.coroutines.withContext(DirectoryBudget(1)){repo.getFiles(cid=cid,limit=200,offset=offset,fcMix=1)}
             ready()
             check(page.isSuccess&&DirectoryScope.matches(cid,page.cid,page.path.lastOrNull()?.cid)){"目录响应不一致"}
@@ -145,6 +162,7 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
                 index.invalidateIds(account,removed)
                 queue.removeAll{it.substringBefore(':') in removed};checkpoint();continue
             }
+            currentLabel=page.path.lastOrNull()?.name?.takeIf{it.isNotBlank()}?.let{"$it · CID $cid"}?:currentLabel
             val items=page.fileBeanList
             check(items.isNotEmpty()||offset>=page.count){"目录分页不完整"}
             val observed=if(offset==0)mutableSetOf<String>() else prefs.getStringSet(idsKey,emptySet()).orEmpty().toMutableSet()
@@ -158,6 +176,7 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
                     }
                 }else if(f.fileId.isNotBlank()&&DirectoryScope.fileBelongs(cid,f.parentId,f.categoryId)){
                     observed.add(f.fileId)
+                    scannedFiles++
                     if(!repair)continue
                     val direct=(known[f.fileId].orEmpty().map{it.infoHash}+index.reverseHashes(account,f.fileId,false,f.pickCode)).map{it.lowercase()}.distinct()
                     // Exact completed-resource CID; reject ambiguous history and shared destinations.
@@ -193,10 +212,10 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
                 prefs.edit().remove(idsKey).commit()
             }
             checked++;checkpoint()
-            publish(MagnetIndexProgress("指定目录增量校验",done=checked,checked=checked,pending=queue.size,reason="关联核实 $recovered 条"))
+            publish(status("指定目录校验"))
         }
         checkpoint()
-        return MagnetIndexProgress(if(queue.isEmpty())"指定目录同步完成" else "已保存目录同步断点",done=checked,checked=checked,pending=queue.size,reason=listOf("关联核实 $recovered 条",reason).filter{it.isNotBlank()}.joinToString("；"))
+        return status(if(queue.isEmpty())"指定目录同步完成" else "本轮结束，点击继续同步").copy(current="")
     }
     private data class Event(val id:Long,val type:Int,val file:String,val parent:String)
     private suspend fun readEvents(cookie:String,cursor:Long):Triple<List<Event>,Long,Boolean>{

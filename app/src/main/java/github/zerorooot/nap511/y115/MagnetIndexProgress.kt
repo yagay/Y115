@@ -13,16 +13,23 @@ data class MagnetIndexProgress(
     val errors:Int=0,
     val verified:Int=0,
     val reason:String="",
-    val pending:Int=-1
+    val pending:Int=-1,
+    val scoped:Boolean=false,
+    val current:String="",
+    val directories:Int=0,
+    val files:Int=0,
+    val recovered:Int=0
 ){
     fun data():Data=workDataOf("stage" to stage,"done" to done,"total" to total,
         "checked" to checked,"unresolved" to unresolved,"errors" to errors,
-        "verified" to verified,"reason" to reason,"pending" to pending)
+        "verified" to verified,"reason" to reason,"pending" to pending,"scoped" to scoped,"current" to current.take(240),
+        "directories" to directories,"files" to files,"recovered" to recovered)
     companion object{
         fun from(data:Data)=MagnetIndexProgress(data.getString("stage").orEmpty(),
             data.getInt("done",0),data.getInt("total",0),data.getInt("checked",0),
             data.getInt("unresolved",0),data.getInt("errors",0),data.getInt("verified",0),
-            data.getString("reason").orEmpty(),data.getInt("pending",-1))
+            data.getString("reason").orEmpty(),data.getInt("pending",-1),data.getBoolean("scoped",false),
+            data.getString("current").orEmpty(),data.getInt("directories",0),data.getInt("files",0),data.getInt("recovered",0))
     }
 }
 data class MagnetIndexReport(val checked:Int=0,val unresolved:Int=0,val errors:Int=0,val reason:String=""){
