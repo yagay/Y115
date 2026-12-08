@@ -68,6 +68,8 @@ class MagnetIndexWorker @AssistedInject constructor(
                 val session=SessionGuard.capture(account)
                 var checked=0
                 val known=index.cloudHistory(account,completedOnly=true).map{it.task}.groupBy{it.fileId}
+                val seenKey="scope_seen_"+account
+                val seen=if(saved.isBlank())mutableSetOf<String>() else prefs.getStringSet(seenKey,emptySet()).orEmpty().toMutableSet()
                 while(queue.isNotEmpty()&&checked<20){
                     session.requireValid()
                     check(prefs.getString("scope_"+account,"")==rootConfig){"同步范围已改变"}
@@ -86,15 +88,15 @@ class MagnetIndexWorker @AssistedInject constructor(
                     for(f in items){
                         if(f.fileId.isBlank()&&DirectoryScope.childFolder(cid,f.categoryId,f.parentId)){
                             val child=f.categoryId+":0"
-                            if(child !in queue)queue.addLast(child)
+                            if(f.categoryId !in seen&&child !in queue)queue.addLast(child)
                         }else if(f.fileId.isNotBlank()&&DirectoryScope.fileBelongs(cid,f.parentId,f.categoryId)){
                             val hashes=(known[f.fileId].orEmpty().map{it.infoHash}+index.reverseHashes(account,f.fileId,false,f.pickCode)).distinct()
                             for(hash in hashes)index.recordScan(account,hash,cid,PreviewScan(listOf(PreviewEntry(f,cid,f.name)),true),epoch)
                         }
                     }
                     queue.removeFirst()
-                    if(items.isNotEmpty()&&offset+items.size<page.count)queue.addFirst(cid+":"+(offset+items.size))
-                    prefs.edit().putString(signature,rootConfig).putString(key,queue.joinToString(",")).commit()
+                    if(items.isNotEmpty()&&offset+items.size<page.count)queue.addFirst(cid+":"+(offset+items.size)) else seen.add(cid)
+                    prefs.edit().putString(signature,rootConfig).putString(key,queue.joinToString(",")).putStringSet(seenKey,seen.toSet()).commit()
                     checked++
                     publish(MagnetIndexProgress("指定目录校验",done=checked,checked=checked,pending=queue.size))
                 }
