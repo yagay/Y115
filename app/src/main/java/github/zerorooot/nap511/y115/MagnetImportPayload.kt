@@ -31,6 +31,7 @@ internal object MagnetImportPayload{
             intent.putExtra(EXTRA,token)
         }finally{temp.delete()}
     }
+    fun hasStaged(context:Context,intent:Intent)=file(context,intent)?.isFile==true
     fun read(context:Context,intent:Intent):List<String>{
         val staged=file(context,intent)
         if(staged==null)return intent.getStringArrayListExtra("magnets").orEmpty()

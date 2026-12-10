@@ -127,7 +127,7 @@ class MagnetActivity : ComponentActivity() {
         videoOnly=options.videoOnly;minMiB=options.minMiB
         expectedSeedHash = savedInstanceState?.getString("expectedSeedHash").orEmpty()
         val initialLinks=MagnetImportPayload.read(this,intent)
-        input = if(externalMode&&initialLinks.isNotEmpty())initialLinks.joinToString("\n")
+        input = if(externalMode&&MagnetImportPayload.hasStaged(this,intent))initialLinks.joinToString("\n")
             else savedInstanceState?.getString("input") ?: initialLinks.joinToString("\n")
         autoInputArmed=!externalMode&&savedInstanceState==null&&input.isNotBlank()
         if (externalMode) message = "正在初始化磁力解析…"
@@ -159,8 +159,7 @@ class MagnetActivity : ComponentActivity() {
                 val incoming=(input.handleText()+pendingNewLinks).toList()
                 pendingNewLinks=emptyList();input=""
                 configReady=true
-                enqueueExternal(incoming,dest)
-                MagnetImportPayload.consume(this@MagnetActivity,intent)
+                if(enqueueExternal(incoming,dest))MagnetImportPayload.consume(this@MagnetActivity,intent)
             }
             message = when {
                 account.isBlank() || UserSessionManager.uid != account -> "请先在主界面登录115"
@@ -234,23 +233,27 @@ class MagnetActivity : ComponentActivity() {
         val additions=incoming.filter{MagnetIdentity.hash(it) !in existing}
         if(configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
             lifecycleScope.launch{
-                enqueueExternal(incoming,intent.getStringExtra("cid"))
-                MagnetImportPayload.consume(this@MagnetActivity,intent)
+                if(enqueueExternal(incoming,intent.getStringExtra("cid")))MagnetImportPayload.consume(this@MagnetActivity,intent)
             }
         }else if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{MagnetIdentity.hash(it)}
     }
-    private suspend fun enqueueExternal(links:List<String>,targetCid:String?=null){
+    private suspend fun enqueueExternal(links:List<String>,targetCid:String?=null):Boolean{
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
-        if(cfg.uid!=account||account.isBlank())return
+        if(cfg.uid!=account||account.isBlank()||UserSessionManager.uid!=account)return false
         val target=targetCid?.takeIf{DirectoryScope.validId(it)}?:cfg.defaultOfflineCid.ifBlank{"0"}
         val uid=account
-        val count=withContext(Dispatchers.IO){parseQueue.enqueue(uid,links,target,cfg.magnetAutoParse)}
+        val count=withContext(Dispatchers.IO){
+            SessionGuard.capture(uid).requireValid()
+            parseQueue.enqueue(uid,links,target,cfg.magnetAutoParse)
+        }
+        if(account!=uid||UserSessionManager.uid!=uid)return true
         refreshQueueView()
         if(selectedQueueId==null)message=if(count>0)"已加入 $count 条磁力任务" else "磁力任务列表"
         if(parseQueue.hasPending(account)||parseQueue.hasRefresh(account)){
             try{MagnetParseQueue.schedule(applicationContext,account)}
             catch(e:CancellationException){throw e}catch(e:Exception){message="队列已保存，后台调度失败，请重试";UnifiedLog.event("magnet_queue","schedule_failed",error=e)}
         }
+        return true
     }
     private fun backToTaskList(){
         if(overlayDetail&&MagnetFloatService.hasPermission(this)){
