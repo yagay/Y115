@@ -70,6 +70,7 @@ class ConfigKeyUtil {
         const val Y115_MAGNET_AUTO_PARSE = "y115MagnetAutoParse"
         const val Y115_MAGNET_CLOUD_FIRST = "y115MagnetCloudFirst"
         const val Y115_MAGNET_AUTO_CONFIRM = "y115MagnetAutoConfirm"
+        const val Y115_MAGNET_LTX_ONLY = "y115MagnetLtxOnly"
         const val Y115_MAGNET_HISTORY_PAGES = "y115MagnetHistoryPages"
         const val Y115_REDOWNLOAD_PREFLIGHT = "y115RedownloadPreflight"
         const val Y115_REDOWNLOAD_DUPLICATE_CHECK = "y115RedownloadDuplicateCheck"

@@ -259,6 +259,7 @@ class MagnetActivity : ComponentActivity() {
     }
     private fun openQueueItem(item:MagnetQueueItem){
         if(busy||item.pending)return
+        if(item.state==MagnetQueueState.SKIPPED){message=item.detail;return}
         if(item.state==MagnetQueueState.MANUAL||item.state==MagnetQueueState.FAILED){
             parseQueue.start(account,item.id);queueItems=parseQueue.items(account)
             lifecycleScope.launch{try{MagnetParseQueue.schedule(applicationContext,account)}catch(e:CancellationException){throw e}catch(e:Exception){message="后台调度失败，请重试"}}
@@ -588,6 +589,7 @@ class MagnetActivity : ComponentActivity() {
         cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
         message="正在查询已有资源"
         if(openIndexed(MagnetIdentity.hash(link)))return@runTask
+        if(!allowLtx(link,cfg.magnetLtxOnly))return@runTask
         UnifiedLog.event("magnet","route_cloud_first",code=if(cloudFirst)1 else 0)
         UnifiedLog.event("magnet","route_auto_confirm",code=if(autoConfirm)1 else 0)
         if(MagnetRoutePolicy.directCloud(cloudFirst,autoConfirm)){
@@ -642,7 +644,23 @@ class MagnetActivity : ComponentActivity() {
         message=if(candidate!=null)"已有任务记录，但文件目录无法读取；可查看网盘或重新下载" else "找到已有离线任务，无需重复提交"
         DiagnosticReport.event(this@MagnetActivity,"magnet","existing_task")
     }
+    private suspend fun allowLtx(link:String,enabled:Boolean,seed:github.zerorooot.nap511.data.model.TorrentFileBean?=null):Boolean{
+        if(!enabled)return true
+        message="正在验证 LTX 元数据"
+        val decision=MagnetLtxGate.evaluate(this,repo,account,link,seed)
+        if(decision==LtxDecision.ALLOW)return true
+        val hash=MagnetIdentity.hash(link)
+        parseQueue.items(account).firstOrNull{it.hash==hash&&!it.waitingCloud&&!it.pending}?.let{item->
+            parseQueue.update(account,item.copy(state=MagnetQueueState.SKIPPED,detail=decision.message,actionReason=null),expected=item)
+            queueItems=parseQueue.items(account)
+        }
+        unresolvedLink=null;retryLink=null;confirmCloud=null;confirmRetry=null;cachedTorrent=null;localMetadata=null
+        message=decision.message
+        return false
+    }
     private suspend fun runDirectCloud(link:String){
+        val ltxOnly=settings.settingUiStateFlow.first{it.isLoaded}.magnetLtxOnly
+        if(!allowLtx(link,ltxOnly))return
         UnifiedLog.event("magnet","direct_cloud_start")
         val budget=historyPages
         message=if(budget==0)"已关闭历史检查，准备自动云下载" else "正在检查已有云任务，完成后自动下载并过滤"
@@ -653,7 +671,7 @@ class MagnetActivity : ComponentActivity() {
             },beforeMutation={
                 val cfg=settings.settingUiStateFlow.first{it.isLoaded}
                 check(cfg.magnetCloudFirst&&cfg.magnetAutoConfirm){"自动云下载已关闭，未提交"}
-                check(cfg.magnetHistoryPages==budget&&cfg.cloudLayout()==cloudLayout){"历史检查或目录设置已变更，请重新解析"}
+                check(cfg.magnetHistoryPages==budget&&cfg.cloudLayout()==cloudLayout&&cfg.magnetLtxOnly==ltxOnly){"历史检查、LTX 过滤或目录设置已变更，请重新解析"}
                 check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未自动提交"}
                 if(!mutationAnnounced){
                     UnifiedLog.event("magnet","auto_cloud_confirm")
@@ -725,12 +743,15 @@ class MagnetActivity : ComponentActivity() {
         record=null;existingResource=null;indexedHash=null;entries=emptyList();selected=emptySet();overrides.clear()
         cloudState=null;activeScanIncomplete=false;updateRecords()
     }
-    private fun submitCachedTorrent(hash:String,path:String,wanted:String) = runTask {
+    private fun submitCachedTorrent(hash:String,path:String,wanted:String,bean:github.zerorooot.nap511.data.model.TorrentFileBean) = runTask {
+        val ltxOnly=settings.settingUiStateFlow.first{it.isLoaded}.magnetLtxOnly
+        if(!allowLtx("magnet:?xt=urn:btih:$hash",ltxOnly,bean))return@runTask
         val session=SessionGuard.capture(account)
         check(hash.isNotBlank() && wanted.matches(Regex("[0-9]+(,[0-9]+)*"))) { "账号或选择无效" }
         val sign=repo.getOfflineSign().sign
         session.requireValid()
         val target=cloud.manual(account,settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout(),intent.getStringExtra("cid"))
+        check(settings.settingUiStateFlow.first{it.isLoaded}.magnetLtxOnly==ltxOnly){"LTX 过滤设置已变更，请重新解析"}
         val result=repo.addManagedOfflineTorrentTask(hash,wanted,path,account,sign,target)
         session.requireValid()
         check(result.state){result.errorMsg.ifBlank{result.message}}
@@ -751,6 +772,7 @@ class MagnetActivity : ComponentActivity() {
         historyPages=budget;cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
         if(force&&checks.preflightPages==0)message="已跳过重新下载历史检查，准备提交"
         if(!force&&openIndexed(MagnetIdentity.hash(link)))return
+        if(!allowLtx(link,cfg.magnetLtxOnly))return
         val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,deleteOld=deleteOld,redownloadChecks=checks,
             resolvedName=cachedTorrent?.takeIf{it.infoHash.equals(MagnetIdentity.hash(link),true)}?.torrentName,onProgress={page,total->
             message="检查云任务 第 $page 页 / "+(if(total>0)minOf(total,displayBudget)else displayBudget)+"（每类）"
@@ -758,6 +780,7 @@ class MagnetActivity : ComponentActivity() {
             val latest=settings.settingUiStateFlow.first{it.isLoaded}
             check(latest.cloudLayout()==cloudLayout&&(if(force)MagnetRoutePolicy.RedownloadChecks(latest.redownloadPreflight,latest.redownloadDuplicateCheck,latest.redownloadHistoryPages)==configuredChecks else latest.magnetHistoryPages==budget)){"目录或历史检查设置已变更，请重新查询"}
             check(!automatic||latest.magnetAutoConfirm){"自动确认已关闭"}
+            check(latest.magnetLtxOnly==cfg.magnetLtxOnly){"LTX 过滤设置已变更，请重新解析"}
             check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未提交"}
             message=if(deleteOld)"提交云下载；新任务完成后核实并清理旧临时文件" else "提交云下载；不会删除原有网盘文件"
         })
@@ -1313,7 +1336,7 @@ class MagnetActivity : ComponentActivity() {
         cachedTorrent?.let { bean ->
             github.zerorooot.nap511.ui.dialog.CreateSelectTorrentFileDialog(bean) { hash,path,wanted ->
                 cachedTorrent=null
-                if(wanted.isNotBlank()) submitCachedTorrent(hash,path,wanted)
+                if(wanted.isNotBlank()) submitCachedTorrent(hash,path,wanted,bean)
             }
         }
         if(showMatches) AlertDialog(onDismissRequest={showMatches=false},

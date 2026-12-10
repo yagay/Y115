@@ -12,12 +12,14 @@ enum class MagnetQueueFilter(val label:String){
     INDEXED("已有索引资源"),
     FAILED("失败"),
     MANUAL("待解析"),
+    SKIPPED("已跳过"),
     OTHER("其他");
 
     fun matches(item:MagnetQueueItem)=this==ALL||this==category(item)
 
     companion object{
         fun category(item:MagnetQueueItem):MagnetQueueFilter=when{
+            item.state==MagnetQueueState.SKIPPED->SKIPPED
             item.state==MagnetQueueState.ACTION->ACTION
             MagnetQueuePresentation.tone(item)==MagnetStatusTone.ERROR->FAILED
             item.pending->PARSING

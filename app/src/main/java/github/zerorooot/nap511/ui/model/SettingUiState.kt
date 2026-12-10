@@ -57,6 +57,7 @@ data class SettingUiState(
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_AUTO_PARSE) val magnetAutoParse:Boolean=true,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST) val magnetCloudFirst:Boolean=true,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM) val magnetAutoConfirm:Boolean=false,
+    @SerializedName(ConfigKeyUtil.Y115_MAGNET_LTX_ONLY) val magnetLtxOnly:Boolean=false,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES) val magnetHistoryPages:Int=3,
     @SerializedName(ConfigKeyUtil.Y115_REDOWNLOAD_PREFLIGHT) val redownloadPreflight:Boolean=false,
     @SerializedName(ConfigKeyUtil.Y115_REDOWNLOAD_DUPLICATE_CHECK) val redownloadDuplicateCheck:Boolean=false,

@@ -94,6 +94,8 @@ fun LazyListScope.downloadAria2PreferenceItems(
         checked=uiState.magnetCloudFirst,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST,it)}) }
     item { SwitchPreferenceItem(title="自动确认云下载",summary="开启后可跳过确认弹窗并消耗离线配额；按下方页数检查，查询异常时停止",
         checked=uiState.magnetAutoConfirm,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM,it)}) }
+    item { SwitchPreferenceItem(title="仅下载 LTX 磁力",summary="提交前检查已验证的种子名称与文件路径；无缓存时允许仅通过 DHT 获取元数据（不下载内容）。不含 LTX 或无法确认时跳过，不消耗云下载配额。",
+        checked=uiState.magnetLtxOnly,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_LTX_ONLY,it)}) }
     item {
         EditTextPreferenceItem(
             title="历史任务检查页数",

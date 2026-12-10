@@ -26,7 +26,7 @@ import androidx.concurrent.futures.await
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-enum class MagnetQueueState { MANUAL, QUEUED, RUNNING, MANAGED, INDEXED, CLOUD, SEED, LOCAL, ACTION, FAILED }
+enum class MagnetQueueState { MANUAL, QUEUED, RUNNING, MANAGED, INDEXED, CLOUD, SEED, LOCAL, ACTION, FAILED, SKIPPED }
 data class MagnetQueueItem(
     val id:String,val link:String,val hash:String,val title:String,
     val dest:String,val state:MagnetQueueState,val detail:String="",
@@ -264,7 +264,7 @@ class MagnetParseWorker @AssistedInject constructor(
                                         if(live.uid==account&&live.magnetParallel==latest.magnetParallel&&
                                             live.magnetHistoryPages==latest.magnetHistoryPages&&live.cloudLayout()==latest.cloudLayout()&&
                                             live.magnetCloudFirst==latest.magnetCloudFirst&&live.magnetAutoConfirm==latest.magnetAutoConfirm&&
-                                            live.magnetBatch==latest.magnetBatch)
+                                            live.magnetBatch==latest.magnetBatch&&live.magnetLtxOnly==latest.magnetLtxOnly)
                                             queue.claimBatch(account,1).firstOrNull() else null
                                     }else null
                                 }
@@ -277,7 +277,8 @@ class MagnetParseWorker @AssistedInject constructor(
                         val results=service.submitAutomaticBatch(account,deferred,latest.magnetHistoryPages){
                             val now=settings.settingUiStateFlow.first{it.isLoaded}
                             check(now.uid==account&&now.magnetBatch&&now.magnetAutoConfirm&&now.magnetCloudFirst&&
-                                now.magnetHistoryPages==latest.magnetHistoryPages&&now.cloudLayout()==latest.cloudLayout()){"批量下载设置已改变"}
+                                now.magnetHistoryPages==latest.magnetHistoryPages&&now.cloudLayout()==latest.cloudLayout()&&now.magnetLtxOnly==latest.magnetLtxOnly){"批量下载设置已改变"}
+                            check(!now.magnetLtxOnly||deferred.all{store.index.hasLtx(account,it.hash)}){"批量中存在未确认 LTX 的任务，未提交"}
                             SessionGuard.capture(account).requireValid()
                         }
                         for(item in deferred){
@@ -427,13 +428,18 @@ class MagnetParseWorker @AssistedInject constructor(
         if(fresh!=null&&service.owned(fresh))return managed(item,fresh,service)
         val indexed=service.scanIndexed(account,item.hash)
         if(indexed.isNotEmpty())return item.copy(state=MagnetQueueState.INDEXED,detail="已有文件 · 点击查看").named(files=indexed)
+        if(cfg.magnetLtxOnly){
+            queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="验证 LTX 元数据"))
+            val decision=MagnetLtxGate.evaluate(applicationContext,repo,account,item.link)
+            if(decision!=LtxDecision.ALLOW)return item.copy(state=MagnetQueueState.SKIPPED,detail=decision.message,actionReason=null)
+        }
         suspend fun submit():MagnetQueueItem{
             queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="提交云下载"))
             return when(val result=service.prepareAutomatic(account,item.link,item.dest,maxPages=cfg.magnetHistoryPages,
                 onProgress={page,total->queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="检查历史任务 "+page+"/"+total.coerceAtLeast(page)))},
                 beforeMutation={
                     val now=settings.settingUiStateFlow.first{it.isLoaded}
-                    check(now.uid==account&&now.magnetAutoConfirm&&now.magnetCloudFirst&&now.cloudLayout()==cfg.cloudLayout()&&now.magnetHistoryPages==cfg.magnetHistoryPages){"自动下载设置已改变"}
+                    check(now.uid==account&&now.magnetAutoConfirm&&now.magnetCloudFirst&&now.cloudLayout()==cfg.cloudLayout()&&now.magnetHistoryPages==cfg.magnetHistoryPages&&now.magnetLtxOnly==cfg.magnetLtxOnly){"自动下载设置已改变"}
                     SessionGuard.capture(account).requireValid()
                 })){
                 is AutoCloudResult.Managed->if(result.newlySubmitted)

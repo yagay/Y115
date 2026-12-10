@@ -21,7 +21,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 
-data class LocalMagnetMetadata(val hash:String,val bytes:ByteArray,val files:Int,val size:Long,val name:String?=null)
+data class LocalMagnetMetadata(val hash:String,val bytes:ByteArray,val files:Int,val size:Long,val name:String?=null,val hasLtx:Boolean=false)
 
 /** Explicit metadata-only operation. No media downloads, no user-provided tracker URLs,
  * no 115 credentials passed into the native library. A separate upload requires confirmation. */
@@ -65,16 +65,16 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
                 check(torrent.isValid && torrent.numFiles() in 1..5000 && torrent.totalSize()>=0) { "种子清单无效或超过5000项" }
                 check(UserSessionManager.uid==account && !AccountRuntime.switching.get()){"账号已切换"}
                 // The info hash was checked against the exact metadata before reading file paths.
+                val names=buildList{
+                    add(torrent.name())
+                    val files=torrent.files()
+                    for(i in 0 until torrent.numFiles())add(files.filePath(i))
+                }
                 runCatching{
-                    val names=buildList{
-                        add(torrent.name())
-                        val files=torrent.files()
-                        for(i in 0 until torrent.numFiles())add(files.filePath(i))
-                    }
                     SessionGuard.capture(account).requireValid()
                     MagnetIndex.get(context).recordLtx(account,hash,names)
                 }.onFailure{UnifiedLog.event("magnet_index","ltx_metadata_failed",error=it)}
-                LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize(),torrent.name()).also {
+                LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize(),torrent.name(),MagnetLtxGate.matches(names)).also {
                     metadataCache.put(key,it.copy(bytes=it.bytes.copyOf()))
                 }
             } catch(e:LinkageError) {

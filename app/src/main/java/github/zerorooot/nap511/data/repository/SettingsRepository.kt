@@ -145,6 +145,7 @@ class DataStoreSettingsRepository @Inject constructor(
                 magnetAutoParse = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_AUTO_PARSE)] ?: default.magnetAutoParse,
                 magnetCloudFirst = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST)] ?: default.magnetCloudFirst,
                 magnetAutoConfirm = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM)] ?: default.magnetAutoConfirm,
+                magnetLtxOnly = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_LTX_ONLY)] ?: default.magnetLtxOnly,
                 magnetHistoryPages = github.zerorooot.nap511.y115.MagnetRoutePolicy.historyPageLimit(pref[intPreferencesKey(ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES)] ?: default.magnetHistoryPages),
                 redownloadPreflight = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_REDOWNLOAD_PREFLIGHT)] ?: default.redownloadPreflight,
                 redownloadDuplicateCheck = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_REDOWNLOAD_DUPLICATE_CHECK)] ?: default.redownloadDuplicateCheck,
