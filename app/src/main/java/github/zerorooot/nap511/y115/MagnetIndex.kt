@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /** Persistent provenance, scoped to the active account. Only verified cloud files are exported. */
-class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 5) {
+class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 6) {
     data class IndexedFile(val hash:String,val source:String,val folder:String,val fileId:String,val pickCode:String,val location:String)
     data class Status(val hash:String,val location:String,val verifiedAt:Long)
     override fun onCreate(db: SQLiteDatabase) {
@@ -21,11 +21,16 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         createHistoryTable(db)
         createReverseTable(db)
         createCloudHistoryTable(db)
+        createResolvedMetadataTable(db)
+    }
+    private fun createResolvedMetadataTable(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS resolved_magnet_metadata(account TEXT NOT NULL, hash TEXT NOT NULL, ltx INTEGER NOT NULL, verified INTEGER NOT NULL, PRIMARY KEY(account,hash))")
     }
     private fun createLtxTable(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS ltx_evidence(account TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(account,hash))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion:Int, newVersion:Int) {
+        if(oldVersion<6)createResolvedMetadataTable(db)
         if(oldVersion<5)createCloudHistoryTable(db)
         if(oldVersion<4)createReverseTable(db)
         if(oldVersion<2)createLtxTable(db)
@@ -69,6 +74,31 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         if(account.isBlank())return emptyList()
         return readableDatabase.rawQuery("SELECT hash,location,confirmed FROM download_history WHERE account=? ORDER BY hash,location",arrayOf(account)).use{c->
             buildList{while(c.moveToNext())add(Status(c.getString(0),"history_"+c.getString(1),c.getLong(2)))}
+        }
+    }
+    fun hasCompletedHistory(account:String,hash:String):Boolean=account.isNotBlank()&&validHash(hash)&&readableDatabase.rawQuery(
+        "SELECT 1 FROM download_history WHERE account=? AND hash=? LIMIT 1",arrayOf(account,hash)).use{it.moveToFirst()}
+    /** Persist negative results only after the entire hash-verified metadata was read. */
+    fun recordResolvedMetadata(account:String,hash:String,hasLtx:Boolean){
+        if(account.isBlank()||!validHash(hash))return
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            val v=ContentValues().apply{
+                put("account",account);put("hash",hash);put("ltx",if(hasLtx)1 else 0);put("verified",System.currentTimeMillis())
+            }
+            check(db.insertWithOnConflict("resolved_magnet_metadata",null,v,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+            if(hasLtx)putLtx(db,account,hash)
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        signal()
+    }
+    fun resolvedLtx(account:String,hash:String):Boolean?{
+        if(account.isBlank()||!validHash(hash))return null
+        // Existing positive evidence takes precedence over a negative result.
+        if(hasLtx(account,hash))return true
+        return readableDatabase.rawQuery("SELECT ltx FROM resolved_magnet_metadata WHERE account=? AND hash=?",arrayOf(account,hash)).use{
+            if(it.moveToFirst())it.getInt(0)==1 else null
         }
     }
     fun historyCount(account:String):Int{

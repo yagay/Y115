@@ -34,7 +34,10 @@ object MagnetLtxGate {
         require(hash.isNotBlank()){"无效磁力"}
         val index=MagnetIndex.get(context)
         suspend fun resolve():LtxDecision{
-            if(index.hasLtx(account,hash))return LtxDecision.ALLOW
+            index.resolvedLtx(account,hash)?.let{cached->
+                UnifiedLog.event("magnet_ltx",if(cached)"local_cache_ltx" else "local_cache_non_ltx")
+                return if(cached)LtxDecision.ALLOW else LtxDecision.NON_LTX
+            }
             val resolved=seed?.takeIf{it.infoHash.equals(hash,true)}?:try{
                 SeedIndex(context).resolve(repo,account,hash)
             }catch(e:CancellationException){throw e}catch(e:Exception){
@@ -42,12 +45,14 @@ object MagnetLtxGate {
                 null
             }
             fromSeed(hash,resolved)?.let{decision->
-                if(decision==LtxDecision.ALLOW&&resolved!=null)
-                    index.recordLtx(account,hash,listOf(resolved.torrentName)+resolved.torrentFileListWeb.map{it.path})
+                session.requireValid()
+                index.recordResolvedMetadata(account,hash,decision==LtxDecision.ALLOW)
                 return decision
             }
             // The user explicitly enables metadata-only DHT through the setting description.
             val metadata=MagnetMetadataResolver(context,repo).fetch(link)
+            session.requireValid()
+            index.recordResolvedMetadata(account,hash,metadata.hasLtx)
             return if(metadata.hasLtx)LtxDecision.ALLOW else LtxDecision.NON_LTX
         }
         val decision=try{resolve()}catch(e:CancellationException){throw e}catch(e:Exception){

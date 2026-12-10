@@ -72,7 +72,7 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
                 }
                 runCatching{
                     SessionGuard.capture(account).requireValid()
-                    MagnetIndex.get(context).recordLtx(account,hash,names)
+                    MagnetIndex.get(context).recordResolvedMetadata(account,hash,MagnetLtxGate.matches(names))
                 }.onFailure{UnifiedLog.event("magnet_index","ltx_metadata_failed",error=it)}
                 LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize(),torrent.name(),MagnetLtxGate.matches(names)).also {
                     metadataCache.put(key,it.copy(bytes=it.bytes.copyOf()))

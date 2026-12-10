@@ -1672,7 +1672,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
     /** Persistent history is positive evidence only. It never proves current file existence. */
     fun hasLocalCloudHistory(account:String,hash:String):Boolean=store.index.preferLocalHistory(account)&&
-        store.index.cloudHistory(account,hash=hash,completedOnly=true).any{it.task.status==2}
+        (store.index.hasCompletedHistory(account,hash)||store.index.cloudHistory(account,hash=hash,completedOnly=true).any{it.task.status==2})
     /** Full sync is explicitly requested; each successful page is saved before advancing the cursor. */
     suspend fun syncCloudHistory(account:String,full:Boolean,allowSync:suspend ()->Boolean={true},
         onProgress:(String)->Unit={}):Int=cloudHistorySyncLock.withLock{

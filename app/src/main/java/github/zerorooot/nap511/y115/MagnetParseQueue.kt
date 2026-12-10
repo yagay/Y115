@@ -437,8 +437,14 @@ class MagnetParseWorker @AssistedInject constructor(
         if(fresh!=null&&service.owned(fresh))return managed(item,fresh,service)
         val indexed=service.scanIndexed(account,item.hash)
         if(indexed.isNotEmpty())return item.copy(state=MagnetQueueState.INDEXED,detail="已有文件 · 点击查看").named(files=indexed)
+        // Local historical hits are resolved before any seed or DHT metadata request.
+        if(store.activeRecords(account).none{it.hash==item.hash}&&
+            (service.hasLocalCloudHistory(account,item.hash)||service.hasIndexedEvidence(account,item.hash))){
+            UnifiedLog.event("magnet_queue","local_history_hit_before_metadata")
+            return item.copy(state=MagnetQueueState.ACTION,detail="本地已有磁力记录 · 无需重复解析",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION)
+        }
         if(cfg.magnetLtxOnly){
-            queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="验证 LTX 元数据"))
+            queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="对比本地磁力记录 / 验证 LTX"))
             val decision=MagnetLtxGate.evaluate(applicationContext,repo,account,item.link)
             if(decision!=LtxDecision.ALLOW)return item.copy(state=MagnetQueueState.SKIPPED,detail=decision.message,actionReason=null)
         }
@@ -461,7 +467,7 @@ class MagnetParseWorker @AssistedInject constructor(
         }
         if(MagnetRoutePolicy.directCloud(cfg.magnetCloudFirst,cfg.magnetAutoConfirm)){
             if(deferBatch&&receipt==null&&store.records(account).none{it.hash==item.hash}&&
-                (!cfg.magnetClassifyTemp||store.manualCategory(account,"",item.hash)!=null||item.hash in store.index.ltxHashes(account)||TempCategoryPolicy.category(item.link,item.title)==TempCategoryPolicy.LTX)){
+                (!cfg.magnetClassifyTemp||store.manualCategory(account,"",item.hash)!=null||store.index.hasLtx(account,item.hash)||TempCategoryPolicy.category(item.link,item.title)==TempCategoryPolicy.LTX)){
                 if(service.hasIndexedEvidence(account,item.hash)||service.hasLocalCloudHistory(account,item.hash)){
                     // A read failure or moved file must not be interpreted as permission to redownload.
                     return item.copy(state=MagnetQueueState.ACTION,detail="已有索引未核实",actionReason=MagnetActionReason.HISTORY_LOCATION,localConflict=true)

@@ -610,6 +610,7 @@ class MagnetActivity : ComponentActivity() {
         cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
         message="正在查询已有资源"
         if(openIndexed(MagnetIdentity.hash(link)))return@runTask
+        if(blockKnownHistory(link))return@runTask
         if(!allowLtx(link,cfg.magnetLtxOnly))return@runTask
         UnifiedLog.event("magnet","route_cloud_first",code=if(cloudFirst)1 else 0)
         UnifiedLog.event("magnet","route_auto_confirm",code=if(autoConfirm)1 else 0)
@@ -665,9 +666,18 @@ class MagnetActivity : ComponentActivity() {
         message=if(candidate!=null)"已有任务记录，但文件目录无法读取；可查看网盘或重新下载" else "找到已有离线任务，无需重复提交"
         DiagnosticReport.event(this@MagnetActivity,"magnet","existing_task")
     }
+    private fun blockKnownHistory(link:String):Boolean{
+        val hash=MagnetIdentity.hash(link)
+        if(hash.isBlank()||store.activeRecords(account).any{it.hash==hash})return false
+        if(!service.hasLocalCloudHistory(account,hash)&&!service.hasIndexedEvidence(account,hash))return false
+        UnifiedLog.event("magnet","local_history_hit_before_metadata")
+        unresolvedLink=link;retryLink=link;lookupSucceeded=false;localConflict=true
+        message="本地已有磁力记录 · 无需重复解析，可查看位置或明确重新下载"
+        return true
+    }
     private suspend fun allowLtx(link:String,enabled:Boolean,seed:github.zerorooot.nap511.data.model.TorrentFileBean?=null):Boolean{
         if(!enabled)return true
-        message="正在验证 LTX 元数据"
+        message="正在对比本地磁力记录 / 验证 LTX"
         val decision=MagnetLtxGate.evaluate(this,repo,account,link,seed)
         if(decision==LtxDecision.ALLOW)return true
         val hash=MagnetIdentity.hash(link)
@@ -793,6 +803,7 @@ class MagnetActivity : ComponentActivity() {
         historyPages=budget;cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
         if(force&&checks.preflightPages==0)message="已跳过重新下载历史检查，准备提交"
         if(!force&&openIndexed(MagnetIdentity.hash(link)))return
+        if(!force&&blockKnownHistory(link))return
         if(!allowLtx(link,cfg.magnetLtxOnly))return
         val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,deleteOld=deleteOld,redownloadChecks=checks,
             resolvedName=cachedTorrent?.takeIf{it.infoHash.equals(MagnetIdentity.hash(link),true)}?.torrentName,onProgress={page,total->
