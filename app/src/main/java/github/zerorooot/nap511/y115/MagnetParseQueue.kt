@@ -26,7 +26,7 @@ import androidx.concurrent.futures.await
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-enum class MagnetQueueState { MANUAL, QUEUED, RUNNING, MANAGED, INDEXED, CLOUD, SEED, LOCAL, ACTION, FAILED, SKIPPED }
+enum class MagnetQueueState { MANUAL, QUEUED, RUNNING, MANAGED, INDEXED, CLOUD, SEED, LOCAL, ACTION, FAILED, SKIPPED, LOCAL_EXISTING }
 data class MagnetQueueItem(
     val id:String,val link:String,val hash:String,val title:String,
     val dest:String,val state:MagnetQueueState,val detail:String="",
@@ -50,6 +50,9 @@ data class MagnetQueueItem(
             MagnetIdentity.displayName(link)?:storedName,files.map{MagnetTitleFile(it.file.name,it.file.size.toLongOrNull()?:0L,MagnetFilter.isVideo(it.file.name,it.file.isVideo==1))})
         return copy(title=candidate.name,titleRank=candidate.rank)
     }
+    fun asLocalExisting(cloudName:String?=null)=copy(state=MagnetQueueState.LOCAL_EXISTING,
+        detail="本地已有 · 已下载历史",recordCid=null,cloudTasks=null,seed=null,cloudChecked=false,
+        localConflict=false,actionReason=null,completionKnown=true,progressPercent=null).named(cloud=cloudName)
     fun checked()=copy(lastRefresh=System.currentTimeMillis(),refreshChecks=(refreshChecks+1).coerceAtMost(1000))
 }
 
@@ -87,6 +90,8 @@ class MagnetParseQueue(context:Context){
         require(account.isNotBlank())
         val items=read(account).toMutableList()
         val known=items.map{it.hash}.toMutableSet()
+        val index=MagnetIndex.get(app)
+        val freshHashes=PreviewStore(app).activeRecords(account).filter{it.freshDownload&&it.submitted&&!it.completedProof}.map{it.hash}.toSet()
         var count=0
         for(link in links){
             val hash=MagnetIdentity.hash(link)
@@ -95,11 +100,29 @@ class MagnetParseQueue(context:Context){
             val title=MagnetTitlePolicy.choose(hash,nameCache(account)[hash],link=MagnetIdentity.displayName(link))
             val item=MagnetQueueItem(UUID.randomUUID().toString(),link,hash,title.name,dest,
                 if(auto)MagnetQueueState.QUEUED else MagnetQueueState.MANUAL,titleRank=title.rank)
-            items.add(item);cacheName(account,item)
+            val resolved=if(hash !in freshHashes&&index.hasPreferredCompletedHistory(account,hash))
+                item.asLocalExisting(index.localCompletedName(account,hash)) else item
+            items.add(resolved);cacheName(account,resolved)
             count++
         }
         if(count>0)write(account,items)
         count
+    }
+    /** Reclassify previously blocked historical hits without touching active downloads or failures. */
+    fun reconcileLocalHistory(account:String)=synchronized(lock){
+        if(account.isBlank()||UserSessionManager.uid!=account)return@synchronized
+        val index=MagnetIndex.get(app)
+        if(!index.preferLocalHistory(account))return@synchronized
+        val items=read(account)
+        val freshHashes=PreviewStore(app).activeRecords(account).filter{it.freshDownload&&it.submitted&&!it.completedProof}.map{it.hash}.toSet()
+        val updated=items.map{item->
+            if(item.hash !in freshHashes&&item.state==MagnetQueueState.ACTION&&
+                MagnetQueuePresentation.reason(item)==MagnetActionReason.HISTORY_LOCATION&&
+                index.hasPreferredCompletedHistory(account,item.hash)){
+                item.asLocalExisting(index.localCompletedName(account,item.hash)).also{cacheName(account,it)}
+            }else item
+        }
+        if(updated!=items)write(account,updated)
     }
     fun update(account:String,item:MagnetQueueItem,expected:MagnetQueueItem?=null)=synchronized(lock){
         val items=read(account)
@@ -205,6 +228,7 @@ class MagnetParseWorker @AssistedInject constructor(
         val start=android.os.SystemClock.elapsedRealtime()
         try{
             if(!inputData.getBoolean("refresh_only",false)){
+                queue.reconcileLocalHistory(account)
                 queue.recoverInterrupted(account)
                 while(android.os.SystemClock.elapsedRealtime()-start<6*60*1000L){
                     DirectoryRequestGuard.checkReady()
@@ -427,6 +451,11 @@ class MagnetParseWorker @AssistedInject constructor(
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         check(cfg.uid==account){"账号已切换"}
         service.layout=cfg.cloudLayout()
+        val activeFresh=store.activeRecords(account).any{it.hash==item.hash&&it.freshDownload&&it.submitted&&!it.completedProof}
+        if(!activeFresh&&service.hasLocalCloudHistory(account,item.hash)){
+            UnifiedLog.event("magnet_queue","local_history_hit_before_metadata")
+            return item.asLocalExisting(store.index.localCompletedName(account,item.hash))
+        }
         val receipt=store.batchReceipt(account,item.hash)
         if(receipt!=null&&receipt.outcome!=BatchSubmitOutcome.REJECTED){
             val matches=service.batchHistory(account,setOf(item.hash),1,includeFailed=true)[item.hash].orEmpty().filter{it.task.wpPathId==receipt.root}
@@ -476,7 +505,7 @@ class MagnetParseWorker @AssistedInject constructor(
             }
             // Share positive discovery across hashes, but never authorize a write using a cached absence.
             if(service.hasLocalCloudHistory(account,item.hash)&&store.activeRecords(account).none{it.hash==item.hash})
-                return item.copy(state=MagnetQueueState.ACTION,detail="本地永久历史显示已下载，请核实或手动重新下载",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION)
+                return item.asLocalExisting(store.index.localCompletedName(account,item.hash))
             if(store.activeRecords(account).none{it.hash==item.hash}&&cfg.magnetHistoryPages>0){
                 val matches=try{service.existingTasks(account,item.hash,activeFirst=true,maxPages=cfg.magnetHistoryPages)}
                 catch(e:CancellationException){throw e}catch(e:Exception){

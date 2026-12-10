@@ -39,6 +39,7 @@ object MagnetQueuePresentation {
         MagnetQueueState.FAILED->"解析失败 · 点击重试"
         MagnetQueueState.ACTION->actionLabel(reason(item))
         MagnetQueueState.INDEXED->"已有索引资源 · 点击查看"
+        MagnetQueueState.LOCAL_EXISTING->"本地已有 · 已下载历史 · 点击查看"
         else->item.detail+(item.downloadPercent?.let{" · $it%"}.orEmpty())
     }
     fun tone(item:MagnetQueueItem):MagnetStatusTone=when{
@@ -49,7 +50,7 @@ object MagnetQueuePresentation {
             else->MagnetStatusTone.ERROR
         }
         item.active->MagnetStatusTone.WORKING
-        item.completionKnown||item.state==MagnetQueueState.INDEXED||
+        item.completionKnown||item.state==MagnetQueueState.INDEXED||item.state==MagnetQueueState.LOCAL_EXISTING||
             item.state==MagnetQueueState.CLOUD&&item.detail.startsWith("已有云资源")||
             item.state==MagnetQueueState.MANAGED&&item.detail.startsWith("已取得文件")->MagnetStatusTone.SUCCESS
         else->MagnetStatusTone.NORMAL

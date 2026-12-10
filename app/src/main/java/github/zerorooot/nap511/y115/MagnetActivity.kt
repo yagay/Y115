@@ -316,6 +316,10 @@ class MagnetActivity : ComponentActivity() {
                     localMetadata=MagnetMetadataResolver(this@MagnetActivity,repo).cached(account,item.hash)
                     if(localMetadata==null){unresolvedLink=item.link;message="本地元数据已过期，请重新解析"}
                 }
+                MagnetQueueState.LOCAL_EXISTING->{
+                    unresolvedLink=item.link;lookupSucceeded=false;localConflict=true
+                    message="本地已有下载历史 · 未重复解析或下载；可手动检查文件位置"
+                }
                 MagnetQueueState.ACTION->{
                     unresolvedLink=item.link;lookupSucceeded=item.cloudChecked;localConflict=item.localConflict
                     refreshDownloadLocations(item.link)
@@ -609,8 +613,8 @@ class MagnetActivity : ComponentActivity() {
         autoParse=cfg.magnetAutoParse;cloudFirst=cfg.magnetCloudFirst;autoConfirm=cfg.magnetAutoConfirm;historyPages=cfg.magnetHistoryPages
         cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
         message="正在查询已有资源"
-        if(openIndexed(MagnetIdentity.hash(link)))return@runTask
         if(blockKnownHistory(link))return@runTask
+        if(openIndexed(MagnetIdentity.hash(link)))return@runTask
         if(!allowLtx(link,cfg.magnetLtxOnly))return@runTask
         UnifiedLog.event("magnet","route_cloud_first",code=if(cloudFirst)1 else 0)
         UnifiedLog.event("magnet","route_auto_confirm",code=if(autoConfirm)1 else 0)
@@ -669,10 +673,16 @@ class MagnetActivity : ComponentActivity() {
     private fun blockKnownHistory(link:String):Boolean{
         val hash=MagnetIdentity.hash(link)
         if(hash.isBlank()||store.activeRecords(account).any{it.hash==hash})return false
-        if(!service.hasLocalCloudHistory(account,hash)&&!service.hasIndexedEvidence(account,hash))return false
+        if(!service.hasLocalCloudHistory(account,hash))return false
         UnifiedLog.event("magnet","local_history_hit_before_metadata")
         unresolvedLink=link;retryLink=link;lookupSucceeded=false;localConflict=true
         message="本地已有磁力记录 · 无需重复解析，可查看位置或明确重新下载"
+        if(service.hasLocalCloudHistory(account,hash)){
+            parseQueue.items(account).firstOrNull{it.hash==hash&&!it.pending&&!it.waitingCloud}?.let{item->
+                parseQueue.update(account,item.asLocalExisting(store.index.localCompletedName(account,hash)),expected=item)
+                queueItems=parseQueue.items(account)
+            }
+        }
         return true
     }
     private suspend fun allowLtx(link:String,enabled:Boolean,seed:github.zerorooot.nap511.data.model.TorrentFileBean?=null):Boolean{
@@ -802,8 +812,8 @@ class MagnetActivity : ComponentActivity() {
         val displayBudget=if(force)maxOf(checks.preflightPages,checks.duplicatePages)else budget
         historyPages=budget;cloudLayout=cfg.cloudLayout();service.layout=cloudLayout
         if(force&&checks.preflightPages==0)message="已跳过重新下载历史检查，准备提交"
-        if(!force&&openIndexed(MagnetIdentity.hash(link)))return
         if(!force&&blockKnownHistory(link))return
+        if(!force&&openIndexed(MagnetIdentity.hash(link)))return
         if(!allowLtx(link,cfg.magnetLtxOnly))return
         val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,deleteOld=deleteOld,redownloadChecks=checks,
             resolvedName=cachedTorrent?.takeIf{it.infoHash.equals(MagnetIdentity.hash(link),true)}?.torrentName,onProgress={page,total->
@@ -1066,7 +1076,10 @@ class MagnetActivity : ComponentActivity() {
             }
         }
         LaunchedEffect(externalMode,configReady,account,resumed){
-            if(externalMode&&configReady&&account.isNotBlank()&&resumed)MagnetParseQueue.changes.collect{queueItems=parseQueue.items(account)}
+            if(externalMode&&configReady&&account.isNotBlank()&&resumed){
+                parseQueue.reconcileLocalHistory(account)
+                MagnetParseQueue.changes.collect{queueItems=parseQueue.items(account)}
+            }
         }
         val links = remember(input) { input.handleText().filter { it.startsWith("magnet:", true) }
             .distinctBy { MagnetIdentity.hash(it).ifBlank { it } } }
@@ -1097,7 +1110,8 @@ class MagnetActivity : ComponentActivity() {
             }
         }
         val viewing=record!=null || existingResource!=null || indexedHash!=null
-        Y115Page(if(externalMode&&selectedQueueId==null) "磁力任务" else if(externalMode) "选择文件" else if(!viewing) "磁力工作台" else if(existingResource!=null||indexedHash!=null) "已有资源 · 只读" else "选择文件",onBack={
+        val localExisting=externalMode&&queueItems.any{it.id==selectedQueueId&&it.state==MagnetQueueState.LOCAL_EXISTING}
+        Y115Page(if(externalMode&&selectedQueueId==null) "磁力任务" else if(localExisting&&!viewing) "本地已有" else if(externalMode) "选择文件" else if(!viewing) "磁力工作台" else if(existingResource!=null||indexedHash!=null) "已有资源 · 只读" else "选择文件",onBack={
             if(externalMode&&selectedQueueId!=null&&!busy)backToTaskList()
             else if(externalMode&&selectedQueueId==null)minimizePopup()
             else if(!externalMode&&viewing && !busy) closeResource()
@@ -1143,10 +1157,18 @@ class MagnetActivity : ComponentActivity() {
                             } else if (links.isEmpty()) {
                                 Text("未找到有效磁力链接")
                             }
-                            if (configReady && !busy && account.isNotBlank() && UserSessionManager.uid == account) ResolveActions()
+                            if (configReady && !busy && account.isNotBlank() && UserSessionManager.uid == account) {
+                                if(localExisting){
+                                    val item=queueItems.firstOrNull{it.id==selectedQueueId}
+                                    if(item!=null)Text(item.title,style=MaterialTheme.typography.titleSmall)
+                                    Text("来自已同步的115下载历史，不代表文件仍在网盘。",style=MaterialTheme.typography.bodySmall)
+                                    unresolvedLink?.let{DownloadLocationCard(it)}
+                                    retryLink?.let{link->OutlinedButton(onClick={confirmRetry=link},modifier=Modifier.fillMaxWidth()){Text("忽略旧记录，重新下载")}}
+                                }else ResolveActions()
+                            }
                         }
                         items(links, key = { it }) { link ->
-                            if (links.size > 1 || (configReady && !busy && (!autoInputArmed || MagnetIdentity.hash(link).isBlank())) || !autoParse) {
+                            if (!localExisting&&(links.size > 1 || (configReady && !busy && (!autoInputArmed || MagnetIdentity.hash(link).isBlank())) || !autoParse)) {
                                 Column {
                                     if (links.size > 1) Text(link.take(90), style = MaterialTheme.typography.bodySmall)
                                     OutlinedButton(

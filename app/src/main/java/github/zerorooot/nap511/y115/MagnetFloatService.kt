@@ -57,6 +57,7 @@ class MagnetFloatService:Service(){
         if(account!=UserSessionManager.uid){expanded=false;removePanel()}
         account=UserSessionManager.uid
         if(account.isBlank()||!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return START_NOT_STICKY}
+        queue.reconcileLocalHistory(account)
         if(!promote(queue.items(account))){showFallback(this);stopSelf();return START_NOT_STICKY}
         if(intent?.action==ACTION_OPEN_PANEL){
             expanded=true;panelOpeningDetail=false;expandAfterDetail=false

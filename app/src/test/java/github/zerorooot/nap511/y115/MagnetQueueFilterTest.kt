@@ -6,6 +6,16 @@ import org.junit.Test
 class MagnetQueueFilterTest{
     private fun item(state:MagnetQueueState,detail:String="",reason:MagnetActionReason?=null)=
         MagnetQueueItem(state.name,"link","hash","title","0",state,detail,actionReason=reason)
+    @Test fun localHistoryIsNotPendingOrConfirmation(){
+        val local=item(MagnetQueueState.ACTION,reason=MagnetActionReason.HISTORY_LOCATION).asLocalExisting()
+        assertEquals(MagnetQueueFilter.LOCAL_EXISTING,MagnetQueueFilter.category(local))
+        assertFalse(MagnetQueueFilter.ACTION.matches(local))
+        assertTrue(MagnetQueueFilter.ALL.matches(local))
+        assertFalse(local.active)
+        assertFalse(local.needsRefresh)
+        assertTrue(local.completionKnown)
+        assertEquals(MagnetStatusTone.SUCCESS,MagnetQueuePresentation.tone(local))
+    }
     @Test fun groupsAreExclusiveAndCountsIncludeAll(){
         val items=listOf(
             item(MagnetQueueState.ACTION,reason=MagnetActionReason.NO_RESOURCE),

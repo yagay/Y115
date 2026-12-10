@@ -101,6 +101,10 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             if(it.moveToFirst())it.getInt(0)==1 else null
         }
     }
+    fun hasPreferredCompletedHistory(account:String,hash:String):Boolean=preferLocalHistory(account)&&
+        (hasCompletedHistory(account,hash)||cloudHistory(account,hash=hash,completedOnly=true).any{it.task.status==2})
+    fun localCompletedName(account:String,hash:String):String?=
+        cloudHistory(account,hash=hash,completedOnly=true).firstOrNull{it.task.status==2}?.task?.name
     fun historyCount(account:String):Int{
         if(account.isBlank())return 0
         return readableDatabase.rawQuery("SELECT COUNT(DISTINCT hash) FROM download_history WHERE account=?",arrayOf(account)).use{if(it.moveToFirst())it.getInt(0) else 0}

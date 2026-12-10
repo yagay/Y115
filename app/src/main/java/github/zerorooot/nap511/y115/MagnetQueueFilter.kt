@@ -6,6 +6,7 @@ import android.content.Context
 enum class MagnetQueueFilter(val label:String){
     ALL("全部"),
     ACTION("待确认"),
+    LOCAL_EXISTING("本地已有"),
     DOWNLOADING("云下载/同步"),
     PARSING("解析中"),
     CLOUD("已有云资源"),
@@ -21,6 +22,7 @@ enum class MagnetQueueFilter(val label:String){
         fun category(item:MagnetQueueItem):MagnetQueueFilter=when{
             item.state==MagnetQueueState.SKIPPED->SKIPPED
             item.state==MagnetQueueState.ACTION->ACTION
+            item.state==MagnetQueueState.LOCAL_EXISTING->LOCAL_EXISTING
             MagnetQueuePresentation.tone(item)==MagnetStatusTone.ERROR->FAILED
             item.pending->PARSING
             item.waitingCloud->DOWNLOADING
