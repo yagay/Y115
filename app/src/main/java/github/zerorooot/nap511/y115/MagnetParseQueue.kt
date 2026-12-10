@@ -61,14 +61,31 @@ class MagnetParseQueue(context:Context){
     private val app=context.applicationContext
     private val prefs=app.getSharedPreferences("y115_magnet_parse_queue",Context.MODE_PRIVATE)
     private val gson=Gson()
-    private fun read(account:String):List<MagnetQueueItem> = try{
-        gson.fromJson<List<MagnetQueueItem>>(prefs.getString("queue_"+account,"[]"),object:TypeToken<List<MagnetQueueItem>>(){}.type)?:emptyList()
-    }catch(_:Exception){emptyList()}
-    private fun write(account:String,items:List<MagnetQueueItem>){
-        check(prefs.edit().putString("queue_"+account,gson.toJson(items)).commit()){"磁力队列保存失败"}
+    private val database=MagnetQueueDatabase.get(app)
+    private fun read(account:String)=database.read(account)
+    private fun publish(account:String){
         changes.value=changes.value+1
-        // Keep the notification entry usable even when no overlay service is running.
-        if(UserSessionManager.uid==account)runCatching{MagnetFloatService.onQueueChanged(app,account,items)}
+        if(UserSessionManager.uid==account)runCatching{MagnetFloatService.onQueueChanged(app,account,database.read(account,"active=1"))}
+    }
+    private fun updateRows(account:String,items:List<MagnetQueueItem>){
+        if(items.isEmpty())return
+        database.update(account,items);publish(account)
+    }
+    fun find(account:String,id:String?):MagnetQueueItem?=synchronized(lock){
+        if(id==null)null else database.read(account,"id=?",listOf(id),1).firstOrNull()
+    }
+    fun findHash(account:String,hash:String):MagnetQueueItem?=synchronized(lock){database.read(account,"hash=?",listOf(hash),1).firstOrNull()}
+    fun count(account:String):Int=synchronized(lock){database.count(account)}
+    fun queuedCount(account:String):Int=synchronized(lock){database.count(account,"state='QUEUED'")}
+    fun activeCount(account:String):Int=synchronized(lock){database.count(account,"active=1")}
+    fun hasPending(account:String):Boolean=synchronized(lock){database.count(account,"state IN ('QUEUED','RUNNING')")>0}
+    fun hasRefresh(account:String):Boolean=synchronized(lock){database.count(account,"refresh=1")>0}
+    fun activeItems(account:String):List<MagnetQueueItem> = synchronized(lock){database.read(account,"active=1")}
+    fun refreshItems(account:String):List<MagnetQueueItem> = synchronized(lock){database.read(account,"refresh=1")}
+    fun counts(account:String):Map<MagnetQueueFilter,Int> = synchronized(lock){database.counts(account)}
+    fun page(account:String,filter:MagnetQueueFilter,limit:Int,offset:Int=0):List<MagnetQueueItem> = synchronized(lock){
+        if(filter==MagnetQueueFilter.ALL)database.read(account,limit=limit,offset=offset,newest=true)
+        else database.read(account,"category=?",listOf(filter.name),limit,offset,true)
     }
     private fun nameCache(account:String):LinkedHashMap<String,MagnetTitle> = try{
         gson.fromJson<LinkedHashMap<String,MagnetTitle>>(prefs.getString("names_"+account,"{}"),object:TypeToken<LinkedHashMap<String,MagnetTitle>>(){}.type)?:linkedMapOf()
@@ -88,24 +105,32 @@ class MagnetParseQueue(context:Context){
     fun cachedTitle(account:String,hash:String):MagnetTitle?=synchronized(lock){nameCache(account)[hash]}
     fun enqueue(account:String,links:List<String>,dest:String,auto:Boolean):Int=synchronized(lock){
         require(account.isNotBlank())
-        val items=read(account).toMutableList()
-        val known=items.map{it.hash}.toMutableSet()
+        val items=mutableListOf<MagnetQueueItem>()
+        val known=database.hashes(account).toMutableSet()
+        val titles=nameCache(account)
         val index=MagnetIndex.get(app)
         val freshHashes=PreviewStore(app).activeRecords(account).filter{it.freshDownload&&it.submitted&&!it.completedProof}.map{it.hash}.toSet()
         var count=0
         for(link in links){
             val hash=MagnetIdentity.hash(link)
-            if(hash.isBlank()||hash in known||items.size>=100)continue
+            if(hash.isBlank()||hash in known)continue
             known.add(hash)
-            val title=MagnetTitlePolicy.choose(hash,nameCache(account)[hash],link=MagnetIdentity.displayName(link))
+            val title=MagnetTitlePolicy.choose(hash,titles[hash],link=MagnetIdentity.displayName(link))
             val item=MagnetQueueItem(UUID.randomUUID().toString(),link,hash,title.name,dest,
                 if(auto)MagnetQueueState.QUEUED else MagnetQueueState.MANUAL,titleRank=title.rank)
             val resolved=if(hash !in freshHashes&&index.hasPreferredCompletedHistory(account,hash))
                 item.asLocalExisting(index.localCompletedName(account,hash)) else item
-            items.add(resolved);cacheName(account,resolved)
+            items.add(resolved)
+            val evidence=resolved.titleEvidence
+            if(evidence.rank>0&&(titles[hash]?.rank?:0)<=evidence.rank){titles.remove(hash);titles[hash]=evidence}
             count++
         }
-        if(count>0)write(account,items)
+        if(count>0){
+            database.insert(account,items)
+            while(titles.size>500)titles.remove(titles.keys.first())
+            prefs.edit().putString("names_"+account,gson.toJson(titles)).apply()
+            publish(account)
+        }
         count
     }
     /** Reclassify previously blocked historical hits without touching active downloads or failures. */
@@ -113,7 +138,7 @@ class MagnetParseQueue(context:Context){
         if(account.isBlank()||UserSessionManager.uid!=account)return@synchronized
         val index=MagnetIndex.get(app)
         if(!index.preferLocalHistory(account))return@synchronized
-        val items=read(account)
+        val items=database.read(account,"state='ACTION'")
         val freshHashes=PreviewStore(app).activeRecords(account).filter{it.freshDownload&&it.submitted&&!it.completedProof}.map{it.hash}.toSet()
         val updated=items.map{item->
             if(item.hash !in freshHashes&&item.state==MagnetQueueState.ACTION&&
@@ -122,58 +147,47 @@ class MagnetParseQueue(context:Context){
                 item.asLocalExisting(index.localCompletedName(account,item.hash)).also{cacheName(account,it)}
             }else item
         }
-        if(updated!=items)write(account,updated)
+        updateRows(account,updated.zip(items).filter{it.first!=it.second}.map{it.first})
     }
     fun update(account:String,item:MagnetQueueItem,expected:MagnetQueueItem?=null)=synchronized(lock){
-        val items=read(account)
-        val current=items.firstOrNull{it.id==item.id}
+        val current=find(account,item.id)
         if(current!=null&&(expected==null||expected==current)){
             val best=MagnetTitlePolicy.choose(item.hash,current.titleEvidence,cloud=item.title.takeIf{item.titleEvidence.rank==MagnetTitlePolicy.CLOUD},
                 seed=item.title.takeIf{item.titleEvidence.rank==MagnetTitlePolicy.SEED},link=item.title.takeIf{item.titleEvidence.rank==MagnetTitlePolicy.LINK},
                 files=if(item.titleEvidence.rank==MagnetTitlePolicy.FILE)listOf(MagnetTitleFile(item.title,0,true))else emptyList())
             val merged=item.copy(title=best.name,titleRank=best.rank)
-            if(current!=merged){cacheName(account,merged);write(account,items.map{if(it.id==merged.id)merged else it})}
+            if(current!=merged){cacheName(account,merged);updateRows(account,listOf(merged))}
         }
     }
     fun start(account:String,id:String)=synchronized(lock){
-        val items=read(account)
-        write(account,items.map{if(it.id==id&&!it.pending)it.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null,cloudChecked=false,localConflict=false,lastRefresh=0,refreshChecks=0,progressPercent=null,actionReason=null,completionKnown=false)else it})
+        val item=find(account,id)
+        if(item!=null&&!item.pending)updateRows(account,listOf(item.copy(state=MagnetQueueState.QUEUED,detail="",recordCid=null,cloudTasks=null,seed=null,cloudChecked=false,localConflict=false,lastRefresh=0,refreshChecks=0,progressPercent=null,actionReason=null,completionKnown=false)))
     }
     fun remove(account:String,id:String)=synchronized(lock){
-        write(account,read(account).filterNot{it.id==id&&it.state!=MagnetQueueState.RUNNING})
+        if(database.delete(account,"id=? AND state!='RUNNING'",listOf(id))>0)publish(account)
     }
-    /** Dismiss only the exact viewed queue item, never a cloud task or a newly claimed parse. */
     fun dismissViewed(account:String,id:String,hash:String):Boolean=synchronized(lock){
         if(account.isBlank()||UserSessionManager.uid!=account)return@synchronized false
-        val items=read(account)
-        val current=items.firstOrNull{it.id==id&&it.hash==hash}?:return@synchronized true
-        if(current.pending)return@synchronized false
-        write(account,items.filterNot{it.id==id})
+        val current=find(account,id)?:return@synchronized true
+        if(current.hash!=hash||current.pending)return@synchronized false
+        if(database.delete(account,"id=? AND hash=?",listOf(id,hash))>0)publish(account)
         true
     }
     fun resetRefresh(account:String)=synchronized(lock){
-        val items=read(account)
-        val refreshed=items.map{if(it.waitingCloud||it.state in listOf(MagnetQueueState.MANAGED,MagnetQueueState.INDEXED,MagnetQueueState.CLOUD)&&it.titleEvidence.rank<MagnetTitlePolicy.CLOUD)
-            it.copy(lastRefresh=0,refreshChecks=0)else it}
-        if(refreshed!=items)write(account,refreshed)
+        val candidates=database.read(account,"state IN ('MANAGED','INDEXED','CLOUD')")
+        updateRows(account,candidates.filter{it.waitingCloud||it.titleEvidence.rank<MagnetTitlePolicy.CLOUD}
+            .filter{it.lastRefresh!=0L||it.refreshChecks!=0}.map{it.copy(lastRefresh=0,refreshChecks=0)})
     }
     fun clearResolved(account:String)=synchronized(lock){
-        write(account,read(account).filter{it.pending||it.waitingCloud||it.state in listOf(MagnetQueueState.MANUAL,MagnetQueueState.ACTION,MagnetQueueState.FAILED)})
+        if(database.delete(account,"active=0 AND state NOT IN ('MANUAL','ACTION','FAILED')")>0)publish(account)
     }
-    // Worker-wide mutex ensures no live worker remains when interrupted claims are recovered.
     fun recoverInterrupted(account:String)=synchronized(lock){
-        val items=read(account)
-        val recovered=items.map{if(it.state==MagnetQueueState.RUNNING)it.copy(state=MagnetQueueState.QUEUED,detail="等待恢复查询")else it}
-        if(recovered!=items)write(account,recovered)
+        updateRows(account,database.read(account,"state='RUNNING'").map{it.copy(state=MagnetQueueState.QUEUED,detail="等待恢复查询")})
     }
     fun claimBatch(account:String,count:Int):List<MagnetQueueItem> =synchronized(lock){
-        val items=read(account)
-        val active=items.filter{it.state==MagnetQueueState.QUEUED}.take(MagnetBatchPolicy.limit(count))
+        val active=database.read(account,"state='QUEUED'",limit=MagnetBatchPolicy.limit(count))
             .map{it.copy(state=MagnetQueueState.RUNNING,detail="查询已有资源")}
-        if(active.isNotEmpty()){
-            val byId=active.associateBy{it.id}
-            write(account,items.map{byId[it.id]?:it})
-        }
+        updateRows(account,active)
         active
     }
     companion object{
@@ -223,7 +237,7 @@ class MagnetParseWorker @AssistedInject constructor(
         if(UserSessionManager.uid!=account)return@withLock Result.success()
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         if(cfg.uid!=account||cfg.cookie.isBlank())return@withLock Result.success()
-        if(inputData.getBoolean("refresh_only",false)&&queue.items(account).none{it.needsRefresh})return@withLock Result.success()
+        if(inputData.getBoolean("refresh_only",false)&&!queue.hasRefresh(account))return@withLock Result.success()
         val readBatch=MagnetReadBatch(repo,account)
         val start=android.os.SystemClock.elapsedRealtime()
         try{
@@ -238,12 +252,12 @@ class MagnetParseWorker @AssistedInject constructor(
                     val count=MagnetParallelPolicy.effective(latest.magnetParallel,readBatch.throttled)
                     val bulk=latest.magnetBatch&&MagnetRoutePolicy.directCloud(latest.magnetCloudFirst,latest.magnetAutoConfirm)&&!readBatch.throttled
                     val target=if(bulk)MagnetBatchPolicy.limit(latest.magnetBatchSize) else count
-                    if(bulk&&MagnetBatchPolicy.collectNeeded(queue.items(account).count{it.state==MagnetQueueState.QUEUED},target)){
+                    if(bulk&&MagnetBatchPolicy.collectNeeded(queue.queuedCount(account),target)){
                         val collectStart=android.os.SystemClock.elapsedRealtime()
                         // A fixed upper bound, not a sliding debounce: a steady stream cannot starve older tasks.
                         withTimeoutOrNull(MagnetBatchPolicy.COLLECT_MS){
                             MagnetParseQueue.changes.first{
-                                queue.items(account).count{it.state==MagnetQueueState.QUEUED}>=target
+                                queue.queuedCount(account)>=target
                             }
                         }
                         UnifiedLog.event("magnet_batch","collect_wait",elapsed=android.os.SystemClock.elapsedRealtime()-collectStart)
@@ -322,14 +336,14 @@ class MagnetParseWorker @AssistedInject constructor(
                         }
                     }
                 }
-                if(queue.items(account).any{it.pending})return@withLock Result.retry()
+                if(queue.hasPending(account))return@withLock Result.retry()
             }
             // Fresh shared snapshot for progress refresh; no stale pre-submission pages.
             val refreshBatch=MagnetReadBatch(repo,account)
             val service=PreviewRepository(repo,store,refreshBatch).apply{layout=cfg.cloudLayout()}
             val now=System.currentTimeMillis()
             val visibleRefresh=inputData.getBoolean("visible_refresh",false)
-            val refreshItems=queue.items(account).filter{it.needsRefresh&&(MagnetTitlePolicy.refreshDue(it.waitingCloud,it.titleEvidence.rank,it.refreshChecks,it.lastRefresh,now)||
+            val refreshItems=queue.refreshItems(account).filter{(MagnetTitlePolicy.refreshDue(it.waitingCloud,it.titleEvidence.rank,it.refreshChecks,it.lastRefresh,now)||
                 visibleRefresh&&it.waitingCloud&&(it.lastRefresh<=0L||now<it.lastRefresh||now-it.lastRefresh>=30000L))}
                 .sortedBy{it.lastRefresh}.take(20)
             val batchHashes=refreshItems.filter{it.state==MagnetQueueState.CLOUD}.map{it.hash}.toSet()
@@ -381,7 +395,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 }
             }
             UnifiedLog.event("magnet_batch","refresh_done",code=refreshItems.size,elapsed=android.os.SystemClock.elapsedRealtime()-refreshStart)
-            val remains=queue.items(account).any{it.needsRefresh}
+            val remains=queue.hasRefresh(account)
             if(remains&&inputData.getBoolean("quick_refresh",false)&&runAttemptCount<4)return@withLock Result.retry()
             if(remains&&!inputData.getBoolean("refresh_only",false)){
                 try{MagnetParseQueue.refreshSoon(applicationContext,account)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_queue","quick_refresh_schedule_failed",error=e)}

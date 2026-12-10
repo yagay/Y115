@@ -265,7 +265,7 @@ class MagnetFloatService:Service(){
     }
     private fun openItem(id:String){
         if(account!=UserSessionManager.uid)return
-        val item=queue.items(account).firstOrNull{it.id==id}?:return
+        val item=queue.find(account,id)?:return
         if(item.pending)return
         if(item.state==MagnetQueueState.MANUAL||item.state==MagnetQueueState.FAILED){
             queue.start(account,id);scheduleQueue();return
@@ -522,20 +522,20 @@ class MagnetFloatService:Service(){
         fun openPanel(context:Context):Boolean{
             val account=UserSessionManager.uid
             if(account.isBlank()||PreviewUse.videoBusy()||activityMode.value!=0||
-                !hasPermission(context)||MagnetParseQueue(context).items(account).isEmpty())return false
+                !hasPermission(context)||MagnetParseQueue(context).count(account)==0)return false
             hiddenPrefs(context).edit().remove(hiddenKey(account)).apply()
             return startService(context,open=true)
         }
         fun show(context:Context){
             val account=UserSessionManager.uid
-            if(account.isBlank()||MagnetParseQueue(context).items(account).isEmpty())return
+            if(account.isBlank()||MagnetParseQueue(context).count(account)==0)return
             hiddenPrefs(context).edit().remove(hiddenKey(account)).apply()
             startService(context)
         }
         fun hide(context:Context){
             val account=UserSessionManager.uid
             if(account.isNotBlank()){
-                val active=MagnetParseQueue(context).items(account).filter{it.active}.map{it.id}.toSet()
+                val active=MagnetParseQueue(context).activeItems(account).map{it.id}.toSet()
                 hiddenPrefs(context).edit().putStringSet(hiddenKey(account),active).apply()
             }
             context.stopService(Intent(context,MagnetFloatService::class.java))

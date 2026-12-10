@@ -60,7 +60,8 @@ class MagnetActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var pendingNewLinks by mutableStateOf(emptyList<String>())
     private val parseQueue by lazy{MagnetParseQueue(applicationContext)}
-    private var queueItems by mutableStateOf(emptyList<MagnetQueueItem>())
+    private var queueVersion by mutableStateOf(0L)
+    private fun refreshQueueView(){queueVersion=MagnetParseQueue.changes.value}
     private var selectedQueueId by mutableStateOf<String?>(null)
     private var pendingOverlayItem by mutableStateOf<String?>(null)
     private var overlayDetail by mutableStateOf(false)
@@ -229,16 +230,17 @@ class MagnetActivity : ComponentActivity() {
         val additions=incoming.filter{MagnetIdentity.hash(it) !in existing}
         if(configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
             lifecycleScope.launch{enqueueExternal(incoming,intent.getStringExtra("cid"))}
-        }else if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{MagnetIdentity.hash(it)}.take(100)
+        }else if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{MagnetIdentity.hash(it)}
     }
     private suspend fun enqueueExternal(links:List<String>,targetCid:String?=null){
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         if(cfg.uid!=account||account.isBlank())return
         val target=targetCid?.takeIf{DirectoryScope.validId(it)}?:cfg.defaultOfflineCid.ifBlank{"0"}
-        val count=parseQueue.enqueue(account,links,target,cfg.magnetAutoParse)
-        queueItems=parseQueue.items(account)
+        val uid=account
+        val count=withContext(Dispatchers.IO){parseQueue.enqueue(uid,links,target,cfg.magnetAutoParse)}
+        refreshQueueView()
         if(selectedQueueId==null)message=if(count>0)"已加入 $count 条磁力任务" else "磁力任务列表"
-        if(queueItems.any{it.pending||it.needsRefresh}){
+        if(parseQueue.hasPending(account)||parseQueue.hasRefresh(account)){
             try{MagnetParseQueue.schedule(applicationContext,account)}
             catch(e:CancellationException){throw e}catch(e:Exception){message="队列已保存，后台调度失败，请重试";UnifiedLog.event("magnet_queue","schedule_failed",error=e)}
         }
@@ -266,7 +268,7 @@ class MagnetActivity : ComponentActivity() {
         }
         UnifiedLog.event("magnet_queue","dismiss_viewed")
         autoInputArmed=false;pendingOverlayItem=null
-        queueItems=parseQueue.items(account)
+        refreshQueueView()
         backToTaskList()
         if(!isFinishing)message="已清除当前磁力任务，网盘文件及下载记录保留"
     }
@@ -276,13 +278,13 @@ class MagnetActivity : ComponentActivity() {
         confirmCloud=null;confirmRetry=null;dhtConsentLink=null
         downloadLocations=null;locationHash=""
         message="磁力任务列表"
-        queueItems=parseQueue.items(account)
+        refreshQueueView()
     }
     private fun openQueueItem(item:MagnetQueueItem){
         if(busy||item.pending)return
         if(item.state==MagnetQueueState.SKIPPED){message=item.detail;return}
         if(item.state==MagnetQueueState.MANUAL||item.state==MagnetQueueState.FAILED){
-            parseQueue.start(account,item.id);queueItems=parseQueue.items(account)
+            parseQueue.start(account,item.id);refreshQueueView()
             lifecycleScope.launch{try{MagnetParseQueue.schedule(applicationContext,account)}catch(e:CancellationException){throw e}catch(e:Exception){message="后台调度失败，请重试"}}
             return
         }
@@ -329,11 +331,14 @@ class MagnetActivity : ComponentActivity() {
         }
     }
     @Composable private fun ColumnScope.QueueList(){
-        val pending=queueItems.count{it.active}
+        val pending=remember(account,queueVersion){parseQueue.activeCount(account)}
         var filter by remember(account){mutableStateOf(MagnetQueueFilter.read(this@MagnetActivity,account))}
-        val shown=remember(queueItems,filter){queueItems.filter(filter::matches)}
-        val counts=remember(queueItems){MagnetQueueFilter.counts(queueItems)}
-        Text("显示 "+shown.size+"/"+queueItems.size+" 个任务 · "+pending+" 个解析中或等待")
+        var visibleLimit by remember(account,filter){mutableIntStateOf(100)}
+        val counts=remember(account,queueVersion){parseQueue.counts(account)}
+        val shown=remember(account,queueVersion,filter,visibleLimit){parseQueue.page(account,filter,visibleLimit)}
+        val total=counts[MagnetQueueFilter.ALL]?:0
+        val matching=counts[filter]?:0
+        Text("显示 "+shown.size+"/"+matching+" 个 · 共 "+total+" 个任务 · "+pending+" 个解析中或等待")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             MagnetQueueFilter.entries.forEach{option->
                 FilterChip(selected=option==filter,onClick={
@@ -342,12 +347,12 @@ class MagnetActivity : ComponentActivity() {
                 },label={Text(option.label+" ("+(counts[option]?:0)+")")})
             }
         }
-        if(queueItems.isEmpty())Text("打开磁力链接后自动加入列表")
+        if(total==0)Text("打开磁力链接后自动加入列表")
         else if(shown.isEmpty())Text("当前筛选没有任务",style=MaterialTheme.typography.bodySmall)
         key(filter){
         LazyColumn(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
             // Newest additions at the top; the persisted FIFO processing order is unchanged.
-            items(shown.asReversed(),key={it.id}){item->
+            items(shown,key={it.id}){item->
                 Card(onClick={openQueueItem(item)},modifier=Modifier.fillMaxWidth(),enabled=!item.pending&&!busy){
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
@@ -361,14 +366,17 @@ class MagnetActivity : ComponentActivity() {
                                 else LinearProgressIndicator(progress={percent/100f},modifier=Modifier.fillMaxWidth().padding(top=4.dp))
                             }
                         }
-                        if(item.state!=MagnetQueueState.RUNNING)TextButton(onClick={parseQueue.remove(account,item.id);queueItems=parseQueue.items(account)}){Text("移除")}
+                        if(item.state!=MagnetQueueState.RUNNING)TextButton(onClick={parseQueue.remove(account,item.id);refreshQueueView()}){Text("移除")}
                     }
                 }
+            }
+            if(shown.size<matching)item(key="load_more"){
+                TextButton(onClick={visibleLimit+=100},modifier=Modifier.fillMaxWidth()){Text("加载更多（剩余 ${matching-shown.size} 条）")}
             }
         }
         }
         Row{
-            TextButton(onClick={parseQueue.clearResolved(account);queueItems=parseQueue.items(account)}){Text("清除已完成")}
+            TextButton(onClick={parseQueue.clearResolved(account);refreshQueueView()}){Text("清除已完成")}
             TextButton(onClick={parseQueue.resetRefresh(account);lifecycleScope.launch{enqueueExternal(emptyList())}}){Text("刷新任务")}
             TextButton(onClick={minimizePopup()}){Text("折叠")}
         }
@@ -416,7 +424,7 @@ class MagnetActivity : ComponentActivity() {
     override fun onDestroy() {
         if(externalMode&&isFinishing){
             MagnetFloatService.setListVisible(false)
-            MagnetPopupSession.set(this,account.isNotBlank()&&parseQueue.items(account).isNotEmpty())
+            MagnetPopupSession.set(this,account.isNotBlank()&&parseQueue.count(account)>0)
             cancelPopupNotification()
         }
         PreviewUse.screenClosed()
@@ -480,8 +488,8 @@ class MagnetActivity : ComponentActivity() {
     private fun retryMagnet(item:PreviewRecord):String="magnet:?xt=urn:btih:"+item.hash+
         (item.magnetName?.takeIf{it.isNotBlank()}?.let{"&dn="+java.net.URLEncoder.encode(it,"UTF-8")}.orEmpty())
     private fun openRecord(item: PreviewRecord) {
-        if(externalMode)parseQueue.items(account).firstOrNull{it.id==selectedQueueId&&it.hash==item.hash&&it.recordCid!=item.cid}?.let{entry->
-            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,recordCid=item.cid,cloudTasks=null,detail="等待云端文件",lastRefresh=0,refreshChecks=0));queueItems=parseQueue.items(account)
+        if(externalMode)parseQueue.find(account,selectedQueueId)?.takeIf{it.hash==item.hash&&it.recordCid!=item.cid}?.let{entry->
+            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,recordCid=item.cid,cloudTasks=null,detail="等待云端文件",lastRefresh=0,refreshChecks=0));refreshQueueView()
         }
         if(retryLink?.let{MagnetIdentity.hash(it)}!=item.hash)retryLink=retryMagnet(item)
         existingResource=null;indexedHash=null
@@ -494,7 +502,7 @@ class MagnetActivity : ComponentActivity() {
     private fun updateQueueName(hash:String,cloudName:String?=null,seedName:String?=null,storedName:String?=null,
         files:List<PreviewEntry> = emptyList(),detail:String?=null){
         if(account.isBlank())return
-        parseQueue.items(account).firstOrNull{it.hash==hash&&(!externalMode||it.id==selectedQueueId)}?.let{entry->
+        parseQueue.findHash(account,hash)?.takeIf{it.hash==hash&&(!externalMode||it.id==selectedQueueId)}?.let{entry->
             val named=entry.named(cloudName,seedName,storedName,files)
             val task=cloudState?.takeIf{it.task.infoHash.equals(hash,true)&&it.type==OfflineTaskType.DownloadingList}
             val percent=task?.task?.percentDone?.takeIf{it.isFinite()&&it>=0}?.coerceIn(0.0,100.0)?.toInt()
@@ -678,9 +686,9 @@ class MagnetActivity : ComponentActivity() {
         unresolvedLink=link;retryLink=link;lookupSucceeded=false;localConflict=true
         message="本地已有磁力记录 · 无需重复解析，可查看位置或明确重新下载"
         if(service.hasLocalCloudHistory(account,hash)){
-            parseQueue.items(account).firstOrNull{it.hash==hash&&!it.pending&&!it.waitingCloud}?.let{item->
+            parseQueue.findHash(account,hash)?.takeIf{it.hash==hash&&!it.pending&&!it.waitingCloud}?.let{item->
                 parseQueue.update(account,item.asLocalExisting(store.index.localCompletedName(account,hash)),expected=item)
-                queueItems=parseQueue.items(account)
+                refreshQueueView()
             }
         }
         return true
@@ -691,9 +699,9 @@ class MagnetActivity : ComponentActivity() {
         val decision=MagnetLtxGate.evaluate(this,repo,account,link,seed)
         if(decision==LtxDecision.ALLOW)return true
         val hash=MagnetIdentity.hash(link)
-        parseQueue.items(account).firstOrNull{it.hash==hash&&!it.waitingCloud&&!it.pending}?.let{item->
+        parseQueue.findHash(account,hash)?.takeIf{it.hash==hash&&!it.waitingCloud&&!it.pending}?.let{item->
             parseQueue.update(account,item.copy(state=MagnetQueueState.SKIPPED,detail=decision.message,actionReason=null),expected=item)
-            queueItems=parseQueue.items(account)
+            refreshQueueView()
         }
         unresolvedLink=null;retryLink=null;confirmCloud=null;confirmRetry=null;cachedTorrent=null;localMetadata=null
         message=decision.message
@@ -952,18 +960,18 @@ class MagnetActivity : ComponentActivity() {
         if(account!=uid||UserSessionManager.uid!=uid||locationHash!=hash)return
         downloadLocations=result
         val selectedId=selectedQueueId
-        val current=parseQueue.items(uid).firstOrNull{it.id==selectedId&&it.hash==hash&&it.state==MagnetQueueState.ACTION}?:return
+        val current=parseQueue.find(uid,selectedId)?.takeIf{it.hash==hash&&it.state==MagnetQueueState.ACTION}?:return
         // A location or old task record alone is not proof of a readable resource.
         // Reuse the existing identity-verified read-only resource paths.
         val recovered=withTimeoutOrNull(15000L){
             try{
                 if(openIndexed(hash)){
                     unresolvedLink=null;localConflict=false
-                    parseQueue.items(uid).firstOrNull{it.id==selectedId&&it.hash==hash&&it.state==MagnetQueueState.ACTION}?.let{latest->
+                    parseQueue.find(uid,selectedId)?.takeIf{it.hash==hash&&it.state==MagnetQueueState.ACTION}?.let{latest->
                         parseQueue.update(uid,latest.copy(state=MagnetQueueState.INDEXED,detail="已有索引资源 · 点击查看",
                             recordCid=null,cloudTasks=null,actionReason=null,localConflict=false,cloudChecked=true),expected=latest)
                     }
-                    queueItems=parseQueue.items(uid)
+                    refreshQueueView()
                     return@withTimeoutOrNull true
                 }
             }catch(e:CancellationException){throw e}catch(e:Exception){
@@ -973,11 +981,11 @@ class MagnetActivity : ComponentActivity() {
                 try{
                     openExisting(task)
                     unresolvedLink=null;localConflict=false
-                    parseQueue.items(uid).firstOrNull{it.id==selectedId&&it.hash==hash&&it.state==MagnetQueueState.ACTION}?.let{latest->
+                    parseQueue.find(uid,selectedId)?.takeIf{it.hash==hash&&it.state==MagnetQueueState.ACTION}?.let{latest->
                         parseQueue.update(uid,latest.copy(state=MagnetQueueState.CLOUD,detail="已有云资源 · 点击查看",
                             recordCid=null,cloudTasks=listOf(task),actionReason=null,localConflict=false,cloudChecked=true),expected=latest)
                     }
-                    queueItems=parseQueue.items(uid)
+                    refreshQueueView()
                     return@withTimeoutOrNull true
                 }catch(e:CancellationException){throw e}catch(e:Exception){
                     UnifiedLog.event("magnet_location","cloud_recheck_failed",error=e)
@@ -994,10 +1002,10 @@ class MagnetActivity : ComponentActivity() {
             result.historyQueryFailed->MagnetActionReason.HISTORY_QUERY
             else->MagnetQueuePresentation.reason(current)
         }
-        parseQueue.items(uid).firstOrNull{it.id==selectedId&&it.hash==hash&&it.state==MagnetQueueState.ACTION}?.let{latest->
+        parseQueue.find(uid,selectedId)?.takeIf{it.hash==hash&&it.state==MagnetQueueState.ACTION}?.let{latest->
             parseQueue.update(uid,latest.copy(actionReason=reason,detail=MagnetQueuePresentation.actionLabel(reason)),expected=latest)
         }
-        queueItems=parseQueue.items(uid)
+        refreshQueueView()
         message=MagnetQueuePresentation.actionLabel(reason)
     }
     private fun openDownloadLocation(cid:String){
@@ -1061,7 +1069,7 @@ class MagnetActivity : ComponentActivity() {
                 pendingOverlayItem=null
                 if(intent.getStringExtra("queueAccount")!=account){message="账号已切换";return@LaunchedEffect}
                 if(selectedQueueId!=id){
-                    val item=parseQueue.items(account).firstOrNull{it.id==id}
+                    val item=parseQueue.find(account,id)
                     if(item==null){message="该磁力任务已移除";backToTaskList()}
                     else openQueueItem(item)
                 }
@@ -1078,7 +1086,7 @@ class MagnetActivity : ComponentActivity() {
         LaunchedEffect(externalMode,configReady,account,resumed){
             if(externalMode&&configReady&&account.isNotBlank()&&resumed){
                 parseQueue.reconcileLocalHistory(account)
-                MagnetParseQueue.changes.collect{queueItems=parseQueue.items(account)}
+                MagnetParseQueue.changes.collect{refreshQueueView()}
             }
         }
         val links = remember(input) { input.handleText().filter { it.startsWith("magnet:", true) }
@@ -1110,7 +1118,9 @@ class MagnetActivity : ComponentActivity() {
             }
         }
         val viewing=record!=null || existingResource!=null || indexedHash!=null
-        val localExisting=externalMode&&queueItems.any{it.id==selectedQueueId&&it.state==MagnetQueueState.LOCAL_EXISTING}
+        val selectedTask=remember(account,queueVersion,selectedQueueId){parseQueue.find(account,selectedQueueId)}
+        val taskCount=remember(account,queueVersion){parseQueue.count(account)}
+        val localExisting=externalMode&&selectedTask?.state==MagnetQueueState.LOCAL_EXISTING
         Y115Page(if(externalMode&&selectedQueueId==null) "磁力任务" else if(localExisting&&!viewing) "本地已有" else if(externalMode) "选择文件" else if(!viewing) "磁力工作台" else if(existingResource!=null||indexedHash!=null) "已有资源 · 只读" else "选择文件",onBack={
             if(externalMode&&selectedQueueId!=null&&!busy)backToTaskList()
             else if(externalMode&&selectedQueueId==null)minimizePopup()
@@ -1118,19 +1128,19 @@ class MagnetActivity : ComponentActivity() {
             else finish()
         },dialog=externalMode,actions={
             if(externalMode&&selectedQueueId!=null)TextButton(
-                enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account&&queueItems.none{it.id==selectedQueueId&&it.pending},
+                enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account&&selectedTask?.pending!=true,
                 onClick={clearViewedMagnet()}){Text("清除任务")}
             if(externalMode)TextButton(onClick={minimizePopup()}){Text("折叠")}
         }) {
             Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if(externalMode&&selectedQueueId!=null&&queueItems.isNotEmpty())Text("任务列表 · "+queueItems.size+" 个任务",style=MaterialTheme.typography.bodySmall)
+                if(externalMode&&selectedQueueId!=null&&taskCount>0)Text("任务列表 · "+taskCount+" 个任务",style=MaterialTheme.typography.bodySmall)
                 if(externalMode&&!configReady&&pendingNewLinks.isNotEmpty()){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Text("还有 ${pendingNewLinks.size} 条新磁力",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
                         TextButton(enabled=!busy,onClick={
-                            input=(input.handleText().filter{MagnetIdentity.hash(it).isNotBlank()}+pendingNewLinks).distinctBy{MagnetIdentity.hash(it)}.take(100).joinToString("\n")
+                            input=(input.handleText().filter{MagnetIdentity.hash(it).isNotBlank()}+pendingNewLinks).distinctBy{MagnetIdentity.hash(it)}.joinToString("\n")
                             pendingNewLinks=emptyList();closeResource();autoInputArmed=false;retryLink=null;unresolvedLink=null
                         }){Text("切换链接")}
                     }
@@ -1159,7 +1169,7 @@ class MagnetActivity : ComponentActivity() {
                             }
                             if (configReady && !busy && account.isNotBlank() && UserSessionManager.uid == account) {
                                 if(localExisting){
-                                    val item=queueItems.firstOrNull{it.id==selectedQueueId}
+                                    val item=selectedTask
                                     if(item!=null)Text(item.title,style=MaterialTheme.typography.titleSmall)
                                     Text("来自已同步的115下载历史，不代表文件仍在网盘。",style=MaterialTheme.typography.bodySmall)
                                     unresolvedLink?.let{DownloadLocationCard(it)}
@@ -1442,7 +1452,7 @@ class MagnetActivity : ComponentActivity() {
         fun queueItemIntent(context:Context,account:String,id:String)=resumeIntent(context)
             .putExtra("overlayDetail",true).putExtra("queueAccount",account).putExtra("queueItem",id)
         fun intent(context: Context, links: List<String>, cid: String? = null, external: Boolean = false) = Intent(context, MagnetActivity::class.java)
-            .putStringArrayListExtra("magnets", ArrayList(links.take(100))).putExtra("external", external)
+            .putStringArrayListExtra("magnets", ArrayList(links)).putExtra("external", external)
             .apply { if (cid != null) putExtra("cid", cid);if(external)addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP) }
     }
 }
