@@ -49,6 +49,13 @@ import my.nanihadesuka.compose.ScrollbarSettings
 fun CreateSelectTorrentFileDialog(
     torrentBean: TorrentFileBean,
     enter: (infoHash: String, savePath: String, wanted: String) -> Unit
+) = CreateSelectTorrentFileDialog(torrentBean, null, enter)
+
+@Composable
+fun CreateSelectTorrentFileDialog(
+    torrentBean: TorrentFileBean,
+    onClearTask: (() -> Unit)?,
+    enter: (infoHash: String, savePath: String, wanted: String) -> Unit
 ) {
     if (!torrentBean.state) {
         return
@@ -57,7 +64,7 @@ fun CreateSelectTorrentFileDialog(
     val savePath = torrentBean.torrentName
 
     SelectTorrentFileDialog(
-        torrentBean.torrentFileListWeb, torrentBean.fileCount, torrentBean.fileSizeString
+        torrentBean.torrentFileListWeb, torrentBean.fileCount, torrentBean.fileSizeString, onClearTask
     ) { selectMap ->
         val wanted = selectMap.keys.sorted().joinToString(separator = ",")
         enter.invoke(infoHash, savePath, wanted)
@@ -69,6 +76,7 @@ private fun SelectTorrentFileDialog(
     torrentFileListWeb: List<TorrentFileListWeb>,
     fileCount: Int,
     fileSizeString: String,
+    onClearTask: (() -> Unit)?,
     enter: (Map<Int, TorrentFileListWeb>) -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -129,8 +137,13 @@ private fun SelectTorrentFileDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = ::cancel) {
-                Text(text = "取消")
+            Row {
+                if (onClearTask != null) {
+                    TextButton(onClick = onClearTask) { Text("清除任务") }
+                }
+                TextButton(onClick = ::cancel) {
+                    Text(text = "取消")
+                }
             }
         },
         title = {

@@ -119,6 +119,15 @@ class MagnetParseQueue(context:Context){
     fun remove(account:String,id:String)=synchronized(lock){
         write(account,read(account).filterNot{it.id==id&&it.state!=MagnetQueueState.RUNNING})
     }
+    /** Dismiss only the exact viewed queue item, never a cloud task or a newly claimed parse. */
+    fun dismissViewed(account:String,id:String,hash:String):Boolean=synchronized(lock){
+        if(account.isBlank()||UserSessionManager.uid!=account)return@synchronized false
+        val items=read(account)
+        val current=items.firstOrNull{it.id==id&&it.hash==hash}?:return@synchronized true
+        if(current.pending)return@synchronized false
+        write(account,items.filterNot{it.id==id})
+        true
+    }
     fun resetRefresh(account:String)=synchronized(lock){
         val items=read(account)
         val refreshed=items.map{if(it.waitingCloud||it.state in listOf(MagnetQueueState.MANAGED,MagnetQueueState.INDEXED,MagnetQueueState.CLOUD)&&it.titleEvidence.rank<MagnetTitlePolicy.CLOUD)

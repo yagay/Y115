@@ -249,6 +249,27 @@ class MagnetActivity : ComponentActivity() {
             finishAndRemoveTask()
         }else returnToQueue()
     }
+    /** Clear the local task only. No deletion, cancellation, or index mutation on 115. */
+    private fun clearViewedMagnet(expectedId:String?=selectedQueueId,expectedHash:String?=null){
+        if(busy||account.isBlank()||UserSessionManager.uid!=account||expectedId==null||selectedQueueId!=expectedId)return
+        val hash=expectedHash?:MagnetIdentity.hash(input)
+        if(hash.isBlank())return
+        try{
+            if(!parseQueue.dismissViewed(account,expectedId,hash)){
+                message="任务正在解析，请结束后清除"
+                return
+            }
+        }catch(e:Exception){
+            message="清除任务失败，请重试"
+            UnifiedLog.event("magnet_queue","dismiss_viewed_failed",error=e)
+            return
+        }
+        UnifiedLog.event("magnet_queue","dismiss_viewed")
+        autoInputArmed=false;pendingOverlayItem=null
+        queueItems=parseQueue.items(account)
+        backToTaskList()
+        if(!isFinishing)message="已清除当前磁力任务，网盘文件及下载记录保留"
+    }
     private fun returnToQueue(){
         closeResource();selectedQueueId=null;input="";retryLink=null;unresolvedLink=null
         cachedTorrent=null;localMetadata=null;showMatches=false;matchingTasks=emptyList()
@@ -1071,7 +1092,9 @@ class MagnetActivity : ComponentActivity() {
             else if(!externalMode&&viewing && !busy) closeResource()
             else finish()
         },dialog=externalMode,actions={
-            if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={backToTaskList()}){Text("任务列表")}
+            if(externalMode&&selectedQueueId!=null)TextButton(
+                enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account&&queueItems.none{it.id==selectedQueueId&&it.pending},
+                onClick={clearViewedMagnet()}){Text("清除任务")}
             if(externalMode)TextButton(onClick={minimizePopup()}){Text("折叠")}
         }) {
             Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1331,10 +1354,17 @@ class MagnetActivity : ComponentActivity() {
             AlertDialog(onDismissRequest={localMetadata=null},title={Text("已获取并验证种子")},
                 text={Text("共 ${metadata.files} 个文件 · ${metadata.size/1048576} MiB。上传种子后由115返回可选择的文件索引，不会直接提交离线任务。")},
                 confirmButton={TextButton(enabled=!busy,onClick={uploadMetadata(metadata)}){Text("上传并选择文件")}},
-                dismissButton={TextButton(onClick={localMetadata=null}){Text("取消")}})
+                dismissButton={Row{
+                    if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={clearViewedMagnet(expectedHash=metadata.hash)}){Text("清除任务")}
+                    TextButton(onClick={localMetadata=null}){Text("取消")}
+                }})
         }
         cachedTorrent?.let { bean ->
-            github.zerorooot.nap511.ui.dialog.CreateSelectTorrentFileDialog(bean) { hash,path,wanted ->
+            val viewedId=selectedQueueId
+            val clearAction:(()->Unit)?=if(externalMode&&viewedId!=null&&!busy) {
+                { clearViewedMagnet(viewedId,bean.infoHash.lowercase(java.util.Locale.ROOT)) }
+            }else null
+            github.zerorooot.nap511.ui.dialog.CreateSelectTorrentFileDialog(bean,clearAction) { hash,path,wanted ->
                 cachedTorrent=null
                 if(wanted.isNotBlank()) submitCachedTorrent(hash,path,wanted,bean)
             }
@@ -1359,7 +1389,10 @@ class MagnetActivity : ComponentActivity() {
                 }
             }},
             confirmButton={TextButton(onClick={showMatches=false}){Text("关闭")}},
-            dismissButton={if(matchingTasks.none{it.type==OfflineTaskType.DownloadingList})retryLink?.let{link->TextButton(onClick={showMatches=false;confirmRetry=link}){Text("重新下载")}}})
+            dismissButton={Row{
+                if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={clearViewedMagnet()}){Text("清除任务")}
+                if(matchingTasks.none{it.type==OfflineTaskType.DownloadingList})retryLink?.let{link->TextButton(onClick={showMatches=false;confirmRetry=link}){Text("重新下载")}}
+            }})
         if (showSave) AlertDialog(onDismissRequest = { showSave = false }, title = { Text("保存选中文件？") },
             text = { Text("移动到指定手动保存目录（默认 /${cloudLayout.root}/${cloudLayout.saved}），不保留子目录结构。未选文件仍留在临时目录，不会移动到根目录。") },
             confirmButton = { TextButton(onClick = { showSave = false; save() }) { Text("确认") } },
