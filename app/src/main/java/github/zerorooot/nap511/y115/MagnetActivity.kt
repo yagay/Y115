@@ -126,7 +126,9 @@ class MagnetActivity : ComponentActivity() {
         val options=prefs.read()
         videoOnly=options.videoOnly;minMiB=options.minMiB
         expectedSeedHash = savedInstanceState?.getString("expectedSeedHash").orEmpty()
-        input = savedInstanceState?.getString("input") ?: intent.getStringArrayListExtra("magnets")?.joinToString("\n").orEmpty()
+        val initialLinks=MagnetImportPayload.read(this,intent)
+        input = if(externalMode&&initialLinks.isNotEmpty())initialLinks.joinToString("\n")
+            else savedInstanceState?.getString("input") ?: initialLinks.joinToString("\n")
         autoInputArmed=!externalMode&&savedInstanceState==null&&input.isNotBlank()
         if (externalMode) message = "正在初始化磁力解析…"
         setContent { Y115Theme(settings) {
@@ -158,6 +160,7 @@ class MagnetActivity : ComponentActivity() {
                 pendingNewLinks=emptyList();input=""
                 configReady=true
                 enqueueExternal(incoming,dest)
+                MagnetImportPayload.consume(this@MagnetActivity,intent)
             }
             message = when {
                 account.isBlank() || UserSessionManager.uid != account -> "请先在主界面登录115"
@@ -216,20 +219,24 @@ class MagnetActivity : ComponentActivity() {
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
         if(!externalMode)return
+        val incomingLinks=MagnetImportPayload.read(this,intent)
         if(intent.getBooleanExtra("overlayDetail",false)){
             if(intent.getStringExtra("queueAccount")!=UserSessionManager.uid)return
             setIntent(intent);overlayDetail=true
             MagnetFloatService.setListVisible(true,true)
             pendingOverlayItem=intent.getStringExtra("queueItem")
-        }else if(intent.getStringArrayListExtra("magnets").orEmpty().isEmpty()){
+        }else if(incomingLinks.isEmpty()){
             if(!busy){overlayDetail=false;pendingOverlayItem=null;returnToQueue();MagnetFloatService.setListVisible(true)}
         }
-        val incoming=intent.getStringArrayListExtra("magnets").orEmpty().filter{MagnetIdentity.hash(it).isNotBlank()}
+        val incoming=incomingLinks.filter{MagnetIdentity.hash(it).isNotBlank()}
         if(incoming.isEmpty())return
         val existing=input.handleText().map{MagnetIdentity.hash(it)}.toSet()
         val additions=incoming.filter{MagnetIdentity.hash(it) !in existing}
         if(configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
-            lifecycleScope.launch{enqueueExternal(incoming,intent.getStringExtra("cid"))}
+            lifecycleScope.launch{
+                enqueueExternal(incoming,intent.getStringExtra("cid"))
+                MagnetImportPayload.consume(this@MagnetActivity,intent)
+            }
         }else if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{MagnetIdentity.hash(it)}
     }
     private suspend fun enqueueExternal(links:List<String>,targetCid:String?=null){
@@ -1452,7 +1459,11 @@ class MagnetActivity : ComponentActivity() {
         fun queueItemIntent(context:Context,account:String,id:String)=resumeIntent(context)
             .putExtra("overlayDetail",true).putExtra("queueAccount",account).putExtra("queueItem",id)
         fun intent(context: Context, links: List<String>, cid: String? = null, external: Boolean = false) = Intent(context, MagnetActivity::class.java)
-            .putStringArrayListExtra("magnets", ArrayList(links)).putExtra("external", external)
-            .apply { if (cid != null) putExtra("cid", cid);if(external)addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP) }
+            .putExtra("external", external)
+            .apply {
+                MagnetImportPayload.put(context,this,links)
+                if (cid != null) putExtra("cid", cid)
+                if(external)addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
     }
 }

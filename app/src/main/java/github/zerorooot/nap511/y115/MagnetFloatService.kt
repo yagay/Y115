@@ -38,6 +38,8 @@ class MagnetFloatService:Service(){
     private var filterButtons:Map<MagnetQueueFilter,TextView> = emptyMap()
     private var panelEmpty:TextView?=null
     private var renderedFilter:MagnetQueueFilter?=null
+    private var panelLimit=100
+    private var loadMoreButton:TextView?=null
     private var expanded=false
     private var bubbleTouchActive=false
     private var panelOpeningDetail=false
@@ -58,7 +60,7 @@ class MagnetFloatService:Service(){
         account=UserSessionManager.uid
         if(account.isBlank()||!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return START_NOT_STICKY}
         queue.reconcileLocalHistory(account)
-        if(!promote(queue.items(account))){showFallback(this);stopSelf();return START_NOT_STICKY}
+        if(!promote(queue.activeItems(account),queue.count(account))){showFallback(this);stopSelf();return START_NOT_STICKY}
         if(intent?.action==ACTION_OPEN_PANEL){
             expanded=true;panelOpeningDetail=false;expandAfterDetail=false
         }
@@ -80,7 +82,7 @@ class MagnetFloatService:Service(){
                 if(UserSessionManager.uid!=account||!Settings.canDrawOverlays(this@MagnetFloatService)){stopSelf();break}
                 render()
                 val now=android.os.SystemClock.elapsedRealtime()
-                if(now-lastProgressRefresh>=30000L&&queue.items(account).any{it.waitingCloud}){
+                if(now-lastProgressRefresh>=30000L&&queue.activeItems(account).any{it.waitingCloud}){
                     lastProgressRefresh=now
                     try{MagnetParseQueue.refreshVisible(applicationContext,account)}
                     catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_float","progress_refresh_failed",error=e)}
@@ -91,9 +93,9 @@ class MagnetFloatService:Service(){
         return START_NOT_STICKY
     }
 
-    private fun promote(items:List<MagnetQueueItem>):Boolean{
+    private fun promote(items:List<MagnetQueueItem>,total:Int):Boolean{
         return try{
-            val note=notification(this,items,true)
+            val note=notification(this,items,true,total)
             if(Build.VERSION.SDK_INT>=34)startForeground(NOTIFICATION,note,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else startForeground(NOTIFICATION,note)
             foreground=true
@@ -117,20 +119,21 @@ class MagnetFloatService:Service(){
     }
     private fun render(){
         if(account.isBlank()||UserSessionManager.uid!=account){stopSelf();return}
-        val items=queue.items(account)
-        if(items.isEmpty()){stopSelf();return}
+        val total=queue.count(account)
+        if(total==0){stopSelf();return}
+        val items=queue.activeItems(account)
         if(!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return}
         val pending=items.count{it.active}
         val progress=progressLabel(items)
-        val notificationText="${items.size}:$pending:$progress"
+        val notificationText="$total:$pending:$progress"
         val manager=getSystemService(NotificationManager::class.java)
         if(pending>0){
             // A foreground service must have a notification on Android. Do not create a second one.
-            if(!foreground&&!promote(items)){showFallback(this);stopSelf();return}
+            if(!foreground&&!promote(items,total)){showFallback(this);stopSelf();return}
             manager.cancel(FALLBACK)
             if(lastNotificationText!=notificationText){
                 lastNotificationText=notificationText
-                runCatching{manager.notify(NOTIFICATION,notification(this,items,true))}
+                runCatching{manager.notify(NOTIFICATION,notification(this,items,true,total))}
             }
         }else{
             // Completed tasks remain in the queue; only the foreground/notification is retired.
@@ -141,7 +144,7 @@ class MagnetFloatService:Service(){
         if(pending==0&&!expanded&&activityMode.value!=2){
             if(idleHide?.isActive!=true)idleHide=scope.launch{
                 delay(8000)
-                if(!expanded&&activityMode.value!=2&&queue.items(account).none{it.active}){
+                if(!expanded&&activityMode.value!=2&&queue.activeCount(account)==0){
                     showFallback(this@MagnetFloatService);stopSelf()
                 }
             }
@@ -158,9 +161,9 @@ class MagnetFloatService:Service(){
         if(bubble==null)createBubble()
         if(expanded&&activityMode.value==0&&!panelOpeningDetail&&panel==null){createPanel();updatePanel(items)}
         bubble?.apply{
-            text=if(pending>0)"$pending/${items.size}\n$progress" else "Y"+(if(items.size>99)"99+" else items.size.toString())
+            text=if(pending>0)"$pending/$total\n$progress" else "Y"+(if(total>999)"999+" else total.toString())
             textSize=if(pending>0)11f else 15f
-            contentDescription="Y115 磁力任务，共 "+items.size+" 个，"+pending+" 个处理中，"+progress+"，点击展开或收回，长按关闭"
+            contentDescription="Y115 磁力任务，共 "+total+" 个，"+pending+" 个处理中，"+progress+"，点击展开或收回，长按关闭"
             background=GradientDrawable().apply{
                 shape=GradientDrawable.OVAL
                 setColor(if(pending>0)Color.rgb(41,105,201)else Color.rgb(38,116,92))
@@ -280,7 +283,7 @@ class MagnetFloatService:Service(){
     private inner class QueueAdapter:BaseAdapter(){
         private var rows=emptyList<MagnetQueueItem>()
         fun submit(items:List<MagnetQueueItem>,resetScroll:Boolean=false){
-            val next=items.asReversed()
+            val next=items
             if(rows==next&&!resetScroll)return
             val list=listView
             val first=list?.firstVisiblePosition?:0
@@ -385,6 +388,8 @@ class MagnetFloatService:Service(){
             addView(panelEmpty,FrameLayout.LayoutParams(-1,-1))
         }
         root.addView(listArea,LinearLayout.LayoutParams(-1,0,1f))
+        loadMoreButton=smallButton("加载更多"){panelLimit+=100;render()}
+        root.addView(loadMoreButton!!,LinearLayout.LayoutParams(-1,dp(36)))
         val footer=LinearLayout(this).apply{
             gravity=Gravity.END
             addView(smallButton("刷新"){queue.resetRefresh(account);scheduleQueue()})
@@ -431,9 +436,16 @@ class MagnetFloatService:Service(){
         if(panel==null)return
         val count=items.count{it.pending||it.waitingCloud}
         val selected=MagnetQueueFilter.read(this,account)
-        val shown=items.filter(selected::matches)
-        val counts=MagnetQueueFilter.counts(items)
-        panelSummary?.text="显示 "+shown.size+"/"+items.size+" 个 · "+count+" 个处理中"+if(count>0)" · "+progressLabel(items) else ""
+        if(renderedFilter!=selected)panelLimit=100
+        val counts=queue.counts(account)
+        val shown=queue.page(account,selected,panelLimit)
+        val matching=counts[selected]?:0
+        val total=counts[MagnetQueueFilter.ALL]?:0
+        panelSummary?.text="显示 "+shown.size+"/"+matching+" 个 · 共 "+total+" · "+count+" 个处理中"+if(count>0)" · "+progressLabel(items) else ""
+        loadMoreButton?.apply{
+            visibility=if(shown.size<matching)View.VISIBLE else View.GONE
+            text="加载更多（剩余 "+(matching-shown.size)+" 条）"
+        }
         filterButtons.forEach{(filter,button)->
             val active=filter==selected
             button.text=filter.label+" ("+(counts[filter]?:0)+")"
@@ -449,7 +461,7 @@ class MagnetFloatService:Service(){
     private fun removePanel(){
         panel?.let{runCatching{wm.removeViewImmediate(it)}}
         panel=null;panelParams=null;panelSummary=null;listView=null;listAdapter=null;lastPanelBounds=null
-        filterButtons=emptyMap();panelEmpty=null;renderedFilter=null
+        filterButtons=emptyMap();panelEmpty=null;renderedFilter=null;loadMoreButton=null;panelLimit=100
     }
     private fun removeBubble(){
         bubbleTouchActive=false
@@ -541,7 +553,7 @@ class MagnetFloatService:Service(){
             context.stopService(Intent(context,MagnetFloatService::class.java))
             showFallback(context)
         }
-        private fun notification(context:Context,items:List<MagnetQueueItem>,floating:Boolean):Notification{
+        private fun notification(context:Context,items:List<MagnetQueueItem>,floating:Boolean,total:Int):Notification{
             val manager=context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL,"Y115 磁力任务",NotificationManager.IMPORTANCE_LOW))
             val intent=PendingIntent.getActivity(context,NOTIFICATION,entryIntent(context),
@@ -549,7 +561,7 @@ class MagnetFloatService:Service(){
             val pending=items.count{it.active}
             return NotificationCompat.Builder(context,CHANNEL).setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle("Y115 磁力任务")
-                .setContentText("共 "+items.size+" 个任务 · "+pending+" 个处理中 · "+progressLabel(items)+" · 点击查看")
+                 .setContentText("共 "+total+" 个任务 · "+pending+" 个处理中 · "+progressLabel(items)+" · 点击查看")
                 .setContentIntent(intent).setOnlyAlertOnce(true).setOngoing(floating)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
         }
@@ -560,9 +572,10 @@ class MagnetFloatService:Service(){
             // Remove the legacy restore notification too, including on upgrade/account switch.
             manager.cancel(71045)
             if(account.isBlank()||!manager.areNotificationsEnabled()){manager.cancel(FALLBACK);return}
-            val items=MagnetParseQueue(context).items(account)
-            if(items.none{it.active}){manager.cancel(FALLBACK);return}
-            runCatching{manager.notify(FALLBACK,notification(context,items,false))}
+            val queue=MagnetParseQueue(context)
+            val items=queue.activeItems(account)
+            if(items.isEmpty()){manager.cancel(FALLBACK);return}
+            runCatching{manager.notify(FALLBACK,notification(context,items,false,queue.count(account)))}
         }
     }
 }
