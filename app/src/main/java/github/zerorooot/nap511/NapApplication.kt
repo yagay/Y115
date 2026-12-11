@@ -36,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
@@ -112,14 +113,35 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
                     if(!runtime.startupError.value && UserSessionManager.uid.isNotBlank()) runCatching {
                         github.zerorooot.nap511.y115.TempCategoryWorker.schedule(this@NapApplication,immediate=true)
                         val queue=github.zerorooot.nap511.y115.MagnetParseQueue(this@NapApplication)
+                        queue.recoverLegacyUnverified(UserSessionManager.uid)
                         val magnetItems=queue.items(UserSessionManager.uid)
                         github.zerorooot.nap511.y115.MagnetFloatService.onQueueChanged(this@NapApplication,UserSessionManager.uid,magnetItems)
-                        if(magnetItems.any{it.pending||it.needsRefresh})
-                            github.zerorooot.nap511.y115.MagnetParseQueue.schedule(this@NapApplication,UserSessionManager.uid)
                         val index=github.zerorooot.nap511.y115.MagnetIndex.get(this@NapApplication)
                         if(index.enabled()) github.zerorooot.nap511.y115.MagnetIndexWorker.schedule(this@NapApplication,
                             immediate=System.currentTimeMillis()-index.lastAttempt(UserSessionManager.uid)>6L*60*60*1000)
                     }.onFailure { github.zerorooot.nap511.y115.UnifiedLog.event("magnet_index","schedule_failed",error=it) }
+                }
+            }
+
+            // Resume only this account's durable queue when a login is installed/refreshed.
+            appScope.launch {
+                val runtime=github.zerorooot.nap511.y115.AccountRuntime
+                runtime.ready.first{it}
+                UserSessionManager.revision.collectLatest {
+                    val uid=UserSessionManager.uid
+                    val cookie=UserSessionManager.cookie
+                    if(uid.isNotBlank()&&cookie.isNotBlank()&&!runtime.startupError.value&&!runtime.switching.get()){
+                        try {
+                            settingsRepository.settingUiStateFlow.first{it.isLoaded&&it.uid==uid&&it.cookie==cookie}
+                            if(UserSessionManager.uid==uid&&UserSessionManager.cookie==cookie){
+                                val queue=github.zerorooot.nap511.y115.MagnetParseQueue(this@NapApplication)
+                                queue.recoverLegacyUnverified(uid)
+                                if(queue.hasPending(uid)||queue.hasWaitingLogin(uid)||queue.hasRefresh(uid))
+                                    github.zerorooot.nap511.y115.MagnetParseQueue.schedule(this@NapApplication,uid)
+                            }
+                        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(e:Exception){github.zerorooot.nap511.y115.UnifiedLog.event("magnet_queue","login_resume_schedule_failed",error=e)}
+                    }
                 }
             }
 

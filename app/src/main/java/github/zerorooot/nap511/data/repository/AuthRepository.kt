@@ -11,6 +11,8 @@ import com.google.gson.reflect.TypeToken
 import github.zerorooot.nap511.data.model.AvatarBean
 import github.zerorooot.nap511.data.model.Base115Response
 import github.zerorooot.nap511.util.ConfigKeyUtil
+import github.zerorooot.nap511.y115.LoginRequiredException
+import github.zerorooot.nap511.y115.AccountLoginGate
 import github.zerorooot.nap511.data.network.client.NetworkClient
 import github.zerorooot.nap511.data.network.client.UserSessionManager
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +78,7 @@ class DefaultAuthRepository(
 
         runCatching {
             okHttpClient.newCall(request).execute().use { response ->
+                if (response.code == 401) throw LoginRequiredException()
                 if (!response.isSuccessful) {
                     error("网络请求失败: HTTP ${response.code}")
                 }
@@ -86,7 +89,14 @@ class DefaultAuthRepository(
                 val type = object : TypeToken<Base115Response<AvatarBean>>() {}.type
                 val result = gson.fromJson<Base115Response<AvatarBean>>(bodyStr, type)
 
-                val rawAvatarBean = result?.data ?: error("验证失败，请重试")
+                val rawAvatarBean = result?.data ?: run {
+                    val json = JsonParser.parseString(bodyStr).takeIf { it.isJsonObject }?.asJsonObject
+                    val detail = listOf("message", "msg", "error", "error_msg").mapNotNull { key ->
+                        json?.get(key)?.takeIf { it.isJsonPrimitive }?.asString
+                    }.joinToString(" ")
+                    if (AccountLoginGate.explicitLoginRejection(detail)) throw LoginRequiredException()
+                    error("无法确认115登录状态，请重试")
+                }
 
                 val expireString = Instant.ofEpochSecond(rawAvatarBean.expire)
                     .atZone(ZoneId.systemDefault())

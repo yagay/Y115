@@ -11,7 +11,12 @@ import java.text.Normalizer
 enum class LtxDecision(val message:String){
     ALLOW("已确认 LTX"),
     NON_LTX("已跳过 · 种子不含 LTX，未提交云下载"),
-    UNKNOWN("已跳过 · 无法确认 LTX 元数据，未提交云下载")
+    UNKNOWN("待验证 LTX · 无法获取完整元数据，点击重试，未提交云下载");
+    fun blockedState():MagnetQueueState=when(this){
+        NON_LTX->MagnetQueueState.SKIPPED
+        UNKNOWN->MagnetQueueState.LTX_UNVERIFIED
+        ALLOW->error("已验证通过，不应阻止下载")
+    }
 }
 
 /** Only verified metadata or account-local positive evidence can authorize a new submission.
@@ -41,6 +46,8 @@ object MagnetLtxGate {
             val resolved=seed?.takeIf{it.infoHash.equals(hash,true)}?:try{
                 SeedIndex(context).resolve(repo,account,hash)
             }catch(e:CancellationException){throw e}catch(e:Exception){
+                if(AccountLoginGate.isRejection(e))throw LoginRequiredException()
+                session.requireValid()
                 UnifiedLog.event("magnet_ltx","seed_lookup_unavailable",error=e)
                 null
             }
@@ -56,6 +63,8 @@ object MagnetLtxGate {
             return if(metadata.hasLtx)LtxDecision.ALLOW else LtxDecision.NON_LTX
         }
         val decision=try{resolve()}catch(e:CancellationException){throw e}catch(e:Exception){
+            if(AccountLoginGate.isRejection(e))throw LoginRequiredException()
+            session.requireValid()
             UnifiedLog.event("magnet_ltx","metadata_unavailable",error=e)
             LtxDecision.UNKNOWN
         }
@@ -63,7 +72,7 @@ object MagnetLtxGate {
         UnifiedLog.event("magnet_ltx",when(decision){
             LtxDecision.ALLOW->"allowed"
             LtxDecision.NON_LTX->"skipped_non_ltx"
-            LtxDecision.UNKNOWN->"skipped_unverified"
+            LtxDecision.UNKNOWN->"awaiting_verification"
         })
         decision
     }

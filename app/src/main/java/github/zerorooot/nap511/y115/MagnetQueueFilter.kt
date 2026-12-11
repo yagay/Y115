@@ -14,12 +14,16 @@ enum class MagnetQueueFilter(val label:String){
     FAILED("失败"),
     MANUAL("待解析"),
     SKIPPED("已跳过"),
+    WAITING_LOGIN("等待登录"),
+    LTX_UNVERIFIED("待验证 LTX"),
     OTHER("其他");
 
     fun matches(item:MagnetQueueItem)=this==ALL||this==category(item)
 
     companion object{
         fun category(item:MagnetQueueItem):MagnetQueueFilter=when{
+            item.state==MagnetQueueState.WAITING_LOGIN->WAITING_LOGIN
+            item.state==MagnetQueueState.LTX_UNVERIFIED->LTX_UNVERIFIED
             item.state==MagnetQueueState.SKIPPED->SKIPPED
             item.state==MagnetQueueState.ACTION->ACTION
             item.state==MagnetQueueState.LOCAL_EXISTING->LOCAL_EXISTING

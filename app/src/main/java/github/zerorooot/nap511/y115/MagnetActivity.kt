@@ -40,6 +40,7 @@ import javax.inject.Inject
 class MagnetActivity : ComponentActivity() {
     @Inject lateinit var repo: FileRepository
     @Inject lateinit var settings: SettingsRepository
+    @Inject lateinit var auth: github.zerorooot.nap511.data.repository.AuthRepository
     private lateinit var store: PreviewStore
     private lateinit var service: PreviewRepository
     private lateinit var cloud: CloudDirectoryManager
@@ -243,7 +244,7 @@ class MagnetActivity : ComponentActivity() {
         val target=targetCid?.takeIf{DirectoryScope.validId(it)}?:cfg.defaultOfflineCid.ifBlank{"0"}
         val uid=account
         val count=withContext(Dispatchers.IO){
-            SessionGuard.capture(uid).requireValid()
+            check(UserSessionManager.uid==uid&&!AccountRuntime.switching.get()){"账号已切换"}
             parseQueue.enqueue(uid,links,target,cfg.magnetAutoParse)
         }
         if(account!=uid||UserSessionManager.uid!=uid)return true
@@ -293,7 +294,8 @@ class MagnetActivity : ComponentActivity() {
     private fun openQueueItem(item:MagnetQueueItem){
         if(busy||item.pending)return
         if(item.state==MagnetQueueState.SKIPPED){message=item.detail;return}
-        if(item.state==MagnetQueueState.MANUAL||item.state==MagnetQueueState.FAILED){
+        if(item.state==MagnetQueueState.WAITING_LOGIN){message=item.detail;startActivity(Intent(this,AccountActivity::class.java));return}
+        if(item.state==MagnetQueueState.MANUAL||item.state==MagnetQueueState.FAILED||item.state==MagnetQueueState.LTX_UNVERIFIED){
             parseQueue.start(account,item.id);refreshQueueView()
             lifecycleScope.launch{try{MagnetParseQueue.schedule(applicationContext,account)}catch(e:CancellationException){throw e}catch(e:Exception){message="后台调度失败，请重试"}}
             return
@@ -706,14 +708,31 @@ class MagnetActivity : ComponentActivity() {
     private suspend fun allowLtx(link:String,enabled:Boolean,seed:github.zerorooot.nap511.data.model.TorrentFileBean?=null):Boolean{
         if(!enabled)return true
         message="正在对比本地磁力记录 / 验证 LTX"
-        val decision=MagnetLtxGate.evaluate(this,repo,account,link,seed)
+        val revision=UserSessionManager.revision.value
+        val decision=try{
+            AccountLoginGate.verify(auth,account)
+            MagnetLtxGate.evaluate(this,repo,account,link,seed).also{
+                if(it==LtxDecision.UNKNOWN)AccountLoginGate.verify(auth,account,maxAgeMillis=15_000L)
+            }
+        }catch(e:CancellationException){throw e}catch(e:Exception){
+            if(AccountLoginGate.isRejection(e)||AccountLoginGate.rejected(account)){
+                AccountLoginGate.noteRejected(account,revision)
+                parseQueue.findHash(account,MagnetIdentity.hash(link))?.takeIf{!it.pending&&!it.waitingCloud}?.let{item->
+                    parseQueue.update(account,item.copy(state=MagnetQueueState.WAITING_LOGIN,detail="等待登录115 · 登录后重新确认",resumeAfterLogin=false),expected=item)
+                    refreshQueueView()
+                }
+                message="115账号未登录或已失效，请重新登录";return false
+            }
+            UnifiedLog.event("magnet_ltx","manual_verification_unavailable",error=e)
+            LtxDecision.UNKNOWN
+        }
         if(decision==LtxDecision.ALLOW)return true
         val hash=MagnetIdentity.hash(link)
         parseQueue.findHash(account,hash)?.takeIf{it.hash==hash&&!it.waitingCloud&&!it.pending}?.let{item->
-            parseQueue.update(account,item.copy(state=MagnetQueueState.SKIPPED,detail=decision.message,actionReason=null),expected=item)
+            parseQueue.update(account,item.copy(state=decision.blockedState(),detail=decision.message,actionReason=null),expected=item)
             refreshQueueView()
         }
-        unresolvedLink=null;retryLink=null;confirmCloud=null;confirmRetry=null;cachedTorrent=null;localMetadata=null
+        unresolvedLink=null;retryLink=link.takeIf{decision==LtxDecision.UNKNOWN};confirmCloud=null;confirmRetry=null;cachedTorrent=null;localMetadata=null
         message=decision.message
         return false
     }

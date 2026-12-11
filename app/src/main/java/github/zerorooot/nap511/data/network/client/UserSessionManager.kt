@@ -14,6 +14,9 @@ import github.zerorooot.nap511.ui.model.SettingUiState
  * 磁盘持久化完全解耦，由上层领域仓储（如 SettingsRepository / AuthRepository）统一负责。
  */
 object UserSessionManager {
+    private val mutableRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val revision: kotlinx.coroutines.flow.StateFlow<Long> = mutableRevision
+    private fun changed() { mutableRevision.value += 1L }
     var cookie: String by mutableStateOf("")
         private set
 
@@ -28,12 +31,14 @@ object UserSessionManager {
         this.uid = uid
         this.requestLimitCount = requestLimitCount
         github.zerorooot.nap511.y115.MagnetIndex.sessionChanged()
+        changed()
     }
 
     fun updateSession(newCookie: String, newUid: String) {
         this.cookie = newCookie
         this.uid = newUid
         github.zerorooot.nap511.y115.MagnetIndex.sessionChanged()
+        changed()
     }
 
     fun clearSession() {
@@ -41,7 +46,10 @@ object UserSessionManager {
     }
 
     fun updateCookie(newCookie: String) {
-        this.cookie = newCookie
+        if (this.cookie != newCookie) {
+            this.cookie = newCookie
+            changed()
+        }
     }
 
     fun updateRequestLimitCount(count: String) {

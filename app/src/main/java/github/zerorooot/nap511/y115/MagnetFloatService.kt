@@ -270,7 +270,7 @@ class MagnetFloatService:Service(){
         if(account!=UserSessionManager.uid)return
         val item=queue.find(account,id)?:return
         if(item.pending)return
-        if(item.state==MagnetQueueState.MANUAL||item.state==MagnetQueueState.FAILED){
+        if(item.state==MagnetQueueState.MANUAL||item.state==MagnetQueueState.FAILED||item.state==MagnetQueueState.LTX_UNVERIFIED){
             queue.start(account,id);scheduleQueue();return
         }
         panelOpeningDetail=true;expanded=false;removePanel()

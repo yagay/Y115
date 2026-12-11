@@ -8,6 +8,7 @@ import github.zerorooot.nap511.data.model.TorrentFileBean
 import github.zerorooot.nap511.data.model.OfflineTaskType
 import github.zerorooot.nap511.data.network.client.UserSessionManager
 import github.zerorooot.nap511.data.repository.FileRepository
+import github.zerorooot.nap511.data.repository.AuthRepository
 import github.zerorooot.nap511.data.repository.SettingsRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -26,14 +27,15 @@ import androidx.concurrent.futures.await
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-enum class MagnetQueueState { MANUAL, QUEUED, RUNNING, MANAGED, INDEXED, CLOUD, SEED, LOCAL, ACTION, FAILED, SKIPPED, LOCAL_EXISTING }
+enum class MagnetQueueState { MANUAL, QUEUED, RUNNING, MANAGED, INDEXED, CLOUD, SEED, LOCAL, ACTION, FAILED, SKIPPED, LOCAL_EXISTING, WAITING_LOGIN, LTX_UNVERIFIED }
 data class MagnetQueueItem(
     val id:String,val link:String,val hash:String,val title:String,
     val dest:String,val state:MagnetQueueState,val detail:String="",
     val recordCid:String?=null,val cloudTasks:List<PreviewTaskState>?=null,
     val seed:TorrentFileBean?=null,val cloudChecked:Boolean=false,val localConflict:Boolean=false,
     val titleRank:Int=0,val lastRefresh:Long=0,val refreshChecks:Int=0,val progressPercent:Int?=null,
-    val actionReason:MagnetActionReason?=null,val completionKnown:Boolean=false
+    val actionReason:MagnetActionReason?=null,val completionKnown:Boolean=false,
+    val resumeAfterLogin:Boolean=false
 ){
     val pending get()=state==MagnetQueueState.QUEUED||state==MagnetQueueState.RUNNING
     val waitingCloud get()=!completionKnown&&(state==MagnetQueueState.MANAGED||state==MagnetQueueState.CLOUD)&&
@@ -79,6 +81,24 @@ class MagnetParseQueue(context:Context){
     fun queuedCount(account:String):Int=synchronized(lock){database.count(account,"state='QUEUED'")}
     fun activeCount(account:String):Int=synchronized(lock){database.count(account,"active=1")}
     fun hasPending(account:String):Boolean=synchronized(lock){database.count(account,"state IN ('QUEUED','RUNNING')")>0}
+    fun hasWaitingLogin(account:String):Boolean=synchronized(lock){database.count(account,"state='WAITING_LOGIN'")>0}
+    fun pauseForLogin(account:String)=synchronized(lock){
+        updateRows(account,database.read(account,"state IN ('QUEUED','RUNNING')").map{
+            it.copy(state=MagnetQueueState.WAITING_LOGIN,detail="等待登录115 · 登录后自动继续",resumeAfterLogin=true)
+        })
+    }
+    fun resumeLogin(account:String)=synchronized(lock){
+        updateRows(account,database.read(account,"state='WAITING_LOGIN'").map{
+            it.copy(state=if(it.resumeAfterLogin)MagnetQueueState.QUEUED else MagnetQueueState.LTX_UNVERIFIED,
+                detail=if(it.resumeAfterLogin)"登录已恢复 · 等待解析" else "登录已恢复 · 点击重新验证 LTX",
+                resumeAfterLogin=false)
+        })
+    }
+    fun recoverLegacyUnverified(account:String)=synchronized(lock){
+        updateRows(account,database.read(account,"state='SKIPPED'").filter{
+            it.detail.contains("无法确认 LTX 元数据")
+        }.map{it.copy(state=MagnetQueueState.LTX_UNVERIFIED,detail=LtxDecision.UNKNOWN.message)})
+    }
     fun hasRefresh(account:String):Boolean=synchronized(lock){database.count(account,"refresh=1")>0}
     fun activeItems(account:String):List<MagnetQueueItem> = synchronized(lock){database.read(account,"active=1")}
     fun refreshItems(account:String):List<MagnetQueueItem> = synchronized(lock){database.read(account,"refresh=1")}
@@ -119,7 +139,10 @@ class MagnetParseQueue(context:Context){
             val item=MagnetQueueItem(UUID.randomUUID().toString(),link,hash,title.name,dest,
                 if(auto)MagnetQueueState.QUEUED else MagnetQueueState.MANUAL,titleRank=title.rank)
             val resolved=if(hash !in freshHashes&&index.hasPreferredCompletedHistory(account,hash))
-                item.asLocalExisting(index.localCompletedName(account,hash)) else item
+                item.asLocalExisting(index.localCompletedName(account,hash))
+                else if(auto&&(UserSessionManager.cookie.isBlank()||AccountLoginGate.rejected(account)))
+                    item.copy(state=MagnetQueueState.WAITING_LOGIN,detail="等待登录115 · 登录后自动继续",resumeAfterLogin=true)
+                else item
             items.add(resolved)
             val evidence=resolved.titleEvidence
             if(evidence.rank>0&&(titles[hash]?.rank?:0)<=evidence.rank){titles.remove(hash);titles[hash]=evidence}
@@ -179,7 +202,7 @@ class MagnetParseQueue(context:Context){
             .filter{it.lastRefresh!=0L||it.refreshChecks!=0}.map{it.copy(lastRefresh=0,refreshChecks=0)})
     }
     fun clearResolved(account:String)=synchronized(lock){
-        if(database.delete(account,"active=0 AND state NOT IN ('MANUAL','ACTION','FAILED')")>0)publish(account)
+        if(database.delete(account,"active=0 AND state NOT IN ('MANUAL','ACTION','FAILED','WAITING_LOGIN','LTX_UNVERIFIED')")>0)publish(account)
     }
     fun recoverInterrupted(account:String)=synchronized(lock){
         updateRows(account,database.read(account,"state='RUNNING'").map{it.copy(state=MagnetQueueState.QUEUED,detail="等待恢复查询")})
@@ -226,7 +249,7 @@ class MagnetParseQueue(context:Context){
 @HiltWorker
 class MagnetParseWorker @AssistedInject constructor(
     @Assisted context:Context,@Assisted params:WorkerParameters,
-    private val repo:FileRepository,private val settings:SettingsRepository
+    private val repo:FileRepository,private val settings:SettingsRepository,private val auth:AuthRepository
 ):CoroutineWorker(context,params){
     private val queue=MagnetParseQueue(applicationContext)
     private val store=PreviewStore(applicationContext)
@@ -236,15 +259,21 @@ class MagnetParseWorker @AssistedInject constructor(
         if(!AccountRuntime.awaitReady())return@withLock Result.retry()
         if(UserSessionManager.uid!=account)return@withLock Result.success()
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
-        if(cfg.uid!=account||cfg.cookie.isBlank())return@withLock Result.success()
+        if(cfg.uid!=account)return@withLock Result.success()
+        queue.recoverLegacyUnverified(account)
+        if(cfg.cookie.isBlank()||UserSessionManager.cookie.isBlank()){queue.pauseForLogin(account);return@withLock Result.success()}
         if(inputData.getBoolean("refresh_only",false)&&!queue.hasRefresh(account))return@withLock Result.success()
+        val revision=UserSessionManager.revision.value
         val readBatch=MagnetReadBatch(repo,account)
         val start=android.os.SystemClock.elapsedRealtime()
         try{
+            AccountLoginGate.verify(auth,account)
             if(!inputData.getBoolean("refresh_only",false)){
+                queue.resumeLogin(account)
                 queue.reconcileLocalHistory(account)
                 queue.recoverInterrupted(account)
                 while(android.os.SystemClock.elapsedRealtime()-start<6*60*1000L){
+                    AccountLoginGate.verify(auth,account)
                     DirectoryRequestGuard.checkReady()
                     readBatch.awaitReady()
                     val latest=settings.settingUiStateFlow.first{it.isLoaded}
@@ -273,6 +302,7 @@ class MagnetParseWorker @AssistedInject constructor(
                             val itemStart=android.os.SystemClock.elapsedRealtime()
                             UnifiedLog.event("magnet_parallel","parse_item_start")
                             return try{
+                                AccountLoginGate.verify(auth,account)
                                 readBatch.awaitReady()
                                 val result=resolve(account,item,service,deferBatch=bulk)
                                 SessionGuard.capture(account).requireValid()
@@ -280,7 +310,10 @@ class MagnetParseWorker @AssistedInject constructor(
                                 result.takeIf{it.state==MagnetQueueState.RUNNING&&it.detail=="等待批量提交"}
                             }catch(e:CancellationException){throw e}
                             catch(e:Exception){
-                                if(DirectoryRequestGuard.stop(e))throw e
+                                if(AccountLoginGate.isRejection(e)||AccountLoginGate.rejected(account)){
+                                     AccountLoginGate.noteRejected(account,revision);throw LoginRequiredException()
+                                 }
+                                 if(DirectoryRequestGuard.stop(e))throw e
                                 readBatch.observe(e)
                                 UnifiedLog.event("magnet_queue","parse_failed",error=e)
                                 if(MagnetParallelPolicy.rateLimited(e))
@@ -326,6 +359,7 @@ class MagnetParseWorker @AssistedInject constructor(
                             check(now.uid==account&&now.magnetBatch&&now.magnetAutoConfirm&&now.magnetCloudFirst&&
                                 now.magnetHistoryPages==latest.magnetHistoryPages&&now.cloudLayout()==latest.cloudLayout()&&now.magnetLtxOnly==latest.magnetLtxOnly){"批量下载设置已改变"}
                             check(!now.magnetLtxOnly||deferred.all{store.index.hasLtx(account,it.hash)}){"批量中存在未确认 LTX 的任务，未提交"}
+                            AccountLoginGate.verify(auth,account)
                             SessionGuard.capture(account).requireValid()
                         }
                         for(item in deferred){
@@ -389,6 +423,7 @@ class MagnetParseWorker @AssistedInject constructor(
                     }else item
                     queue.update(account,refreshed.checked(),expected=item)
                 }catch(e:CancellationException){throw e}catch(e:Exception){
+                    if(AccountLoginGate.isRejection(e)||AccountLoginGate.rejected(account))throw LoginRequiredException()
                     if(DirectoryRequestGuard.stop(e))throw e
                     UnifiedLog.event("magnet_queue","refresh_failed",error=e)
                     // A failed read is not new evidence; retain the prior task state.
@@ -401,7 +436,16 @@ class MagnetParseWorker @AssistedInject constructor(
                 try{MagnetParseQueue.refreshSoon(applicationContext,account)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_queue","quick_refresh_schedule_failed",error=e)}
             }
             Result.success()
-        }catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_queue","worker_failed",error=e);Result.retry()}
+        }catch(e:CancellationException){throw e}catch(e:Exception){
+            if(AccountLoginGate.isRejection(e)||AccountLoginGate.rejected(account)){
+                if(UserSessionManager.uid==account&&UserSessionManager.revision.value==revision){
+                    AccountLoginGate.noteRejected(account,revision)
+                    queue.pauseForLogin(account)
+                    UnifiedLog.event("magnet_queue","waiting_login")
+                    Result.success()
+                }else Result.retry()
+            }else{UnifiedLog.event("magnet_queue","worker_failed",error=e);Result.retry()}
+        }
     }}
     private suspend fun managed(item:MagnetQueueItem,record:PreviewRecord,service:PreviewRepository):MagnetQueueItem{
         // Completion is historical proof, not proof that files still exist.
@@ -489,7 +533,12 @@ class MagnetParseWorker @AssistedInject constructor(
         if(cfg.magnetLtxOnly){
             queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="对比本地磁力记录 / 验证 LTX"))
             val decision=MagnetLtxGate.evaluate(applicationContext,repo,account,item.link)
-            if(decision!=LtxDecision.ALLOW)return item.copy(state=MagnetQueueState.SKIPPED,detail=decision.message,actionReason=null)
+            if(decision==LtxDecision.UNKNOWN){
+                try{AccountLoginGate.verify(auth,account,maxAgeMillis=15_000L)}
+                catch(e:CancellationException){throw e}catch(e:LoginRequiredException){throw e}
+                catch(e:Exception){UnifiedLog.event("magnet_ltx","login_check_unavailable",error=e)}
+            }
+            if(decision!=LtxDecision.ALLOW)return item.copy(state=decision.blockedState(),detail=decision.message,actionReason=null)
         }
         suspend fun submit():MagnetQueueItem{
             queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="提交云下载"))
@@ -498,6 +547,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 beforeMutation={
                     val now=settings.settingUiStateFlow.first{it.isLoaded}
                     check(now.uid==account&&now.magnetAutoConfirm&&now.magnetCloudFirst&&now.cloudLayout()==cfg.cloudLayout()&&now.magnetHistoryPages==cfg.magnetHistoryPages&&now.magnetLtxOnly==cfg.magnetLtxOnly){"自动下载设置已改变"}
+                    AccountLoginGate.verify(auth,account)
                     SessionGuard.capture(account).requireValid()
                 })){
                 is AutoCloudResult.Managed->if(result.newlySubmitted)

@@ -16,6 +16,21 @@ class MagnetQueueFilterTest{
         assertTrue(local.completionKnown)
         assertEquals(MagnetStatusTone.SUCCESS,MagnetQueuePresentation.tone(local))
     }
+    @Test fun authenticationAndUnknownMetadataAreNotSkipped(){
+        val waiting=item(MagnetQueueState.WAITING_LOGIN)
+        val unknown=item(LtxDecision.UNKNOWN.blockedState())
+        val absent=item(LtxDecision.NON_LTX.blockedState())
+        assertEquals(MagnetQueueFilter.WAITING_LOGIN,MagnetQueueFilter.category(waiting))
+        assertEquals(MagnetQueueFilter.LTX_UNVERIFIED,MagnetQueueFilter.category(unknown))
+        assertEquals(MagnetQueueFilter.SKIPPED,MagnetQueueFilter.category(absent))
+        assertFalse(waiting.pending)
+        assertFalse(unknown.pending)
+        assertEquals(MagnetStatusTone.WARNING,MagnetQueuePresentation.tone(waiting))
+        assertEquals(MagnetStatusTone.WARNING,MagnetQueuePresentation.tone(unknown))
+        assertTrue(AccountLoginGate.explicitLoginRejection("请先登录115"))
+        assertFalse(AccountLoginGate.explicitLoginRejection("网络超时"))
+        assertFalse(AccountLoginGate.explicitLoginRejection("接口限流"))
+    }
     @Test fun groupsAreExclusiveAndCountsIncludeAll(){
         val items=listOf(
             item(MagnetQueueState.ACTION,reason=MagnetActionReason.NO_RESOURCE),

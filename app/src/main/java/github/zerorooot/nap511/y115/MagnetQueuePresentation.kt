@@ -35,6 +35,8 @@ object MagnetQueuePresentation {
     fun label(item:MagnetQueueItem):String = when(item.state){
         MagnetQueueState.MANUAL->"待解析 · 点击开始"
         MagnetQueueState.QUEUED->"等待解析"
+        MagnetQueueState.WAITING_LOGIN->item.detail.ifBlank{"等待登录115"}
+        MagnetQueueState.LTX_UNVERIFIED->item.detail.ifBlank{"待验证 LTX · 点击重试"}
         MagnetQueueState.RUNNING->"解析中 · "+item.detail
         MagnetQueueState.FAILED->"解析失败 · 点击重试"
         MagnetQueueState.ACTION->actionLabel(reason(item))
@@ -43,6 +45,7 @@ object MagnetQueuePresentation {
         else->item.detail+(item.downloadPercent?.let{" · $it%"}.orEmpty())
     }
     fun tone(item:MagnetQueueItem):MagnetStatusTone=when{
+        item.state==MagnetQueueState.WAITING_LOGIN||item.state==MagnetQueueState.LTX_UNVERIFIED->MagnetStatusTone.WARNING
         item.state==MagnetQueueState.FAILED||item.detail.contains("失败")->MagnetStatusTone.ERROR
         item.state==MagnetQueueState.ACTION->when(reason(item)){
             MagnetActionReason.NO_RESOURCE,MagnetActionReason.HISTORY_DISABLED,MagnetActionReason.ARCHIVE_RECOVERY->MagnetStatusTone.WARNING
