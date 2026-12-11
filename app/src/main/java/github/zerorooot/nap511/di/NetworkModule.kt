@@ -41,7 +41,6 @@ object NetworkModule {
                     .build()
                 chain.proceed(request)
             }
-            .addInterceptor(github.zerorooot.nap511.y115.NativeThumbnailDiagnostics)
             .build()
     }
 

@@ -72,8 +72,7 @@ fun ImageCellItem(
     val isStar = fileBean.isStar
     val isTop = fileBean.isPinned
     val isVideo = fileBean.isVideo == 1
-    val nativeThumb = rememberNativeThumbnail(fileBean.photoThumb,fileBean.fileId,fileBean.pickCode,
-        fileBean.categoryId.ifBlank { fileBean.parentId },isVideo)
+    val nativeThumb = fileBean.photoThumb
     val videoQualityLabel = fileBean.officialVideoLabel
     var imageFailed by remember(cacheKey,nativeThumb) { mutableStateOf(false) }
     val playLong = fileBean.playLongString

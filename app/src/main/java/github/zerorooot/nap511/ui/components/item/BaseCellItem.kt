@@ -230,7 +230,7 @@ fun FileThumbnail(
     parentCid: String = "",
     videoQualityLabel: String = "",
 ) {
-    val nativeThumb = rememberNativeThumbnail(thumbUrl,cacheKey,pickCode,parentCid,isVideo)
+    val nativeThumb = thumbUrl
     var imageFailed by remember(cacheKey,nativeThumb) { mutableStateOf(false) }
     Box(
         modifier = modifier

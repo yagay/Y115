@@ -25,8 +25,8 @@ fun LazyListScope.accountSecurityPreferenceItems(
 //        )
 //    }
     item {
-        PreferenceItem(title="多账号管理",summary="保存账号、验证凭证及安全冷重启切换",
-            onClick={onActionClick("Y115Accounts")})
+        PreferenceItem(title="115开放平台授权",summary="管理当前账号的开放平台授权",
+            onClick={onActionClick("Y115OpenAuthorization")})
     }
     item {
         EditTextPreferenceItem(

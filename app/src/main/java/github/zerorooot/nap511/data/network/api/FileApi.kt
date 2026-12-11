@@ -52,48 +52,6 @@ interface FileApi {
         @Query("cur") cur:Int=1,@Query("limit") limit:Int=1,@Query("offset") offset:Int=0,
         @Query("fc_mix") fcMix:Int=1):FilesBean
 
-    // Alternate native directory listing, used only for missing thumbnail metadata.
-    @GET("https://aps.115.com/natsort/files.php")
-    suspend fun nativeThumbnailDirectory(
-        @Query("cid") cid:String,
-        @Query("limit") limit:Int=200,
-        @Query("offset") offset:Int=0,
-        @Query("aid") aid:Int=1,
-        @Query("show_dir") showDir:Int=1,
-        @Query("o") order:String="file_name",
-        @Query("asc") asc:Int=1,
-        @Query("natsort") naturalSort:Int=1,
-        @Query("fc_mix") fcMix:Int=1,
-        @Query("format") format:String="json"
-    ):JsonObject
-
-    // Read-only Android list endpoints; existing 115 session, no playback request.
-    @GET("https://proapi.115.com/android/2.0/ufile/files")
-    suspend fun nativeThumbnailAndroid(
-        @Query("cid") cid:String,
-        @Query("offset") offset:Int,
-        @Query("limit") limit:Int=200,
-        @Query("aid") aid:Int=1,
-        @Query("cur") cur:Int=1,
-        @Query("type") type:Int=4,
-        @Query("show_dir") showDir:Int=0,
-        @Query("record_open_time") recordOpenTime:Int=0,
-        @Query("count_folders") countFolders:Int=1,
-        @Query("fields") fields:String?=null
-    ):JsonObject
-
-    @GET("https://proapi.115.com/android/files")
-    suspend fun nativeThumbnailAndroidLegacy(
-        @Query("cid") cid:String,
-        @Query("offset") offset:Int,
-        @Query("limit") limit:Int=200,
-        @Query("aid") aid:Int=1,
-        @Query("cur") cur:Int=1,
-        @Query("type") type:Int=4,
-        @Query("show_dir") showDir:Int=0,
-        @Query("record_open_time") recordOpenTime:Int=0
-    ):JsonObject
-
     @GET("category/get")
     suspend fun getFileInfo(@Query("cid") cid: String): FileInfo
 
