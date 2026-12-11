@@ -17,6 +17,7 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
         require(hash.matches(Regex("[a-fA-F0-9]{40}")))
         val session=SessionGuard.capture(account)
         val locations=linkedMapOf<String,MagnetDownloadLocation>()
+        val directoryEvidence=linkedMapOf<String,MagnetDirectoryEvidence>()
         var unverified=0
         var limited=false
         val historyDisabled=historyPages==0
@@ -41,6 +42,7 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                 if(breadcrumb.isEmpty()||breadcrumb.any{it.isBlank()}){unverified++;return}
                 val directoryPath="/"+breadcrumb.joinToString("/")
                 val files=mutableListOf<String>()
+                val matchedIds=mutableSetOf<String>()
                 var current=page
                 var offset=0
                 var pages=0
@@ -53,7 +55,10 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                     for(file in rows){
                         if(file.fileId.isBlank()||!DirectoryScope.fileBelongs(cid,file.parentId,file.categoryId))continue
                         val match=wanted[file.fileId]
-                        if(expected.isEmpty()||match?.pickCode==file.pickCode)files.add(file.name)
+                        if(expected.isEmpty()||match?.pickCode==file.pickCode){
+                            files.add(file.name)
+                            if(match!=null&&match.pickCode==file.pickCode)matchedIds.add(file.fileId)
+                        }
                     }
                     pages++
                     offset+=rows.size
@@ -75,8 +80,21 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                 if(expected.isNotEmpty()&&files.size<expected.size)limited=true
                 if(files.size>5||page.count>page.fileBeanList.size||page.fileBeanList.any{it.fileId.isBlank()})limited=true
                 val verified = if(expected.isNotEmpty()) files.isNotEmpty() else completed || record?.completedProof==true
-                if(!strictLocation || verified) locations[cid]=MagnetDownloadLocation(cid,directoryPath,status,files.distinct().take(5),verified)
-                else unverified++
+                if(!strictLocation || verified){
+                    locations[cid]=MagnetDownloadLocation(cid,directoryPath,status,files.distinct().take(5),verified)
+                    // Only the server's CID breadcrumb and direct entry IDs are evidence.
+                    // A partial listing must never be used to hide a parent directory.
+                    val directRows=page.fileBeanList
+                    val directIds=directRows.filter{it.fileId.isNotBlank()&&DirectoryScope.fileBelongs(cid,it.parentId,it.categoryId)}.map{it.fileId}.toSet()
+                    val childIds=directRows.filter{it.fileId.isBlank()&&DirectoryScope.childFolder(cid,it.categoryId,it.parentId)}.map{it.categoryId}.toSet()
+                    val allRowsScoped=directRows.all{row->
+                        if(row.fileId.isNotBlank())DirectoryScope.validId(row.fileId)&&DirectoryScope.fileBelongs(cid,row.parentId,row.categoryId)
+                        else DirectoryScope.childFolder(cid,row.categoryId,row.parentId)
+                    }
+                    val complete=page.count>=0&&page.count==directRows.size&&allRowsScoped&&directIds.size+childIds.size==directRows.size
+                    directoryEvidence[cid]=MagnetDirectoryEvidence(page.path.map{it.cid},directIds+matchedIds,childIds,complete,
+                        verified&&((expected.isNotEmpty()&&matchedIds.isNotEmpty())||(expected.isEmpty()&&directIds.isNotEmpty())))
+                }else unverified++
             }catch(e:CancellationException){throw e}catch(e:Exception){
                 unverified++
                 UnifiedLog.event("magnet_location","directory_unverified",error=e)
@@ -129,7 +147,10 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                                     session.requireValid()
                                     if(page.isSuccess&&DirectoryScope.matches(cid,page.cid,page.path.lastOrNull()?.cid)){
                                         locations[cid]=MagnetDownloadLocation(cid,"/"+page.path.filter{it.cid!="0"}.joinToString("/"){it.name},
-                                            "批量任务 · 已核实 ${files.size} 个文件",files.take(5).map{it.file.name})
+                                            "批量任务 · 已核实 ${files.size} 个文件",files.take(5).map{it.file.name},verified=true)
+                                        val ids=files.filter{it.parent==cid&&DirectoryScope.validId(it.file.fileId)}.map{it.file.fileId}.toSet()
+                                        // The limit=1 query verifies the path, not the full directory.
+                                        directoryEvidence[cid]=MagnetDirectoryEvidence(page.path.map{it.cid},ids,emptySet(),false,ids.isNotEmpty())
                                     }else unverified++
                                 }
                             }catch(e:CancellationException){throw e}catch(e:Exception){unverified++}
@@ -147,7 +168,9 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
         }?:false
         session.requireValid()
         if(!finished)limited=true
-        UnifiedLog.event("magnet_location","verified_locations",code=locations.size)
-        return MagnetDownloadLocations(locations.values.toList(),unverified,limited,historyDisabled,matchedTasks,historyQueryFailed||!finished&&!historyDisabled)
+        val resolved=MagnetLocationDeduplication.resolve(locations.values.toList(),directoryEvidence)
+        UnifiedLog.event("magnet_location","parent_candidates_removed",code=locations.size-resolved.size)
+        UnifiedLog.event("magnet_location","verified_locations",code=resolved.size)
+        return MagnetDownloadLocations(resolved,unverified,limited,historyDisabled,matchedTasks,historyQueryFailed||!finished&&!historyDisabled)
     }
 }
