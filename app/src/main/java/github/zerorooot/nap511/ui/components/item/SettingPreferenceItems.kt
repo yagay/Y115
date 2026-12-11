@@ -137,8 +137,6 @@ fun LazyListScope.downloadAria2PreferenceItems(
         onValueSave={value->value.trim().takeIf{it.isEmpty()||(it!="0"&&github.zerorooot.nap511.y115.DirectoryScope.validId(it))}?.let{onSaveConfig(ConfigKeyUtil.Y115_MANUAL_SAVE_CID,it)}}) }
     item { SwitchPreferenceItem(title="自动归档已播放视频",summary="仅移动实际开始播放的视频；不会归档其他勾选文件",checked=uiState.magnetAutoArchivePlayed,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_AUTO_ARCHIVE_PLAYED,it)}) }
     item { SwitchPreferenceItem(title="自动清理空临时目录",summary="仅清理已确认离线完成、归属一致且完全为空的临时目录",checked=uiState.magnetAutoEmptyCleanup,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_AUTO_EMPTY_CLEANUP,it)}) }
-    item { EditTextPreferenceItem(title="临时文件保留时间",summary=when(uiState.magnetRetentionDays){-1->"沿用磁力工作台原有保留时间（默认关闭）";0->"关闭非空目录自动清理";else->"${uiState.magnetRetentionDays} 天后，已完成的临时目录及未播放文件移入回收站"},value=uiState.magnetRetentionDays.coerceAtLeast(0).toString(),label="0–30天（0关闭）",isNumber=true,
-        onValueSave={value->value.toIntOrNull()?.let{onSaveConfig(ConfigKeyUtil.Y115_PREVIEW_RETENTION,it.coerceIn(0,30))}}) }
     item { PreferenceItem(title="根目录保护",summary="磁力及种子自动下载不使用网盘根目录；目录异常时停止，不回退",onClick={onActionClick("Y115Magnets")}) }
     item { PreferenceCategoryHeader("Aria2 与离线配置") }
     item {

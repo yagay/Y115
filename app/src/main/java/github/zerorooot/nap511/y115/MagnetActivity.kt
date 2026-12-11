@@ -95,10 +95,8 @@ class MagnetActivity : ComponentActivity() {
     private var message by mutableStateOf("正在读取账号")
     private var videoOnly by mutableStateOf(true)
     private var minMiB by mutableIntStateOf(100)
-    private var retention by mutableIntStateOf(0)
     private var showCleanup by mutableStateOf(false)
     private var showSave by mutableStateOf(false)
-    private var showRetention by mutableStateOf(false)
     private var forgetRecord by mutableStateOf<PreviewRecord?>(null)
     private var job: Job? = null
     private val prefs by lazy { FilterPreferences(this) }
@@ -153,7 +151,6 @@ class MagnetActivity : ComponentActivity() {
                 withTimeoutOrNull(5000) { snapshotFlow { UserSessionManager.uid }.first { it == account } }
             }
             cloudLayout=state.cloudLayout();service.layout=cloudLayout
-            retention = CloudDirectoryPolicy.retention(state.magnetRetentionDays,store.retention(account))
             // Defer workbench history and archive observation until after quick entry.
             if (!externalMode || savedInstanceState?.getString("recordCid") != null) updateRecords()
             if(externalMode&&account.isNotBlank()&&UserSessionManager.uid==account){
@@ -1271,11 +1268,6 @@ class MagnetActivity : ComponentActivity() {
                     }
                     if(links.size>1)Text("共 ${links.size} 条链接，请逐条解析")
                     ResolveActions()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("临时目录自动清理：${if(retention == 0) "关闭" else "$retention 天"}", Modifier.weight(1f))
-                        TextButton(enabled = !busy && account.isNotBlank(), onClick = { showRetention = true }) { Text("设置") }
-                    }
-                    Text("仅清理已确认完成、归属匹配且过期的独立目录；未选文件也会进入回收站。默认关闭。", style = MaterialTheme.typography.bodySmall)
                     } }
                         if (links.size > 1) items(links) { link ->
                             Column {
@@ -1377,20 +1369,6 @@ class MagnetActivity : ComponentActivity() {
                 }
             }
         }
-        if (showRetention) AlertDialog(onDismissRequest = { showRetention = false },
-            title = { Text("自动清理保留时间") },
-            text = { Column {
-                Text("启用后，过期且确认离线完成的独立目录（含未选文件）将自动移入回收站。")
-                listOf(0, 1, 3, 7, 14, 30).forEach { days ->
-                    TextButton(onClick = {
-                        retention = days; store.setRetention(account, days)
-                        lifecycleScope.launch { settings.saveData(ConfigKeyUtil.Y115_PREVIEW_RETENTION,days) }
-                        PreviewCleanupWorker.schedule(this@MagnetActivity)
-                        showRetention = false
-                    }) { Text(if(days == 0) "关闭" else "$days 天") }
-                }
-            } },
-            confirmButton = { TextButton(onClick = { showRetention = false }) { Text("取消") } })
         forgetRecord?.let { item -> AlertDialog(onDismissRequest = { forgetRecord = null },
             title = { Text("移除本地记录？") },
             text = { Text("不会删除网盘目录或取消云下载。再次提交同一磁力可能消耗配额，请先检查现有任务。") },

@@ -168,10 +168,8 @@ internal class PreviewCleanupService(
         session.requireValid()
         val latest = store.records(record.account).firstOrNull { it.cid == record.cid && it.key == record.key } ?: return@withLock false
         if (PreviewUse.videoBusy() || (automatic && PreviewUse.busy())) return@withLock false
-        if (automatic) {
-            val days = retentionDays ?: store.retention(record.account)
-            if (days <= 0 || latest.touched >= System.currentTimeMillis() - days * 86400000L) return@withLock false
-        }
+        // Automatic deletion of non-empty directories is no longer supported.
+        if(automatic)return@withLock false
         session.requireValid()
         if(!owned(latest)||store.pendingPlayed(latest.account).any{it.recordKey==latest.key})return@withLock false
         val result = repo.delete(latest.parent, latest.cid)

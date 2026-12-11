@@ -70,7 +70,7 @@ class MagnetIndexWorker @AssistedInject constructor(
             if(scopeOnly){
                 if(!scoped)return@withContext finish(MagnetIndexProgress("请先选择同步目录",scoped=true),true)
                 publish(MagnetIndexProgress("正在准备指定目录同步",scoped=true))
-                val outcome=ScopedMagnetSync(applicationContext,repo,index,account,rootConfig).run(true,state.cookie){publish(it)}
+                val outcome=ScopedMagnetSync(applicationContext,repo,index,account,rootConfig).run(true){publish(it)}
                 return@withContext finish(outcome.copy(verified=index.verifiedCount(account)))
             }
             val historyBudget=IndexScanPolicy.historyBudget(manualRebuild||historyOnly,state.magnetHistoryPages)
@@ -81,7 +81,7 @@ class MagnetIndexWorker @AssistedInject constructor(
             }
             if(scoped&&!historyOnly&&!latestHistory&&!scopePrefs.getBoolean("scope_paused_"+account,false)&&(manualRebuild||inputData.getBoolean("scope_manual",false)||scopePrefs.getBoolean("scope_auto_"+account,true))){
                 publish(MagnetIndexProgress("正在准备指定目录同步",scoped=true))
-                val outcome=ScopedMagnetSync(applicationContext,repo,index,account,rootConfig).run(manualRebuild,state.cookie){publish(it)}
+                val outcome=ScopedMagnetSync(applicationContext,repo,index,account,rootConfig).run(manualRebuild){publish(it)}
                 return@withContext finish(outcome.copy(verified=index.verifiedCount(account)))
             }
             if(report.complete)index.markRebuilt(account)

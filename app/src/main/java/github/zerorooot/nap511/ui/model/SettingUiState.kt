@@ -74,7 +74,6 @@ data class SettingUiState(
     @SerializedName(ConfigKeyUtil.Y115_MANUAL_SAVE_CID) val magnetManualSaveCid:String="",
     @SerializedName(ConfigKeyUtil.Y115_AUTO_EMPTY_CLEANUP) val magnetAutoEmptyCleanup:Boolean=true,
     @SerializedName(ConfigKeyUtil.Y115_AUTO_ARCHIVE_PLAYED) val magnetAutoArchivePlayed:Boolean=true,
-    @SerializedName(ConfigKeyUtil.Y115_PREVIEW_RETENTION) val magnetRetentionDays:Int=-1,
 
     /** 是否启用应用动态配色（根据系统壁纸自动衍生应用配色，仅支持 Android 12+） */
     @SerializedName(ConfigKeyUtil.DYNAMIC_COLOR) val dynamicColorEnabled: Boolean = true,

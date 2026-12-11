@@ -50,7 +50,6 @@ fun MagnetIndexSettings(){
     var scopedAuto by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_auto_"+account,true))}
     var scopedRepair by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_repair_"+account,true))}
     var recursive by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_recursive_"+account,true))}
-    var lifeEvents by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_events_"+account,true))}
     var minutes by remember(account){mutableStateOf(historyPrefs.getInt("scope_minutes_"+account,15).toString())}
     var pages by remember(account){mutableStateOf(historyPrefs.getInt("scope_pages_"+account,20).toString())}
     var delaySeconds by remember(account){mutableStateOf(historyPrefs.getInt("scope_delay_"+account,2).toString())}
@@ -237,10 +236,6 @@ fun MagnetIndexSettings(){
             Text("包含子目录",Modifier.weight(1f))
             Switch(recursive,{recursive=it;historyPrefs.edit().putBoolean("scope_recursive_"+account,it).apply()},enabled=!busy)
         }
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Text("生活事件增量同步",Modifier.weight(1f))
-            Switch(lifeEvents,{lifeEvents=it;historyPrefs.edit().putBoolean("scope_events_"+account,it).apply()},enabled=!busy)
-        }
         OutlinedTextField(minutes,{minutes=it},label={Text("同步间隔（15–1440分钟）")},enabled=!busy,singleLine=true)
         OutlinedTextField(pages,{pages=it},label={Text("每轮目录请求上限（1–100）")},enabled=!busy,singleLine=true)
         OutlinedTextField(delaySeconds,{delaySeconds=it},label={Text("目录请求间隔（2–60秒）")},enabled=!busy,singleLine=true)
@@ -253,9 +248,9 @@ fun MagnetIndexSettings(){
                 note="同步参数已保存"
             }
         }){Text("保存同步参数")}
-        Text("保留移出目录的永久磁力历史：开启 · 断点续扫：开启 · 每日范围内补偿校验 · 生活事件请求至少间隔6秒",style=MaterialTheme.typography.bodySmall)
+        Text("保留移出目录的永久磁力历史：开启 · 断点续扫：开启 · 每日范围内补偿校验",style=MaterialTheme.typography.bodySmall)
         TextButton(enabled=!busy&&account.isNotBlank(),onClick={
-            historyPrefs.edit().remove("scope_queue_"+account).remove("scope_seen_"+account).remove("scope_signature_"+account).remove("scope_cursor_"+account).remove("scope_parents_"+account).remove("scope_full_"+account).remove("scope_page_ids_"+account).apply()
+            historyPrefs.edit().remove("scope_queue_"+account).remove("scope_seen_"+account).remove("scope_signature_"+account).remove("scope_parents_"+account).remove("scope_full_"+account).remove("scope_page_ids_"+account).apply()
             note="扫描断点已重置，永久磁力历史不受影响"
         }){Text("重置扫描断点")}
         Text("未配置根目录时，仅同步历史，不扫描任何网盘目录。",style=MaterialTheme.typography.bodySmall)

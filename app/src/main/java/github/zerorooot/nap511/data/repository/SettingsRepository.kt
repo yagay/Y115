@@ -162,7 +162,6 @@ class DataStoreSettingsRepository @Inject constructor(
                 magnetManualSaveCid = pref[stringPreferencesKey(ConfigKeyUtil.Y115_MANUAL_SAVE_CID)] ?: "",
                 magnetAutoEmptyCleanup = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_AUTO_EMPTY_CLEANUP)] ?: default.magnetAutoEmptyCleanup,
                 magnetAutoArchivePlayed = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_AUTO_ARCHIVE_PLAYED)] ?: default.magnetAutoArchivePlayed,
-                magnetRetentionDays = (pref[intPreferencesKey(ConfigKeyUtil.Y115_PREVIEW_RETENTION)] ?: -1).coerceIn(-1,30),
                 dynamicColorEnabled = pref[booleanPreferencesKey(ConfigKeyUtil.DYNAMIC_COLOR)]
                     ?: default.dynamicColorEnabled,
                 themeMode = pref[stringPreferencesKey(ConfigKeyUtil.THEME_MODE)]
