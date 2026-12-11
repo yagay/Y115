@@ -37,6 +37,7 @@ class OpenAuthorizationActivity:ComponentActivity(){
     private var linked by mutableStateOf(false)
     private var task:Job?=null
     private var busy by mutableStateOf(false)
+    private val cleanupConfirmation=CleanupConfirmation()
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -73,6 +74,7 @@ class OpenAuthorizationActivity:ComponentActivity(){
         linked=true;status="授权成功，已核对当前账号并加密保存"
     }
     @Composable private fun Screen(){
+        cleanupConfirmation.Dialog()
         Y115Page("115开放平台授权",onBack={task?.cancel();finish()}){
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -86,7 +88,7 @@ class OpenAuthorizationActivity:ComponentActivity(){
                 if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={task?.cancel()}){Text("取消")}}
                 if(linked){
                     OutlinedButton(enabled=!busy,onClick={runTask{platform.verifySaved(uid);status="授权有效，当前账号匹配"}}){Text("检查授权（必要时刷新）")}
-                    TextButton(enabled=!busy,onClick={runTask{platform.remove(uid);linked=false;status="本机授权已移除；服务器授权可在115设备管理中撤销"}}){Text("移除本机授权")}
+                    TextButton(enabled=!busy,onClick={cleanupConfirmation.request("移除本机授权？","将清除本机保存的开放平台授权；不会退出115主账号，也不会删除网盘文件。"){runTask{platform.remove(uid);linked=false;status="本机授权已移除；服务器授权可在115设备管理中撤销"}}}){Text("移除本机授权")}
                 }
                 Text("授权后可在上传页面主动选择“开放平台秒传试验”。普通上传功能仍保留；未命中秒传时不会自动重传。",style=MaterialTheme.typography.bodySmall)
             }

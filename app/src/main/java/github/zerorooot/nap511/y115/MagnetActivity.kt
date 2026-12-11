@@ -1451,7 +1451,7 @@ class MagnetActivity : ComponentActivity() {
             }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
         confirmRetry?.let{link->
-            var deleteOld by remember(link){mutableStateOf(false)}
+            var deleteOld by remember(link){mutableStateOf(true)}
             var allowHistoryOnce by remember(link){mutableStateOf(false)}
             AlertDialog(onDismissRequest={confirmRetry=null},
                 title={Text("完全重新下载？")},
@@ -1468,11 +1468,18 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Checkbox(checked=deleteOld,onCheckedChange={deleteOld=it})
-                        Text("删除原来的临时文件（默认关闭）")
+                        Text("删除原来的临时文件（默认开启）")
                     }
-                    Text("仅勾选后，在新下载完成且核对文件无误后，将同一磁力的旧临时目录移入回收站。默认保留旧文件。已播放归档、手动保存及无法确认的文件不删除。",style=MaterialTheme.typography.bodySmall)
+                    Text("勾选后，在新下载完成且核对文件无误后，将同一磁力的旧临时目录移入回收站。取消勾选可保留旧文件。已播放归档、手动保存及无法确认的文件不删除。",style=MaterialTheme.typography.bodySmall)
                 }},
-                confirmButton={TextButton(onClick={confirmRetry=null;retryDownload(link,deleteOld,allowHistoryOnce)}){Text("重新下载")}},
+                confirmButton={TextButton(onClick={
+                    val remove=deleteOld
+                    val history=allowHistoryOnce
+                    confirmRetry=null
+                    if(remove)cleanupConfirmation.request("确认重新下载并清理旧文件？","新下载完成并核实文件一致后，旧临时目录将移入回收站。已播放归档、手动保存及无法确认的文件不会删除。"){
+                        retryDownload(link,true,history)
+                    }else retryDownload(link,false,history)
+                }){Text("重新下载")}},
                 dismissButton={TextButton(onClick={confirmRetry=null}){Text("取消")}})
         }
         confirmCloud?.let{link->AlertDialog(onDismissRequest={confirmCloud=null},
