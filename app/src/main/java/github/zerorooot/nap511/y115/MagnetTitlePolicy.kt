@@ -11,7 +11,7 @@ object MagnetTitlePolicy{
     const val CLOUD=4
     fun valid(hash:String,value:String?):String?{
         val name=value?.trim()?.replace(Regex("[\\p{Cc}\\p{Cf}]")," ")?.trim().orEmpty()
-        if(name.isBlank()||name.startsWith("Y115-preview-",true)||name.startsWith("magnet:",true))return null
+        if(name.isBlank()||name.startsWith("Y115-preview-",true)||name.startsWith("Y115-batch-",true)||name.startsWith("magnet:",true))return null
         val raw=name.removePrefix("磁力 ").trim()
         if(raw.equals(hash,true)||raw.length>=8&&hash.startsWith(raw,true)||raw.matches(Regex("[0-9a-fA-F]{40}")))return null
         return name.take(160)
@@ -28,6 +28,13 @@ object MagnetTitlePolicy{
             previous?.let{p->valid(hash,p.name)?.let{MagnetTitle(it,p.rank.coerceIn(FILE,CLOUD))}},
             valid(hash,file)?.let{MagnetTitle(it,FILE)})
         return candidates.maxByOrNull{it.rank}?:MagnetTitle("磁力 "+hash.take(12),FALLBACK)
+    }
+    /** A detail header uses only names belonging to the current hash.
+     * An inferred file name is explicitly labelled as such, not as a verified torrent name. */
+    fun detailLabel(title:MagnetTitle):String=when(title.rank){
+        FALLBACK->"磁力名称：尚未取得（"+title.name+"）"
+        FILE->"参考文件名："+title.name
+        else->"磁力名称："+title.name
     }
     fun refreshDue(waiting:Boolean,rank:Int,checks:Int,last:Long,now:Long):Boolean{
         if(!waiting&&(rank>=CLOUD||checks>=4))return false

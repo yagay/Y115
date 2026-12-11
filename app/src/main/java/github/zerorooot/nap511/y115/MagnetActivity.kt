@@ -1067,6 +1067,35 @@ class MagnetActivity : ComponentActivity() {
         startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.MainActivity::class.java)
             .setAction(Intent.ACTION_VIEW).setData(android.net.Uri.parse("nap511://detail/jump?param="+cid)))
     }
+    @Composable private fun MagnetNameHeader(hash:String,task:MagnetQueueItem?=null,link:String?=null){
+        if(hash.isBlank())return
+        val uid=account
+        if(uid.isBlank()||UserSessionManager.uid!=uid)return
+        val queueItem=task?.takeIf{it.hash.equals(hash,true)}
+        val localRecord=record?.takeIf{it.account==uid&&it.hash.equals(hash,true)}
+            ?:records.filter{it.account==uid&&it.hash.equals(hash,true)}
+                .sortedByDescending{it.touched}.firstOrNull{MagnetTitlePolicy.valid(hash,it.magnetName)!=null}
+        val cloudNames=listOfNotNull(existingResource,cloudState)+matchingTasks+
+            downloadLocations.takeIf{locationHash.equals(hash,true)}?.tasks.orEmpty()
+        val cloudName=cloudNames.firstNotNullOfOrNull{
+            if(it.task.infoHash.equals(hash,true))MagnetTitlePolicy.valid(hash,it.task.name) else null
+        }
+        val seedName=cachedTorrent?.takeIf{it.infoHash.equals(hash,true)}?.torrentName
+            ?:localMetadata?.takeIf{it.hash.equals(hash,true)}?.name
+        val linkName=link?.takeIf{MagnetIdentity.hash(it).equals(hash,true)}?.let(MagnetIdentity::displayName)
+        var historyName by remember(uid,hash){mutableStateOf<String?>(null)}
+        LaunchedEffect(uid,hash,queueVersion,downloadLocations){
+            historyName=withContext(Dispatchers.IO){
+                try{store.index.localCompletedName(uid,hash)}
+                catch(e:CancellationException){throw e}catch(e:Exception){null}
+            }
+        }
+        val title=MagnetTitlePolicy.choose(hash,queueItem?.titleEvidence,
+            cloud=cloudName?:historyName,seed=seedName,
+            link=MagnetTitlePolicy.valid(hash,localRecord?.magnetName)?:linkName)
+        Text(MagnetTitlePolicy.detailLabel(title),modifier=Modifier.fillMaxWidth(),
+            style=MaterialTheme.typography.titleSmall)
+    }
     @Composable private fun DownloadLocationCard(link:String){
         val hash=MagnetIdentity.hash(link)
         val report=downloadLocations.takeIf{locationHash==hash}
@@ -1188,6 +1217,15 @@ class MagnetActivity : ComponentActivity() {
         }) {
             Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
+                if(viewing||selectedTask!=null||unresolvedLink!=null||showMatches){
+                    val detailHash=record?.hash?:existingResource?.task?.infoHash?:indexedHash?:selectedTask?.hash
+                        ?:unresolvedLink?.let(MagnetIdentity::hash)?:retryLink?.let(MagnetIdentity::hash)
+                    if(!detailHash.isNullOrBlank()){
+                        val detailLink=listOfNotNull(retryLink,unresolvedLink,selectedTask?.link,links.singleOrNull())
+                            .firstOrNull{MagnetIdentity.hash(it).equals(detailHash,true)}
+                        MagnetNameHeader(detailHash,selectedTask,detailLink)
+                    }
+                }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(externalMode&&selectedQueueId!=null&&taskCount>0)Text("任务列表 · "+taskCount+" 个任务",style=MaterialTheme.typography.bodySmall)
                 if(externalMode&&!configReady&&pendingNewLinks.isNotEmpty()){
@@ -1224,8 +1262,6 @@ class MagnetActivity : ComponentActivity() {
                             }
                             if (configReady && !busy && account.isNotBlank() && UserSessionManager.uid == account) {
                                 if(localExisting){
-                                    val item=selectedTask
-                                    if(item!=null)Text(item.title,style=MaterialTheme.typography.titleSmall)
                                     Text("来自已同步的115下载历史，不代表文件仍在网盘。",style=MaterialTheme.typography.bodySmall)
                                     unresolvedLink?.let{DownloadLocationCard(it)}
                                     retryLink?.let{link->OutlinedButton(onClick={confirmRetry=link},modifier=Modifier.fillMaxWidth()){Text("忽略旧记录，重新下载")}}
@@ -1401,6 +1437,7 @@ class MagnetActivity : ComponentActivity() {
             AlertDialog(onDismissRequest={confirmRetry=null},
                 title={Text("完全重新下载？")},
                 text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    MagnetNameHeader(MagnetIdentity.hash(link),selectedTask,link)
                     Text("新建独立临时目录。遇到重复任务时优先使用本地完成凭证，仅核实当前下载列表；默认不扫描已完成历史。可能再次消耗配额。")
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Checkbox(checked=allowHistoryOnce,onCheckedChange={allowHistoryOnce=it})
