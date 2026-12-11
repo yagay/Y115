@@ -126,7 +126,7 @@ internal class PreviewStateDatabase private constructor(context:Context):
     }
     fun addPlayed(account:String,item:PlayedPending){
         migratePlayed(account)
-        writableDatabase.insertWithOnConflict("played_pending",null,playedValues(account,item),SQLiteDatabase.CONFLICT_IGNORE)
+        writableDatabase.insertOrThrow("played_pending",null,playedValues(account,item))
     }
     fun clearPlayed(account:String,ids:Set<String>){
         migratePlayed(account)

@@ -250,7 +250,7 @@ class MagnetActivity : ComponentActivity() {
         if(account!=uid||UserSessionManager.uid!=uid)return true
         refreshQueueView()
         if(selectedQueueId==null)message=if(count>0)"已加入 $count 条磁力任务" else "磁力任务列表"
-        if(parseQueue.hasPending(account)||parseQueue.hasRefresh(account)){
+        if(parseQueue.hasPending(account)||parseQueue.hasWaitingLogin(account)||parseQueue.hasScheduledRetry(account)||parseQueue.hasRefresh(account)){
             try{MagnetParseQueue.schedule(applicationContext,account)}
             catch(e:CancellationException){throw e}catch(e:Exception){message="队列已保存，后台调度失败，请重试";UnifiedLog.event("magnet_queue","schedule_failed",error=e)}
         }
@@ -602,7 +602,6 @@ class MagnetActivity : ComponentActivity() {
             (if(record?.oldCleanupKeys.orEmpty().isNotEmpty())" · 旧文件待核实清理" else "")
     }
     private fun fetchMetadata(link:String) = runTask {
-        check(account.isNotBlank() && UserSessionManager.uid==account) { "请先登录115" }
         val uid=account
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         metadataBusy=true
@@ -1206,6 +1205,7 @@ class MagnetActivity : ComponentActivity() {
                                     startActivity(Intent(this@MagnetActivity, github.zerorooot.nap511.MainActivity::class.java))
                                     finish()
                                 }) { Text("打开网盘登录") }
+                                if(links.size==1)OutlinedButton(onClick={dhtConsentLink=links.first()}){Text("仅解析元数据（无需登录）")}
                             } else if (links.isEmpty()) {
                                 Text("未找到有效磁力链接")
                             }
@@ -1268,6 +1268,7 @@ class MagnetActivity : ComponentActivity() {
                     if (links.size == 1) {
                         Button(onClick={inspectMagnet(links.first())},enabled=!busy&&account.isNotBlank()&&MagnetIdentity.hash(links.first()).isNotBlank(),
                             modifier=Modifier.fillMaxWidth()){Text("解析磁力 / 查找可播放资源")}
+                        OutlinedButton(onClick={dhtConsentLink=links.first()},enabled=!busy&&MagnetIdentity.hash(links.first()).isNotBlank(),modifier=Modifier.fillMaxWidth()){Text("仅解析元数据")}
                     }
                     if(links.size>1)Text("共 ${links.size} 条链接，请逐条解析")
                     ResolveActions()
@@ -1437,8 +1438,8 @@ class MagnetActivity : ComponentActivity() {
         }
         localMetadata?.let { metadata ->
             AlertDialog(onDismissRequest={localMetadata=null},title={Text("已获取并验证种子")},
-                text={Text("共 ${metadata.files} 个文件 · ${metadata.size/1048576} MiB。上传种子后由115返回可选择的文件索引，不会直接提交离线任务。")},
-                confirmButton={TextButton(enabled=!busy,onClick={uploadMetadata(metadata)}){Text("上传并选择文件")}},
+                text={Text("共 ${metadata.files} 个文件 · ${metadata.size/1048576} MiB。上传种子需要登录115，不会直接提交离线任务。")},
+                confirmButton={TextButton(enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account&&UserSessionManager.cookie.isNotBlank()&&!AccountLoginGate.rejected(account),onClick={uploadMetadata(metadata)}){Text("上传并选择文件")}},
                 dismissButton={Row{
                     if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={clearViewedMagnet(expectedHash=metadata.hash)}){Text("清除任务")}
                     TextButton(onClick={localMetadata=null}){Text("取消")}

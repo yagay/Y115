@@ -136,7 +136,7 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
                             if(UserSessionManager.uid==uid&&UserSessionManager.cookie==cookie){
                                 val queue=github.zerorooot.nap511.y115.MagnetParseQueue(this@NapApplication)
                                 queue.recoverLegacyUnverified(uid)
-                                if(queue.hasPending(uid)||queue.hasWaitingLogin(uid)||queue.hasRefresh(uid))
+                                if(queue.hasPending(uid)||queue.hasWaitingLogin(uid)||queue.hasScheduledRetry(uid)||queue.hasRefresh(uid))
                                     github.zerorooot.nap511.y115.MagnetParseQueue.schedule(this@NapApplication,uid)
                             }
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
