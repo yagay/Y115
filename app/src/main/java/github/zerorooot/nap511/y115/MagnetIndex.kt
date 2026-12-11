@@ -272,6 +272,30 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         }
         return rows
     }
+    /** Refresh or repair an existing identity without changing its original classification. */
+    internal fun repairLocatedFile(account:String,expected:IndexedFile,folder:String,file:FileBean,expectedEpoch:Long):Boolean{
+        if(account.isBlank()||!validHash(expected.hash)||!DirectoryScope.validId(folder)||folder=="0"||
+            !validFile(file)||file.fileId!=expected.fileId||file.pickCode!=expected.pickCode||
+            !DirectoryScope.fileBelongs(folder,file.parentId,file.categoryId)||!enabled())return false
+        val db=writableDatabase
+        var changed=false
+        db.beginTransaction()
+        try{
+            if(expectedEpoch!=epoch())return false
+            val now=System.currentTimeMillis()
+            val values=ContentValues().apply{put("folder",folder);put("verified",now)}
+            changed=db.update("provenance",values,
+                "account=? AND hash=? AND source=? AND folder=? AND file_id=? AND pick_code=? AND location=?",
+                arrayOf(account,expected.hash,expected.source,expected.folder,expected.fileId,expected.pickCode,expected.location))>0
+            if(changed){
+                putHistory(db,account,expected.hash,expected.location,now)
+                if(containsLtx(file.name))putLtx(db,account,expected.hash)
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        if(changed)signal()
+        return changed
+    }
     fun verifyMoved(account:String,folder:String,location:String,expected:List<IndexedFile>,files:List<FileBean>,expectedEpoch:Long=epoch()){
         val actual=files.filter(::validFile).associateBy{it.fileId}
         val db=writableDatabase

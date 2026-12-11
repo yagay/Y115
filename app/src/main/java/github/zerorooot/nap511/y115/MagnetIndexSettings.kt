@@ -327,7 +327,7 @@ fun MagnetIndexSettings(){
 
 /** User-driven directory navigation; no recursive listing or file mutations. */
 @Composable
-private fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismiss:()->Unit,onSave:(Map<String,String>)->Unit){
+internal fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismiss:()->Unit,onSave:(Map<String,String>)->Unit,single:Boolean=false){
     val context=LocalContext.current.applicationContext
     val selected=remember(account){mutableStateMapOf<String,String>().apply{putAll(initial)}}
     var trail by remember(account){mutableStateOf(listOf("0" to "我的网盘"))}
@@ -359,8 +359,8 @@ private fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismiss
         catch(e:Exception){error=if(DirectoryRequestGuard.stop(e))"目录接口暂时限流" else "读取目录失败："+LogSafety.errorType(e)}
         finally{loading=false}
     }
-    fun toggle(id:String,name:String){if(id in selected)selected.remove(id) else selected[id]=name}
-    AlertDialog(onDismissRequest=onDismiss,title={Text("选择同步文件夹（${selected.size}）")},
+    fun toggle(id:String,name:String){if(id in selected)selected.remove(id) else {if(single)selected.clear();selected[id]=name}}
+    AlertDialog(onDismissRequest=onDismiss,title={Text(if(single)"选择关联文件夹" else "选择同步文件夹（${selected.size}）")},
         text={Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
             Text(trail.joinToString(" / "){it.second},style=MaterialTheme.typography.bodySmall)
             Row(verticalAlignment=Alignment.CenterVertically){
@@ -400,6 +400,6 @@ private fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismiss
             }
             Text("只读取你打开的目录；不会自动遍历整个网盘。",style=MaterialTheme.typography.bodySmall)
         }},
-        confirmButton={TextButton(enabled=UserSessionManager.uid==account,onClick={onSave(selected.toMap())}){Text("保存选择")}},
+        confirmButton={TextButton(enabled=UserSessionManager.uid==account&&(!single||selected.size==1),onClick={onSave(selected.toMap())}){Text("保存选择")}},
         dismissButton={TextButton(onClick=onDismiss){Text("取消")}})
 }

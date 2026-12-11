@@ -21,14 +21,17 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
         var unverified=0
         var limited=false
         val historyDisabled=historyPages==0
-        val checked=mutableSetOf<String>()
+        val checked=mutableSetOf<Pair<String,Set<String>>>()
+        val matchedIdentity=mutableSetOf<Pair<String,String>>()
         var matchedTasks=emptyList<PreviewTaskState>()
         var historyQueryFailed=false
         suspend fun read(cid:String,record:PreviewRecord?=null,expected:List<MagnetIndex.IndexedFile> = emptyList(),completed:Boolean=false){
             if(!DirectoryScope.validId(cid)||cid=="0"){unverified++;return}
-            if(cid in checked)return
-            if(checked.size>=12){limited=true;return}
-            checked.add(cid)
+            val checkKey=cid to expected.map{it.fileId}.toSet()
+            if(checkKey in checked || (expected.isEmpty()&&cid in locations))return
+            if(checked.size>=24){limited=true;return}
+            checked.add(checkKey)
+            val epoch=MagnetIndex.epoch()
             try{
                 val page=repo.getFiles(cid=cid,limit=200,fcMix=1)
                 session.requireValid()
@@ -57,7 +60,15 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                         val match=wanted[file.fileId]
                         if(expected.isEmpty()||match?.pickCode==file.pickCode){
                             files.add(file.name)
-                            if(match!=null&&match.pickCode==file.pickCode)matchedIds.add(file.fileId)
+                            if(match!=null&&match.pickCode==file.pickCode){
+                                matchedIds.add(file.fileId)
+                                matchedIdentity.add(file.fileId to file.pickCode)
+                                if(strictLocation){
+                                    session.requireValid()
+                                    val repaired=store.index.repairLocatedFile(account,match,cid,file,epoch)
+                                    if(repaired&&match.folder!=cid)UnifiedLog.event("magnet_location","cid_repaired")
+                                }
+                            }
                         }
                     }
                     pages++
@@ -79,8 +90,8 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                 }
                 if(expected.isNotEmpty()&&files.size<expected.size)limited=true
                 if(files.size>5||page.count>page.fileBeanList.size||page.fileBeanList.any{it.fileId.isBlank()})limited=true
-                val verified = if(expected.isNotEmpty()) files.isNotEmpty() else completed || record?.completedProof==true
-                if(!strictLocation || verified){
+                val verified = if(expected.isNotEmpty()) files.isNotEmpty() else (completed || record?.completedProof==true)&&page.fileBeanList.isNotEmpty()
+                if((!strictLocation || verified)&&!(locations[cid]?.verified==true&&matchedIds.isEmpty())){
                     locations[cid]=MagnetDownloadLocation(cid,directoryPath,status,files.distinct().take(5),verified)
                     // Only the server's CID breadcrumb and direct entry IDs are evidence.
                     // A partial listing must never be used to hide a parent directory.
@@ -94,8 +105,9 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                     val complete=page.count>=0&&page.count==directRows.size&&allRowsScoped&&directIds.size+childIds.size==directRows.size
                     directoryEvidence[cid]=MagnetDirectoryEvidence(page.path.map{it.cid},directIds+matchedIds,childIds,complete,
                         verified&&((expected.isNotEmpty()&&matchedIds.isNotEmpty())||(expected.isEmpty()&&directIds.isNotEmpty())))
-                }else unverified++
+                }else if(!verified)unverified++
             }catch(e:CancellationException){throw e}catch(e:Exception){
+                if(DirectoryRequestGuard.stop(e)||AccountLoginGate.isRejection(e))throw e
                 unverified++
                 UnifiedLog.event("magnet_location","directory_unverified",error=e)
             }
@@ -110,20 +122,25 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
             if(strictLocation){
                 // Repair only the missing exact identities, using file metadata and a scoped
                 // directory read; never scan unrelated roots or infer by filename.
-                val missing=tracked.filter{it.folder !in locations}.distinctBy{it.fileId to it.pickCode}.take(12)
+                val missing=tracked.filter{(it.fileId to it.pickCode) !in matchedIdentity}.distinctBy{it.fileId to it.pickCode}.take(12)
+                val recovered=linkedMapOf<String,MutableList<MagnetIndex.IndexedFile>>()
                 for(row in missing){
                     try{
                         val info=repo.getFileInfo(row.fileId)
                         session.requireValid()
                         if(info.pickCode.isBlank()||info.pickCode!=row.pickCode)continue
                         val parents=info.paths.map{it.fileId}.filter{DirectoryScope.validId(it)&&it!="0"&&it!=row.fileId}.takeLast(1)
-                        for(cid in parents)read(cid,expected=listOf(row))
-                    }catch(e:CancellationException){throw e}catch(e:Exception){unverified++}
+                        for(cid in parents)recovered.getOrPut(cid){mutableListOf()}.add(row)
+                    }catch(e:CancellationException){throw e}catch(e:Exception){
+                        if(DirectoryRequestGuard.stop(e)||AccountLoginGate.isRejection(e))throw e
+                        unverified++
+                    }
                 }
+                for((cid,rows) in recovered)read(cid,expected=rows)
             }
             for(record in store.records(account).filter{it.hash.equals(hash,true)})read(record.cid,record=record)
             val roots=store.batchReceipts(account).map{it.root}.toSet()
-            val cached=if(store.index.preferLocalHistory(account))store.index.cloudHistory(account,hash=hash,completedOnly=true)
+            val cached=if(strictLocation||store.index.preferLocalHistory(account))store.index.cloudHistory(account,hash=hash,completedOnly=true)
                 .filter{it.task.status==2} else emptyList()
             // Cached history proves past identity, not current location. Verify only exact resource directories.
             for(row in cached.distinctBy{it.task.fileId}){
