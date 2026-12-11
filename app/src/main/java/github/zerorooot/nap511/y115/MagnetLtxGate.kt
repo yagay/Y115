@@ -34,7 +34,8 @@ object MagnetLtxGate {
     }
 
     suspend fun evaluate(context:Context,repo:FileRepository,account:String,link:String,seed:TorrentFileBean?=null,
-        policy:DhtMetadataPolicy=DhtMetadataPolicy(),onUnavailable:(String)->Unit={}):LtxDecision=withContext(Dispatchers.IO){
+        policy:DhtMetadataPolicy=DhtMetadataPolicy(),onUnavailable:(String)->Unit={},
+        onDhtFailure:(DhtFailureReason?)->Unit={}):LtxDecision=withContext(Dispatchers.IO){
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(link)
         require(hash.isNotBlank()){"无效磁力"}
@@ -73,6 +74,7 @@ object MagnetLtxGate {
             session.requireValid()
             UnifiedLog.event("magnet_ltx","metadata_unavailable",error=e)
             onUnavailable(if(e is DhtMetadataException)e.reason.description else "暂时无法验证种子元数据")
+            onDhtFailure((e as? DhtMetadataException)?.reason)
             LtxDecision.UNKNOWN
         }
         session.requireValid()

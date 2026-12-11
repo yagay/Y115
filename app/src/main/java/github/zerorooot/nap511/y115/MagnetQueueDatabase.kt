@@ -8,23 +8,29 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
 /** Account-local rows; sequence preserves FIFO across edits and migrations. */
-internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOpenHelper(context.applicationContext,"y115_magnet_queue.db",null,1){
+internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOpenHelper(context.applicationContext,"y115_magnet_queue.db",null,2){
     private val prefs=context.applicationContext.getSharedPreferences("y115_magnet_parse_queue",Context.MODE_PRIVATE)
     private val gson=Gson()
     private val migrated=mutableSetOf<String>()
     override fun onCreate(db:SQLiteDatabase){
-        db.execSQL("CREATE TABLE tasks(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT NOT NULL,id TEXT NOT NULL,hash TEXT NOT NULL,state TEXT NOT NULL,category TEXT NOT NULL,active INTEGER NOT NULL,refresh INTEGER NOT NULL,payload TEXT NOT NULL,UNIQUE(account,id),UNIQUE(account,hash))")
+        db.execSQL("CREATE TABLE tasks(seq INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT NOT NULL,id TEXT NOT NULL,hash TEXT NOT NULL,state TEXT NOT NULL,category TEXT NOT NULL,active INTEGER NOT NULL,refresh INTEGER NOT NULL,retry_at INTEGER NOT NULL DEFAULT 0,payload TEXT NOT NULL,UNIQUE(account,id),UNIQUE(account,hash))")
         db.execSQL("CREATE INDEX task_state ON tasks(account,state,seq)")
         db.execSQL("CREATE INDEX task_category ON tasks(account,category,seq)")
         db.execSQL("CREATE INDEX task_active ON tasks(account,active,seq)")
         db.execSQL("CREATE INDEX task_refresh ON tasks(account,refresh,seq)")
+        db.execSQL("CREATE INDEX task_retry ON tasks(account,state,retry_at)")
         db.execSQL("CREATE TABLE migrated(account TEXT PRIMARY KEY NOT NULL)")
     }
-    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=Unit
+    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+        if(oldVersion<2){
+            db.execSQL("ALTER TABLE tasks ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("CREATE INDEX task_retry ON tasks(account,state,retry_at)")
+        }
+    }
     private fun values(account:String,item:MagnetQueueItem)=ContentValues().apply{
         put("account",account);put("id",item.id);put("hash",item.hash);put("state",item.state.name)
         put("category",MagnetQueueFilter.category(item).name);put("active",if(item.active)1 else 0)
-        put("refresh",if(item.needsRefresh)1 else 0);put("payload",gson.toJson(item))
+        put("refresh",if(item.needsRefresh)1 else 0);put("retry_at",item.nextRetryAt);put("payload",gson.toJson(item))
     }
     private fun db(account:String):SQLiteDatabase{
         val db=writableDatabase
