@@ -35,6 +35,7 @@ import github.zerorooot.nap511.util.crypto.Sha1Util
 import github.zerorooot.nap511.util.formatFileSize
 import github.zerorooot.nap511.data.network.client.NetworkClient
 import github.zerorooot.nap511.data.network.client.UserSessionManager
+import github.zerorooot.nap511.y115.CloudReadCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -83,18 +84,18 @@ class DefaultFileRepository @Inject constructor(
 
     //-----------------离线下载相关--------------------------------
     override suspend fun getOfflineSign(): SignBean {
-        return offlineApi.getSign()
+        return CloudReadCoordinator.read(UserSessionManager.uid){offlineApi.getSign()}
     }
 
     override suspend fun getOfflineTaskCount(): OfflineListCount {
-        return offlineApi.taskCount()
+        return CloudReadCoordinator.read(UserSessionManager.uid){offlineApi.taskCount()}
     }
 
     override suspend fun getOfflineTaskList(
         uid: String, sign: String, page: Int, offlineTaskType: OfflineTaskType
     ): OfflineInfo {
         val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
-        val result=offlineApi.taskList(uid, sign, page, offlineTaskType.stat)
+        val result=CloudReadCoordinator.read(uid){offlineApi.taskList(uid, sign, page, offlineTaskType.stat)}
         session.requireValid()
         if(result.state)withContext(Dispatchers.IO){
             session.requireValid()
@@ -108,7 +109,7 @@ class DefaultFileRepository @Inject constructor(
 
     override suspend fun getAllOfflineTaskList(uid:String,page:Int):OfflineInfo {
         val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
-        val result=offlineApi.allTaskList(page)
+        val result=CloudReadCoordinator.read(uid){offlineApi.allTaskList(page)}
         session.requireValid()
         return result
     }
@@ -118,7 +119,7 @@ class DefaultFileRepository @Inject constructor(
         sign: String,
         uid: String,
     ): TorrentFileBean {
-        return offlineApi.getTorrentTaskList(sha1, sign, uid)
+        return CloudReadCoordinator.read(uid){offlineApi.getTorrentTaskList(sha1, sign, uid)}
     }
 
     override suspend fun addOfflineTorrentTask(
@@ -259,7 +260,7 @@ class DefaultFileRepository @Inject constructor(
         fcMix: Int,
     ): FilesBean {
         return github.zerorooot.nap511.y115.DirectoryRequestGuard.read(listOf(UserSessionManager.uid,
-            github.zerorooot.nap511.y115.AccountRuntime.namespace,cid,showDir,aid,asc,naturalSort,order,limit,format,offset,fcMix)) { fileApi.getFiles(
+            github.zerorooot.nap511.y115.AccountRuntime.namespace,UserSessionManager.revision.value,cid,showDir,aid,asc,naturalSort,order,limit,format,offset,fcMix)) { fileApi.getFiles(
             cid,
             showDir,
             aid,

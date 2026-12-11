@@ -21,11 +21,12 @@ class MagnetReadBatch(private val repo:FileRepository,private val account:String
     private data class Timed<T>(val value:T,val at:Long)
     private var sign:Timed<String>?=null
     @Volatile private var retryAt=0L
-    val throttled get()=retryAt>now()
+    @Volatile private var reducedUntil=0L
+    val throttled get()=reducedUntil>now()
     private fun now()=SystemClock.elapsedRealtime()
     fun observe(error:Throwable){
         if(MagnetParallelPolicy.rateLimited(error)){
-            retryAt=maxOf(retryAt,now()+15000)
+            synchronized(this){retryAt=maxOf(retryAt,now()+15000);reducedUntil=maxOf(reducedUntil,now()+60000)}
             UnifiedLog.event("magnet_parallel","rate_limit_reduce_to_one",error=error)
         }
     }

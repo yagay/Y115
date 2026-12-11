@@ -118,6 +118,7 @@ class MagnetParseWorker @AssistedInject constructor(
                     }
                     suspend fun submitReady(readyItems:List<MagnetQueueItem>){
                         if(readyItems.isEmpty())return
+                        readBatch.awaitReady()
                         UnifiedLog.event("magnet_batch","preflight_done",code=readyItems.size,elapsed=android.os.SystemClock.elapsedRealtime()-parseStart)
                         val service=PreviewRepository(repo,store).apply{layout=latest.cloudLayout()}
                         val results=service.submitAutomaticBatch(account,readyItems,latest.magnetHistoryPages){
@@ -202,7 +203,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 .sortedBy{it.lastRefresh}.take(20)
             val batchHashes=refreshItems.filter{it.state==MagnetQueueState.CLOUD}.map{it.hash}.toSet()
             val refreshStart=android.os.SystemClock.elapsedRealtime()
-            val batchTasks=if(batchHashes.isEmpty())emptyMap() else try{service.batchHistory(account,batchHashes,1,includeFailed=true,allowShared=true)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","refresh_unconfirmed",error=e);null}
+            val batchTasks=if(batchHashes.isEmpty())emptyMap() else try{service.batchHistory(account,batchHashes,1,includeFailed=true,allowShared=true)}catch(e:CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e))throw e;UnifiedLog.event("magnet_batch","refresh_unconfirmed",error=e);null}
             for(item in refreshItems){
                 if(android.os.SystemClock.elapsedRealtime()-start>7*60*1000L)break
                 try{
@@ -284,10 +285,9 @@ class MagnetParseWorker @AssistedInject constructor(
                     val ltx=verified?:MagnetMetadataService.fetch(applicationContext,item.link,policy).hasLtx
                     if(!stillBound())return@async
                     store.index.recordResolvedMetadata(account,item.hash,ltx)
-                    queue.update(account,item.copy(state=if(ltx)MagnetQueueState.WAITING_LOGIN else MagnetQueueState.SKIPPED,
-                        detail=if(ltx)"元数据已验证 · 等待登录115" else LtxDecision.NON_LTX.message,
-                        metadataAttemptAt=System.currentTimeMillis(),stage=null,nextRetryAt=0,retryReason=null,
-                        resumeAfterLogin=ltx&&item.resumeAfterLogin),expected=item)
+                    queue.update(account,item.copy(state=MagnetQueueState.WAITING_LOGIN,
+                        detail=if(ltx)"元数据已验证 · 等待登录115" else "元数据已验证为非 LTX · 登录后核实已有资源",
+                        metadataAttemptAt=System.currentTimeMillis(),stage=null,nextRetryAt=0,retryReason=null),expected=item)
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){
                     if(!stillBound())return@async

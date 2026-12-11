@@ -72,7 +72,7 @@ class MagnetParseQueue(context:Context){
         updateRows(account,database.read(account,"state='WAITING_LOGIN'").map{
             it.copy(state=if(it.resumeAfterLogin)MagnetQueueState.QUEUED else MagnetQueueState.LTX_UNVERIFIED,
                 detail=if(it.resumeAfterLogin)"登录已恢复 · 等待解析" else "登录已恢复 · 点击重新验证 LTX",
-                resumeAfterLogin=false)
+                resumeAfterLogin=false,stage=null,nextRetryAt=0)
         })
     }
     fun recoverLegacyUnverified(account:String)=synchronized(lock){

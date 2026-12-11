@@ -24,7 +24,7 @@ internal object OneOneFiveSessionInterceptor:Interceptor {
             runCatching{
                 val body=JSONObject(response.peekBody(64*1024L).string())
                 val state=body.opt("state")
-                val failed=state==false||state==0||state=="0"||state=="false"
+                val failed=state==false||state is Number&&state.toInt()==0||state=="0"||state=="false"
                 failed&&AccountLoginGate.explicitLoginRejection(
                     listOf("message","msg","error","error_msg").joinToString(" "){body.optString(it,"")})
             }.getOrDefault(false))

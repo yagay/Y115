@@ -7,6 +7,6 @@ object MagnetParallelPolicy {
     fun effective(value:Int,backoff:Boolean)=if(backoff)1 else limit(value)
     fun rateLimited(error:Throwable):Boolean =
         generateSequence(error){it.cause}.take(8).any{
-            it is retrofit2.HttpException && it.code() in setOf(405,429,503)
+            it is CloudReadDeferred || it is retrofit2.HttpException && it.code() in setOf(405,429,503)
         }
 }

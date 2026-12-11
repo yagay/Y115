@@ -36,7 +36,7 @@ object MagnetQueuePresentation {
         MagnetQueueState.MANUAL->"待解析 · 点击开始"
         MagnetQueueState.QUEUED->"等待解析"
         MagnetQueueState.WAITING_LOGIN->item.detail.ifBlank{"等待登录115"}
-        MagnetQueueState.LTX_UNVERIFIED->item.detail.ifBlank{"待验证 LTX · 点击重试"}
+        MagnetQueueState.LTX_UNVERIFIED->item.detail.ifBlank{"待验证 LTX · 点击重试"}+if(item.nextRetryAt>0)" · 自动重试 "+(item.retryCount+1)+"/"+MagnetTaskPolicy.MAX_AUTOMATIC_RETRIES else ""
         MagnetQueueState.RUNNING->"解析中 · "+item.detail
         MagnetQueueState.FAILED->"解析失败 · 点击重试"
         MagnetQueueState.ACTION->actionLabel(reason(item))

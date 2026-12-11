@@ -36,11 +36,12 @@ object NetworkModule {
         NetworkClient.sharedOkHttpClient.newBuilder()
             .addInterceptor { chain ->
                 val request = chain.request().newBuilder()
-                    .addHeader("Cookie", UserSessionManager.cookie)
+                    .header("Cookie", UserSessionManager.cookie)
                     .addHeader("User-Agent", ConfigKeyUtil.USER_AGENT)
                     .build()
                 chain.proceed(request)
             }
+            .addInterceptor(github.zerorooot.nap511.data.network.client.OneOneFiveSessionInterceptor)
             .addInterceptor(github.zerorooot.nap511.y115.NativeThumbnailDiagnostics)
             .build()
     }
