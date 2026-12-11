@@ -169,8 +169,12 @@ internal class PreviewCleanupService(
         val latest = store.records(record.account).firstOrNull { it.cid == record.cid && it.key == record.key } ?: return@withLock false
         if (PreviewUse.videoBusy()) return@withLock false
         session.requireValid()
+        if(latest.hash!=record.hash||latest.parent!=record.parent||latest.name!=record.name)return@withLock false
         if(!owned(latest)||store.pendingPlayed(latest.account).any{it.recordKey==latest.key})return@withLock false
-        val result = repo.delete(latest.parent, latest.cid)
+        val parent=cleanupFolderParent(session,latest)?:return@withLock false
+        if(parent!=record.parent||PreviewUse.videoBusy()||store.pendingPlayed(latest.account).any{it.recordKey==latest.key})return@withLock false
+        session.requireValid()
+        val result = repo.delete(parent, latest.cid)
         session.requireValid()
         if (result.state) store.remove(latest)
         result.state

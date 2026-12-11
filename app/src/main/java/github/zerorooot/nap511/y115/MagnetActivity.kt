@@ -96,7 +96,6 @@ class MagnetActivity : ComponentActivity() {
     private var message by mutableStateOf("正在读取账号")
     private var videoOnly by mutableStateOf(true)
     private var minMiB by mutableIntStateOf(100)
-    private var showCleanup by mutableStateOf(false)
     private var showSave by mutableStateOf(false)
     private var forgetRecord by mutableStateOf<PreviewRecord?>(null)
     private var job: Job? = null
@@ -1018,12 +1017,35 @@ class MagnetActivity : ComponentActivity() {
         overrides.clear(); load(touched)
         message = "已提交选中文件移动，未选文件留在临时目录。"
     }
-    private fun cleanup() = record?.let { item -> runTask {
-        check(!TransferGuard.active(this,account)) { "仍有传输任务，暂不清理" }
+    private fun requestTempCleanup(){
+        if(busy)return
+        val target=record?:return
+        if(target.account!=account||UserSessionManager.uid!=account)return
+        val name=MagnetTitlePolicy.valid(target.hash,cloudState?.takeIf{it.task.infoHash.equals(target.hash,true)}?.task?.name)
+            ?:MagnetTitlePolicy.valid(target.hash,target.magnetName)
+            ?:MagnetTitlePolicy.valid(target.hash,parseQueue.find(account,selectedQueueId)?.takeIf{it.hash.equals(target.hash,true)}?.title)
+            ?:MagnetTitlePolicy.detailLabel(MagnetTitlePolicy.choose(target.hash))
+        val confirmedLayout=cloudLayout
+        val count=entries.size
+        cleanupConfirmation.request("确认清理临时文件？",
+            "磁力："+name+"\n临时目录："+target.name+"\nCID："+target.cid+
+                "\n当前已读取 "+count+" 个文件（可能不是完整清单）。"+
+                "\n将整个独立临时目录及全部文件移入115回收站，包括未勾选的文件。已播放归档和手动保存目录不在清理范围内。",
+            confirmLabel="确认清理"){
+            if(!busy&&account==target.account&&record?.let{it.key==target.key&&it.cid==target.cid&&it.hash==target.hash}==true){
+                cleanup(target,confirmedLayout)
+            }else message="当前任务已变化，请重新确认"
+        }
+    }
+    private fun cleanup(item:PreviewRecord,confirmedLayout:CloudDirectoryLayout) = runTask {
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        check(cfg.uid==item.account&&cfg.cloudLayout()==confirmedLayout){"账号或临时目录设置已变化，请重新确认"}
+        check(!TransferGuard.active(this,item.account)) { "仍有传输任务，暂不清理" }
+        service.layout=confirmedLayout
         check(service.cleanup(item)) { "未确认任务完成或目录归属，已跳过清理" }
-        record = null; entries = emptyList(); selected = emptySet(); overrides.clear()
+        if(record?.let{it.key==item.key&&it.cid==item.cid}==true)closeResource()
         message = "已将临时目录移入回收站"
-    } }
+    }
     private suspend fun refreshDownloadLocations(link:String){
         val hash=MagnetIdentity.hash(link)
         if(hash.isBlank())return
@@ -1435,7 +1457,7 @@ class MagnetActivity : ComponentActivity() {
                             if (externalMode) { if(!busy)backToTaskList() } else closeResource()
                         }) { Text(if (externalMode) "返回任务列表" else "返回记录") }
                         if(playedPending>0)TextButton(enabled=!busy,onClick={archivePlayed()}){Text("待归档 ($playedPending)")}
-                        if(record!=null) TextButton(enabled = !busy, onClick = { showCleanup = true }) { Text("清理临时目录") }
+                        if(record!=null) TextButton(enabled = !busy, onClick = { requestTempCleanup() }) { Text("清理临时文件",color=MaterialTheme.colorScheme.error) }
                         if (busy) TextButton(onClick = { job?.cancel(); message = "已停止本地等待；云下载可能继续" }) { Text("停止等待") }
                     }
                 }
@@ -1541,10 +1563,6 @@ class MagnetActivity : ComponentActivity() {
             confirmButton = { TextButton(onClick = { showSave = false; save() }) { Text("确认") } },
             dismissButton = { TextButton(onClick = { showSave = false }) { Text("取消") } })
         cleanupConfirmation.Dialog()
-        if (showCleanup) AlertDialog(onDismissRequest = { showCleanup = false }, title = { Text("清理临时目录？") },
-            text = { Text("会将该独立目录及其中全部文件移入回收站。只有确认云下载完成和目录归属后才执行。") },
-            confirmButton = { TextButton(onClick = { showCleanup = false; cleanup() }) { Text("确认清理") } },
-            dismissButton = { TextButton(onClick = { showCleanup = false }) { Text("取消") } })
     }
     companion object {
         private const val POPUP_CHANNEL="magnet_popup_restore"
