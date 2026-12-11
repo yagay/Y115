@@ -88,6 +88,7 @@ internal object DhtMetadataEngine {
                 }
             }
         }
+        Unit
     }
 
     private fun nodes(session:SessionManager):Int =

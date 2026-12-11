@@ -4,6 +4,8 @@ import android.content.Context
 import github.zerorooot.nap511.data.model.TorrentFileBean
 import github.zerorooot.nap511.data.network.client.UserSessionManager
 import github.zerorooot.nap511.data.repository.FileRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -32,9 +34,25 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
         val hash=MagnetIdentity.hash(link)
         require(hash.isNotBlank()){"暂仅支持有效的 BTIH 磁力"}
         val guard=SessionGuard.capture(account)
-        // Same hash never enters the native engine twice concurrently. Other hashes can proceed.
+        cached(account,hash)?.let{
+            UnifiedLog.event("magnet_dht","metadata_cache_hit")
+            return@withContext it
+        }
+        val requestKey=account+":"+UserSessionManager.revision.value+":"+hash
+        var owner=false
+        val flight=synchronized(flightLock){
+            inFlight[requestKey]?:CompletableDeferred<LocalMagnetMetadata>().also{inFlight[requestKey]=it;owner=true}
+        }
+        if(!owner){
+            UnifiedLog.event("magnet_dht","joined_inflight")
+            val result=flight.await()
+            guard.requireValid()
+            return@withContext result.copy(bytes=result.bytes.copyOf())
+        }
+        // Also serialize identical hashes across session revisions/accounts in the native engine.
         val hashLock=hashLocks[(hash.hashCode() and Int.MAX_VALUE)%hashLocks.size]
-        hashLock.withLock{
+        try{
+            val result=hashLock.withLock{
             guard.requireValid()
             cached(account,hash)?.let{
                 UnifiedLog.event("magnet_dht","metadata_cache_hit")
@@ -64,6 +82,11 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
                 }
                 // Transport is credential-free, but account-specific evidence must not cross a login change.
                 guard.requireValid()
+                try{
+                    MagnetIndex.get(context).recordResolvedMetadata(account,hash,metadata.hasLtx)
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){UnifiedLog.event("magnet_index","ltx_metadata_failed",error=e)}
+                guard.requireValid()
                 metadataCache.put(key,metadata.copy(bytes=metadata.bytes.copyOf()))
                 UnifiedLog.event("magnet_dht","metadata_verified",code=metadata.files,elapsed=android.os.SystemClock.elapsedRealtime()-start)
                 metadata
@@ -71,7 +94,14 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
                 UnifiedLog.event("magnet_dht","failed_"+e.reason.name.lowercase(),elapsed=android.os.SystemClock.elapsedRealtime()-start)
                 throw e
             }finally{dir.deleteRecursively()}
-        }
+            }
+            guard.requireValid()
+            flight.complete(result.copy(bytes=result.bytes.copyOf()))
+            result
+        }catch(t:Throwable){
+            flight.completeExceptionally(t)
+            throw t
+        }finally{synchronized(flightLock){if(inFlight[requestKey]===flight)inFlight.remove(requestKey)}}
     }
     suspend fun uploadAndResolve(metadata:LocalMagnetMetadata,account:String,dest:String):TorrentFileBean {
         val session=SessionGuard.capture(account)
@@ -97,6 +127,8 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
     }
     companion object {
         private val hashLocks=Array(64){Mutex()}
+        private val flightLock=Any()
+        private val inFlight=mutableMapOf<String,CompletableDeferred<LocalMagnetMetadata>>()
         // Maximum eight verified seeds, up to 5 MiB each; account-scoped, memory only.
         private val metadataCache=ExpiringCache<String,LocalMagnetMetadata>(8,30*60*1000L,android.os.SystemClock::elapsedRealtime)
     }
