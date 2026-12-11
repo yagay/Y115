@@ -25,19 +25,19 @@ class MagnetLookup(private val context:Context,private val repo:FileRepository,
         var conflict=false
         for(cid in MagnetRoutePolicy.candidates(dest,records.map{it.cid to it.parent})) {
             val item=records.first{it.cid==cid}
-            val owned=try{previews.owned(item)}catch(e:CancellationException){throw e}catch(_:Exception){false}
+            val owned=try{previews.owned(item)}catch(e:CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e))throw e;false}
             session.requireValid()
             if(owned)return MagnetLookupResult.Managed(item)
             conflict=true
         }
         if(previews.hasLocalCloudHistory(account,hash))return MagnetLookupResult.Unresolved(false,true)
         val cloud=try{previews.existingTasks(account,hash,maxPages=historyPages)}
-            catch(e:CancellationException){throw e}catch(_:Exception){null}
+            catch(e:CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e))throw e;null}
         session.requireValid()
         if(!cloud.isNullOrEmpty())return MagnetLookupResult.Cloud(cloud)
         if(MagnetRoutePolicy.preferCloud(cloudFirst,cloud!=null,conflict))return MagnetLookupResult.Unresolved(true,false)
         val seed=try{SeedIndex(context).resolve(repo,account,hash)}
-            catch(e:CancellationException){throw e}catch(_:Exception){null}
+            catch(e:CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e))throw e;null}
         session.requireValid()
         if(seed!=null)return MagnetLookupResult.Seed(seed)
         MagnetMetadataResolver(context,repo).cached(account,hash)?.let{return MagnetLookupResult.Local(it)}

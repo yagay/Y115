@@ -1,5 +1,7 @@
 package github.zerorooot.nap511.y115
 
+internal class MagnetPriorityDeferred:java.io.IOException("磁力解析优先，后台同步暂缓")
+
 /** Account-scoped priority for active foreground/queued parsing, never a global network block. */
 internal object MagnetParsePriority {
     private val lock=Any()

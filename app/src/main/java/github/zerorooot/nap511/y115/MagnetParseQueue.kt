@@ -42,9 +42,10 @@ data class MagnetQueueItem(
 ){
     val pending get()=state==MagnetQueueState.QUEUED||state==MagnetQueueState.RUNNING
     val waitingCloud get()=!completionKnown&&(state==MagnetQueueState.MANAGED||state==MagnetQueueState.CLOUD)&&
-        (detail=="等待云端文件"||detail.contains("尚无可读取文件")||detail.contains("等待完成")||
-            detail.contains("等待文件同步")||detail.contains("下载中")||
-            state==MagnetQueueState.CLOUD&&cloudTasks.orEmpty().any{it.type==OfflineTaskType.DownloadingList})
+        (stage==MagnetTaskStage.CLOUD_PENDING||stage==null&&legacyCloudPending())
+    // Legacy JSON compatibility only. New transitions store a typed stage.
+    private fun legacyCloudPending()=detail=="等待云端文件"||detail.contains("尚无可读取文件")||detail.contains("等待完成")||
+            detail.contains("等待文件同步")||detail.contains("下载中")||state==MagnetQueueState.CLOUD&&cloudTasks.orEmpty().any{it.type==OfflineTaskType.DownloadingList}
     val active get()=pending||waitingCloud
     val downloadPercent:Int? get()=if(waitingCloud)progressPercent?.coerceIn(0,100)?:cloudTasks.orEmpty().firstOrNull{it.type==OfflineTaskType.DownloadingList}?.task?.percentDone?.takeIf{it.isFinite()&&it>=0}?.coerceIn(0.0,100.0)?.toInt() else null
     val titleEvidence get()=MagnetTitle(title,if(titleRank>0)titleRank else if(MagnetTitlePolicy.valid(hash,title)!=null)MagnetTitlePolicy.LINK else 0)
@@ -187,7 +188,12 @@ class MagnetParseQueue(context:Context){
             val best=MagnetTitlePolicy.choose(item.hash,current.titleEvidence,cloud=item.title.takeIf{item.titleEvidence.rank==MagnetTitlePolicy.CLOUD},
                 seed=item.title.takeIf{item.titleEvidence.rank==MagnetTitlePolicy.SEED},link=item.title.takeIf{item.titleEvidence.rank==MagnetTitlePolicy.LINK},
                 files=if(item.titleEvidence.rank==MagnetTitlePolicy.FILE)listOf(MagnetTitleFile(item.title,0,true))else emptyList())
-            val merged=item.copy(title=best.name,titleRank=best.rank)
+            val stage=when(item.state){
+                MagnetQueueState.RUNNING->item.stage?.takeIf{it in setOf(MagnetTaskStage.DISCOVERY,MagnetTaskStage.METADATA,MagnetTaskStage.HISTORY,MagnetTaskStage.READY_TO_SUBMIT,MagnetTaskStage.SUBMITTING)}
+                MagnetQueueState.CLOUD,MagnetQueueState.MANAGED->item.stage?.takeIf{it in setOf(MagnetTaskStage.CLOUD_PENDING,MagnetTaskStage.CLOUD_READY,MagnetTaskStage.CLOUD_FAILED)}
+                else->null
+            }
+            val merged=item.copy(title=best.name,titleRank=best.rank,stage=stage)
             if(current!=merged){cacheName(account,merged);updateRows(account,listOf(merged))}
         }
     }
@@ -281,7 +287,7 @@ class MagnetParseWorker @AssistedInject constructor(
         if(parsing)MagnetParsePriority.enter(account)
         try{
             AccountLoginGate.verify(auth,account)
-            val readBatch=MagnetReadBatch(repo,account)
+            val readBatch=MagnetReadBatch.shared(repo,account)
             if(!inputData.getBoolean("refresh_only",false)){
                 queue.resumeLogin(account)
                 queue.reconcileLocalHistory(account)
@@ -349,6 +355,7 @@ class MagnetParseWorker @AssistedInject constructor(
                             AccountLoginGate.verify(auth,account)
                             SessionGuard.capture(account).requireValid()
                         }
+                        MagnetReadBatch.invalidate(account)
                         for(item in readyItems){
                             val next=results[item.id]?:item.copy(state=MagnetQueueState.ACTION,detail="批量提交结果待核实",localConflict=true,actionReason=MagnetActionReason.BATCH_UNCONFIRMED)
                             // Submission path never waits for completed-resource directory scans.
@@ -493,7 +500,7 @@ class MagnetParseWorker @AssistedInject constructor(
         if(current.completedProof){
             if(current.oldCleanupKeys.orEmpty().isNotEmpty())TempCategoryWorker.schedule(applicationContext,immediate=true)
             return item.copy(state=MagnetQueueState.MANAGED,recordCid=current.cid,
-            cloudTasks=null,detail="云下载已完成 · 点击查看文件",completionKnown=true,progressPercent=null)
+            cloudTasks=null,stage=MagnetTaskStage.CLOUD_READY,detail="云下载已完成 · 点击查看文件",completionKnown=true,progressPercent=null)
             .named(storedName=current.magnetName)
         }
         val state=try{service.taskState(current,maxPages=1,allowShared=true)}catch(e:CancellationException){throw e}
@@ -508,16 +515,17 @@ class MagnetParseWorker @AssistedInject constructor(
             if(state.task.fileId!=current.cid&&MagnetRoutePolicy.readableTask(true,state.task.status,state.task.fileId))
                 return cloud(item,listOf(state),service)
             return item.copy(state=MagnetQueueState.MANAGED,recordCid=current.cid,cloudTasks=null,
-                detail="云下载已完成 · 点击查看文件",completionKnown=true,progressPercent=null)
+                stage=MagnetTaskStage.CLOUD_READY,detail="云下载已完成 · 点击查看文件",completionKnown=true,progressPercent=null)
                 .named(cloud=state.task.name,storedName=current.magnetName)
         }
         if(state==null&&item.refreshChecks>=4)return item.copy(state=MagnetQueueState.ACTION,detail="首页未找到云端任务，请手动核实",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION,progressPercent=null)
         val detail=when(state?.type){
             OfflineTaskType.DownloadingList->"云下载中"
             OfflineTaskType.FailedList->"云下载失败 · 点击查看"
-            else->if(item.detail.startsWith("已取得文件"))item.detail else "等待云端文件"
+            else->if(item.stage==MagnetTaskStage.CLOUD_READY)item.detail else "等待云端文件"
         }
         return item.copy(state=MagnetQueueState.MANAGED,recordCid=current.cid,cloudTasks=null,detail=detail,
+            stage=when(state?.type){OfflineTaskType.FailedList->MagnetTaskStage.CLOUD_FAILED;else->if(state==null&&item.stage==MagnetTaskStage.CLOUD_READY)MagnetTaskStage.CLOUD_READY else MagnetTaskStage.CLOUD_PENDING},
             completionKnown=false,progressPercent=state?.takeIf{it.type==OfflineTaskType.DownloadingList}?.task?.percentDone?.takeIf{it.isFinite()&&it>=0}?.coerceIn(0.0,100.0)?.toInt())
             .named(cloud=state?.task?.name,storedName=current.magnetName)
     }
@@ -533,14 +541,14 @@ class MagnetParseWorker @AssistedInject constructor(
                         !TransferGuard.active(applicationContext,account)&&!DirectoryRequestGuard.blocked()&&!PreviewUse.busy()
                 }
                 if(converted!=null)return item.copy(state=MagnetQueueState.MANAGED,recordCid=converted.cid,cloudTasks=null,
-                    detail="已转换独立任务 · 点击查看文件",completionKnown=true,progressPercent=null,actionReason=null,localConflict=false).named(storedName=converted.magnetName)
+                    stage=MagnetTaskStage.CLOUD_READY,detail="已转换独立任务 · 点击查看文件",completionKnown=true,progressPercent=null,actionReason=null,localConflict=false).named(storedName=converted.magnetName)
                 TempCategoryWorker.schedule(applicationContext,immediate=true)
             }catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","convert_pending",error=e)}
         }
         val active=tasks.firstOrNull{it.type==OfflineTaskType.DownloadingList}
         if(completed!=null)store.index.recordLtx(itemAccount(),item.hash,listOf(completed.task.name))
         return item.copy(state=MagnetQueueState.CLOUD,recordCid=null,cloudTasks=tasks.take(10),
-            completionKnown=completed!=null,progressPercent=null,
+            completionKnown=completed!=null,progressPercent=null,stage=if(completed!=null)MagnetTaskStage.CLOUD_READY else MagnetTaskStage.CLOUD_PENDING,
             detail=if(completed!=null)"云下载已完成 · 点击查看文件" else "已有云任务 · 等待完成")
             .named(cloud=(completed?:active?:tasks.firstOrNull())?.task?.name)
     }
@@ -605,7 +613,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 })){
                 is AutoCloudResult.Managed->if(result.newlySubmitted)
                     item.copy(state=MagnetQueueState.MANAGED,recordCid=result.record.cid,cloudTasks=null,
-                        detail="等待云端文件",completionKnown=false,progressPercent=null).named(storedName=result.record.magnetName)
+                        stage=MagnetTaskStage.CLOUD_PENDING,detail="等待云端文件",completionKnown=false,progressPercent=null).named(storedName=result.record.magnetName)
                     else managed(item,result.record,service)
                 is AutoCloudResult.Existing->cloud(item,result.tasks,service)
                 is AutoCloudResult.NeedsConfirmation->item.copy(state=MagnetQueueState.ACTION,detail=result.reason,localConflict=true,actionReason=result.category)
@@ -626,6 +634,7 @@ class MagnetParseWorker @AssistedInject constructor(
             if(store.activeRecords(account).none{it.hash==item.hash}&&cfg.magnetHistoryPages>0){
                 val matches=try{service.existingTasks(account,item.hash,activeFirst=true,maxPages=cfg.magnetHistoryPages)}
                 catch(e:CancellationException){throw e}catch(e:Exception){
+                    if(AccountLoginGate.isRejection(e))throw e
                     UnifiedLog.event("magnet_parallel","preflight_unconfirmed",error=e)
                     return item.copy(state=MagnetQueueState.ACTION,detail="历史查询未完成",localConflict=true,actionReason=MagnetActionReason.HISTORY_QUERY)
                 }

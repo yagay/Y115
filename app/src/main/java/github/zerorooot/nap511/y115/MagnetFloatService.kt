@@ -491,7 +491,7 @@ class MagnetFloatService:Service(){
             val runningTask=running.firstOrNull()
             if(runningTask!=null)return if(runningTask.stage==MagnetTaskStage.SUBMITTING||runningTask.stage==MagnetTaskStage.READY_TO_SUBMIT)"提交" else "解析"
             val download=items.firstOrNull{it.waitingCloud}
-            if(download!=null)return download.downloadPercent?.let{"$it%"}?:if(download.detail.contains("同步"))"同步" else "云端"
+            if(download!=null)return download.downloadPercent?.let{"$it%"}?:"云端"
             return if(items.any{it.pending})"等待" else "完成"
         }
         /** A manual close suppresses only the currently active task IDs, not new work. */

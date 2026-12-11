@@ -147,7 +147,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val task=completed.singleOrNull{it.task.infoHash.equals(receipt.hash,true)&&it.task.fileId==receipt.resourceId}
                 if(task==null)continue
                 try{scanExisting(account,task)}
-                catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
+                catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                     // A previously moved file can be recovered only by matching its exact ID and pickcode below.
                     UnifiedLog.event("magnet_batch","archive_source_unconfirmed",error=e)
                     PreviewScan(emptyList(),false)
@@ -206,7 +206,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             return emptyList()
         }
         UnifiedLog.event("magnet","history_check_budget",code=limit)
-        val shared=readBatch.takeIf{allowShared&&!requireComplete&&!includeFailed}
+        val shared=if(allowShared&&!requireComplete&&!includeFailed)readBatch?:MagnetReadBatch.shared(repo,account) else null
         val sign=if(shared==null)repo.getOfflineSign().sign else ""
         check(shared!=null||sign.isNotBlank()) { "无法获取115签名" }
         val matches=mutableListOf<PreviewTaskState>()
@@ -278,9 +278,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     if(hash in hashes)matches.getOrPut(hash){mutableListOf()}.add(PreviewTaskState(task,type,page))
                 }
                 UnifiedLog.event("magnet_batch","history_page",code=page)
-                if(last||matches.keys.containsAll(hashes))break
+                if(last||!includeFailed&&matches.keys.containsAll(hashes))break
             }
-            if(matches.keys.containsAll(hashes))break
+            if(!includeFailed&&matches.keys.containsAll(hashes))break
         }
         return matches
     }
@@ -302,7 +302,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(eligible.isEmpty())return@withLock result
         val historyStart=android.os.SystemClock.elapsedRealtime()
         val matches=try{batchHistory(account,eligible.map{it.hash}.toSet(),historyPages)}
-        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
+        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
             UnifiedLog.event("magnet_batch","history_unconfirmed",error=e)
             eligible.forEach{result[it.id]=blocked(it,MagnetActionReason.HISTORY_QUERY,"历史查询未完成")}
             return@withLock result
@@ -310,7 +310,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         UnifiedLog.event("magnet_batch","history_done",code=matches.size,elapsed=android.os.SystemClock.elapsedRealtime()-historyStart)
         val fresh=eligible.filter{item->
             val tasks=matches[item.hash].orEmpty()
-            if(tasks.isNotEmpty())result[item.id]=item.copy(state=MagnetQueueState.CLOUD,cloudTasks=tasks,
+            if(tasks.isNotEmpty())result[item.id]=item.copy(state=MagnetQueueState.CLOUD,cloudTasks=tasks,stage=MagnetTaskStage.CLOUD_PENDING,
                 detail="已有云任务 · 等待完成",actionReason=null,localConflict=false)
             tasks.isEmpty()
         }
@@ -352,17 +352,17 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     val outcome=outcomes[item.hash]
                     result[item.id]=when(outcome){
                         BatchSubmitOutcome.REJECTED->blocked(item,MagnetActionReason.BATCH_REJECTED,"批量提交被拒绝")
-                        else->item.copy(state=MagnetQueueState.CLOUD,cloudTasks=emptyList(),detail="批量提交 · 等待云端确认 / 等待完成",
+                        else->item.copy(state=MagnetQueueState.CLOUD,cloudTasks=emptyList(),stage=MagnetTaskStage.CLOUD_PENDING,detail="批量提交 · 等待云端确认 / 等待完成",
                             localConflict=false,actionReason=null,lastRefresh=0,refreshChecks=0)
                     }
                 }
                 UnifiedLog.event("magnet_batch","submitted",code=group.size,elapsed=android.os.SystemClock.elapsedRealtime()-groupStart)
-            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                 rateLimited=MagnetParallelPolicy.rateLimited(e)
                 UnifiedLog.event("magnet_batch","submit_unconfirmed",error=e)
                 group.forEach{item->
                     result[item.id]=if(store.batchReceipt(account,item.hash)!=null)
-                        item.copy(state=MagnetQueueState.CLOUD,cloudTasks=emptyList(),detail="提交结果未知 · 等待云端确认 / 等待完成",lastRefresh=0,refreshChecks=0)
+                        item.copy(state=MagnetQueueState.CLOUD,cloudTasks=emptyList(),stage=MagnetTaskStage.CLOUD_PENDING,detail="提交结果未知 · 等待云端确认 / 等待完成",lastRefresh=0,refreshChecks=0)
                     else blocked(item,MagnetActionReason.BATCH_REJECTED,"批量提交未执行")
                 }
             }
@@ -461,7 +461,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         store.index.rememberReverseTask(account,cid,hash,title)
         store.index.rememberReverseTask(account,id,hash,title)
         if(manual!=null)store.setManualCategory(account,cid,hash,manual)
-        try{scan(record)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_batch","converted_index_pending",error=e)}
+        try{scan(record)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;UnifiedLog.event("magnet_batch","converted_index_pending",error=e)}
         github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(root)
         github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(parent)
         UnifiedLog.event("magnet_batch","converted_independent")
@@ -538,7 +538,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     store.index.auditDone(account,"batch_convert:"+receipt.playbackKey)
                     converted=convertBatchResource(account,receipt.hash,receipt.root,allowMove)!=null
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){
+                catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                     if(DirectoryRequestGuard.stop(e))throw e
                     failed=true
                     UnifiedLog.event("magnet_batch","convert_pending",error=e)
@@ -554,7 +554,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }catch(e:kotlinx.coroutines.CancellationException){
             publish(progress.copy(stage="已停止；已保存的转换进度保留",paused=true,finished=true))
             throw e
-        }catch(e:Exception){
+        }catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
             publish(progress.copy(stage=if(DirectoryRequestGuard.stop(e))"目录接口限流或请求预算用完；已保存进度"
                 else "转换中止：${LogSafety.errorType(e)}",paused=true,finished=true))
             throw e
@@ -592,7 +592,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 }
                 if(!confirmedMissing(item))allMissing=false
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){allMissing=false;UnifiedLog.event("magnet","history_directory_unconfirmed",error=e)}
+            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;allMissing=false;UnifiedLog.event("magnet","history_directory_unconfirmed",error=e)}
         }
         val pending=store.pendingPlayed(account).any{p->previous.any{it.key==p.recordKey}}
         val matches=try{
@@ -600,7 +600,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             if(force&&budget==0)UnifiedLog.event("magnet","redownload_preflight_disabled")
             existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=budget,requireComplete=previous.isNotEmpty()&&!force,includeFailed=force,allowShared=false)
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:Exception){
+        catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
             UnifiedLog.event("magnet","history_check_unconfirmed",error=e)
             if(!force)return@withLock AutoCloudResult.NeedsConfirmation("云端任务检查未完成，可手动确认重新下载",MagnetActionReason.HISTORY_QUERY)
             emptyList()
@@ -611,7 +611,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             try{
                 if(scanIndexed(account,hash,strict=true).isNotEmpty())return@withLock AutoCloudResult.NeedsConfirmation("已恢复归档关联，请重新查询已有文件",MagnetActionReason.ARCHIVE_RECOVERY)
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){return@withLock AutoCloudResult.NeedsConfirmation("归档目录检查未完成，可手动确认重新下载",MagnetActionReason.HISTORY_QUERY)}
+            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;return@withLock AutoCloudResult.NeedsConfirmation("归档目录检查未完成，可手动确认重新下载",MagnetActionReason.HISTORY_QUERY)}
         }
         if(previous.isNotEmpty()&&!MagnetRoutePolicy.mayReplaceHistory(force,allMissing,true,pending))
             return@withLock AutoCloudResult.NeedsConfirmation("旧目录无法确认，可检查网盘或明确重新下载",MagnetActionReason.HISTORY_LOCATION)
@@ -684,7 +684,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 UnifiedLog.event("magnet","redownload_rejected_empty_recycled")
             }
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:Exception){UnifiedLog.event("magnet","redownload_rejected_cleanup_failed",error=e)}
+        catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;UnifiedLog.event("magnet","redownload_rejected_cleanup_failed",error=e)}
     }
     private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null,redownload:Boolean=false,onProgress:(Int,Int)->Unit={_,_->},oldCleanupKeys:List<String> = emptyList(),duplicateCheckPages:Int=0):PreviewRecord {
         val session=SessionGuard.capture(account)
@@ -776,7 +776,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 rejected=!result.first&&MagnetRoutePolicy.duplicateTaskError(result.second)
                 if(!result.first)error(result.second.ifBlank{"重新提交失败"})
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){
+            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                 UnifiedLog.event("magnet","redownload_recovery_failed",error=e)
                 if(rejected)recycleRejectedDestination(record,beforeMutation)
                 throw e
@@ -906,7 +906,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 try{
                     if(convertBatchResource(account,member.hash,cid,allowMove)!=null)moved++
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){
+                catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                     if(DirectoryRequestGuard.stop(e))throw e
                     UnifiedLog.event("magnet_batch","selected_convert_pending",error=e)
                 }
@@ -1107,7 +1107,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     if(!positive&&inspectUnknown&&!knownNonLtx&&progress.inspected>=30)reason=RepairReason.CONTENT_LIMIT
                     if(!positive&&inspectUnknown&&progress.inspected<30&&!knownNonLtx){
                         publish(progress.copy(stage="检查指定文件夹内容",inspected=progress.inspected+1))
-                        val page=try{repo.getFiles(cid=record.cid,limit=200,fcMix=1)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","category_content_check_failed",error=e);null}
+                        val page=try{repo.getFiles(cid=record.cid,limit=200,fcMix=1)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","category_content_check_failed",error=e);null}
                         session.requireValid()
                         if(page!=null&&page.isSuccess&&DirectoryScope.matches(record.cid,page.cid,page.path.lastOrNull()?.cid)&&page.path.lastOrNull()?.name==record.name){
                             positive=page.fileBeanList.any{it.name.contains("LTX",true)}
@@ -1172,7 +1172,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                             if(result!=null&&result.isSuccess&&DirectoryScope.matches(record.cid,result.cid,result.path.lastOrNull()?.cid)&&result.path.lastOrNull()!=null)break
                             if(result!=null&&MagnetRoutePolicy.confirmedMissing(result.state,result.errNo,result.error))break
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                        catch(e:Exception){
+                        catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                             if(DirectoryRequestGuard.stop(e))throw e
                             requestError=LogSafety.errorType(e)
                             UnifiedLog.event("magnet","category_directory_check_failed",error=e)
@@ -1217,7 +1217,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 ready.forEachIndexed{idx,pair->body["fid[$idx]"]=pair.first.cid}
                 session.requireValid()
                 try{repo.move(body)}catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","precise_category_move_unconfirmed",error=e)}
+                catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","precise_category_move_unconfirmed",error=e)}
                 session.requireValid()
                 for((record,parent) in ready){
                     check(allowMove()){"移动后核实暂停，已保留待核实目标"}
@@ -1373,7 +1373,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                         val body=mutableMapOf("pid" to target)
                         ready.forEachIndexed{idx,pair->body["fid[$idx]"]=pair.first.cid}
                         try{repo.move(body)}catch(e:kotlinx.coroutines.CancellationException){throw e}
-                        catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","category_history_move_unconfirmed",error=e)}
+                        catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","category_history_move_unconfirmed",error=e)}
                         session.requireValid()
                         val after=directEntries(session,target)
                         parents[target]=after
@@ -1408,7 +1408,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     private suspend fun updateIndex(action:()->Unit){
         try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){ action() } }
         catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:Exception){UnifiedLog.event("magnet_index","write_failed",error=e)}
+        catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;UnifiedLog.event("magnet_index","write_failed",error=e)}
     }
     suspend fun recordSaved(item:PreviewRecord,target:String,files:List<FileBean>){
         // The move response alone is not proof. Keep provenance pending until the target is read.
@@ -1422,7 +1422,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val tracked=store.index.tracked(item.account,"saved").filter{it.folder==target}
             updateIndex{store.index.verifyMoved(item.account,target,"saved",tracked,actual)}
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:Exception){UnifiedLog.event("magnet_index","saved_verify_pending",error=e)}
+        catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;UnifiedLog.event("magnet_index","saved_verify_pending",error=e)}
     }
     /**
      * Reopen only indexed files whose exact server IDs and pick codes still match.
@@ -1439,7 +1439,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val epoch=MagnetIndex.epoch()
             val actual=try{(if(strict)directEntries(session,folder) else readBatch?.folder(folder){directEntries(session,folder)}?:directEntries(session,folder)).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}}
                 catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){
+                catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                     UnifiedLog.event("magnet","indexed_folder_unconfirmed",error=e)
                     if(strict){
                         val checkPage=repo.getFiles(cid=folder,limit=1,fcMix=1)
@@ -1489,7 +1489,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         suspend fun resolve(location:String,action:suspend ()->String?){
             try{action()?.let{if(it!="0"&&DirectoryScope.validId(it))folders[it]=location}}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){UnifiedLog.event("magnet","archive_discovery_unconfirmed",error=e);if(strict)throw e}
+            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;UnifiedLog.event("magnet","archive_discovery_unconfirmed",error=e);if(strict)throw e}
         }
         resolve("played"){existingManagedFolder(account,CloudFolder.PLAYED,allowShared=!strict)}
         resolve("saved"){existingManagedFolder(account,CloudFolder.SAVED,allowShared=!strict)}
@@ -1514,7 +1514,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     found.add(PreviewEntry(file,folder,file.name))
                 }
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){UnifiedLog.event("magnet","archive_recovery_unconfirmed",error=e);if(strict)throw e}
+            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;UnifiedLog.event("magnet","archive_recovery_unconfirmed",error=e);if(strict)throw e}
         }
         if(found.isNotEmpty())UnifiedLog.event("magnet","archive_identity_recovered",code=found.size)
         return found
@@ -1586,7 +1586,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 progress.checked()
                 recovered.add(source)
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){
+            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                 if(DirectoryRequestGuard.stop(e))throw e
                 if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
                 progress.error("历史临时目录读取失败")
@@ -1631,7 +1631,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if(scan.truncated)progress.error("恢复目录清单不完整")
                 progress.checked()
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){
+            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                 if(DirectoryRequestGuard.stop(e))throw e
                 if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
                 progress.error("恢复历史目录失败")
@@ -1648,13 +1648,14 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val result=linkedMapOf<Int,OfflineInfo>()
         try{
             progress.emit("恢复已完成任务记录",0,budget)
-            val sign=repo.getOfflineSign().sign
-            check(sign.isNotBlank()){"无法读取历史离线任务"}
+            val shared=readBatch
+            val sign=if(shared==null)repo.getOfflineSign().sign else ""
+            check(shared!=null||sign.isNotBlank()){"无法读取历史离线任务"}
             val seen=mutableSetOf<List<String>>()
             for(page in 1..budget){
                 session.requireValid()
                 check(store.index.enabled()){"索引联动已关闭"}
-                val response=repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
+                val response=shared?.page(OfflineTaskType.CompletedList,page)?:repo.getOfflineTaskList(account,sign,page,OfflineTaskType.CompletedList)
                 session.requireValid()
                 check(response.state){"读取历史任务失败"}
                 val finished=MagnetRoutePolicy.pageFinished(page,response.page,response.pageCount,response.tasks.size)
@@ -1664,7 +1665,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if(finished)break
             }
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:Exception){
+        catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
             if(DirectoryRequestGuard.stop(e))throw e
                 if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
             progress.error("部分历史完成任务读取失败")
@@ -1681,7 +1682,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val index=store.index
         var pagesRead=0
         val types=listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList,OfflineTaskType.FailedList)
-        val counts=if(full)try{repo.getOfflineTaskCount().takeIf{it.state}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){null}else null
+        val counts=if(full)try{repo.getOfflineTaskCount().takeIf{it.state}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;null}else null
         session.requireValid()
         val expected=counts?.totalCount
         val details=mutableListOf<String>()
@@ -1735,7 +1736,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     kotlinx.coroutines.delay(500)
                 }
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){
+            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                 modernFailure=true
                 UnifiedLog.event("magnet_index","cloud_history_alternate_unconfirmed",error=e)
                 details.add("新版接口未完成：${LogSafety.errorType(e)}")
@@ -1811,7 +1812,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     if(scan(item).truncated)progress.error("目录清单不完整")
                     else{store.index.auditDone(account,"temp:"+item.cid);progress.checked()}
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;progress.error("增量目录未核实")}
+                catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;if(DirectoryRequestGuard.stop(e))throw e;progress.error("增量目录未核实")}
             }
         }
         progress.report()
@@ -1842,7 +1843,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                         else{store.index.auditDone(account,"temp:"+item.cid);progress.checked()}
                     }
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){
+                catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                     if(DirectoryRequestGuard.stop(e))throw e
                 if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
                     progress.error("部分临时目录读取失败")
@@ -1852,7 +1853,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }
             try{recoverOrphanSources(account,session,records.map{it.cid}.toSet(),progress,MagnetRoutePolicy.historyPageLimit(historyPages),parallelism,completedPages)}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;progress.error("历史离线任务或临时目录读取失败");UnifiedLog.event("magnet_index","recover_history_failed",error=e)}
+            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;if(DirectoryRequestGuard.stop(e))throw e;progress.error("历史离线任务或临时目录读取失败");UnifiedLog.event("magnet_index","recover_history_failed",error=e)}
             for(location in listOf("played","saved")){
                 val groups=store.index.tracked(account,location).groupBy{it.folder}
                 val stage=if(location=="played")"复核已播放目录" else "复核手动保存目录"
@@ -1867,7 +1868,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                         store.index.auditDone(account,location+":"+folder)
                         progress.checked()
                     }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                    catch(e:Exception){
+                    catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
                         if(DirectoryRequestGuard.stop(e))throw e
                 if(MagnetParallelPolicy.rateLimited(e))indexRateLimited.set(true)
                         progress.error("部分归档或保存目录读取失败")
@@ -2122,7 +2123,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     UnifiedLog.event("magnet","redownload_old_folder_recycled")
                 }else UnifiedLog.event("magnet","redownload_old_folder_delete_failed")
             }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","redownload_old_cleanup_failed",error=e)}
+            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","redownload_old_cleanup_failed",error=e)}
         }
         deleted
     }

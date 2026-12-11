@@ -25,6 +25,7 @@ class MagnetIndexWorker @AssistedInject constructor(
         val historyOnly=inputData.getBoolean("history_only",false)
         val scopeOnly=inputData.getBoolean("scope_only",false)
         val latestHistory=inputData.getBoolean("latest_history",false)
+        val automatic=!manualRebuild&&!historyOnly&&!scopeOnly&&!latestHistory
         val action=if(manualRebuild||scopeOnly)"目录同步" else "历史同步"
         var account=""
         var latest=MagnetIndexProgress("正在初始化账号",scoped=scopeOnly)
@@ -36,6 +37,7 @@ class MagnetIndexWorker @AssistedInject constructor(
             }
         }
         suspend fun publish(progress:MagnetIndexProgress){
+            if(automatic&&account.isNotBlank()&&MagnetParsePriority.active(account))throw MagnetPriorityDeferred()
             latest=progress.copy(verified=if(account.isBlank())0 else index.verifiedCount(account))
             rememberScope(latest)
             setProgress(latest.data())
@@ -60,7 +62,7 @@ class MagnetIndexWorker @AssistedInject constructor(
                 UnifiedLog.event("magnet_index","deferred_for_magnet_parse")
                 return@withContext Result.retry()
             }
-            val service=PreviewRepository(repo,PreviewStore(applicationContext)).apply{layout=state.cloudLayout()}
+            val service=PreviewRepository(repo,PreviewStore(applicationContext),if(automatic)MagnetReadBatch.shared(repo,account) else null).apply{layout=state.cloudLayout()}
             index.markAttempted(account)
             val rootConfig=applicationContext.getSharedPreferences("y115_cloud_history_settings",0)
                 .getString("scope_"+account,"").orEmpty()
@@ -89,6 +91,10 @@ class MagnetIndexWorker @AssistedInject constructor(
             UnifiedLog.event("magnet_index",if(report.complete)"rebuild_complete" else "rebuild_partial",code=final.verified)
             finish(final)
         }catch(e:CancellationException){throw e}
+        catch(e:MagnetPriorityDeferred){
+            UnifiedLog.event("magnet_index","yielded_to_magnet_parse")
+            Result.retry()
+        }
         catch(e:ScopedSyncPaused){
             finish(latest.copy(stage="目录同步已暂停",scoped=true,reason="已保存断点，点击继续同步"))
         }

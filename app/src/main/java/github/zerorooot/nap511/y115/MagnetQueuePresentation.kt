@@ -46,14 +46,14 @@ object MagnetQueuePresentation {
     }
     fun tone(item:MagnetQueueItem):MagnetStatusTone=when{
         item.state==MagnetQueueState.WAITING_LOGIN||item.state==MagnetQueueState.LTX_UNVERIFIED->MagnetStatusTone.WARNING
-        item.state==MagnetQueueState.FAILED||item.detail.contains("失败")->MagnetStatusTone.ERROR
+        item.state==MagnetQueueState.FAILED||item.stage==MagnetTaskStage.CLOUD_FAILED||item.stage==null&&item.detail.contains("失败")->MagnetStatusTone.ERROR
         item.state==MagnetQueueState.ACTION->when(reason(item)){
             MagnetActionReason.NO_RESOURCE,MagnetActionReason.HISTORY_DISABLED,MagnetActionReason.ARCHIVE_RECOVERY->MagnetStatusTone.WARNING
             MagnetActionReason.ACTIVE_CLOUD->MagnetStatusTone.WORKING
             else->MagnetStatusTone.ERROR
         }
         item.active->MagnetStatusTone.WORKING
-        item.completionKnown||item.state==MagnetQueueState.INDEXED||item.state==MagnetQueueState.LOCAL_EXISTING||
+        item.completionKnown||item.stage==MagnetTaskStage.CLOUD_READY||item.state==MagnetQueueState.INDEXED||item.state==MagnetQueueState.LOCAL_EXISTING||
             item.state==MagnetQueueState.CLOUD&&item.detail.startsWith("已有云资源")||
             item.state==MagnetQueueState.MANAGED&&item.detail.startsWith("已取得文件")->MagnetStatusTone.SUCCESS
         else->MagnetStatusTone.NORMAL

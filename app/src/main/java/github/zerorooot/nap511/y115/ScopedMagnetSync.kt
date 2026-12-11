@@ -26,8 +26,10 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
     private val limit=prefs.getInt(key("pages"),20).coerceIn(1,100)
     private val interval=prefs.getInt(key("delay"),2).coerceIn(2,60)*1000L
     private val signature=config+"|"+recursive
+    private var manualRun=false
     private suspend fun ready(){
         validateScope()
+        if(!manualRun&&MagnetParsePriority.active(account))throw MagnetPriorityDeferred()
         if(prefs.getBoolean(key("paused"),false))throw ScopedSyncPaused()
         DirectoryRequestGuard.checkReady()
         if(TransferGuard.active(context,account))throw DirectoryScanStopped("传输任务正在运行")
@@ -66,7 +68,7 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
     }
     suspend fun run(manual:Boolean,cookie:String,publish:suspend(MagnetIndexProgress)->Unit):MagnetIndexProgress{
         if(!lock.tryLock())return MagnetIndexProgress("已有目录同步任务",scoped=true)
-        try{return reconcile(manual,cookie,publish)}finally{lock.unlock()}
+        try{manualRun=manual;return reconcile(manual,cookie,publish)}finally{lock.unlock()}
     }
     private suspend fun reconcile(manual:Boolean,cookie:String,publish:suspend(MagnetIndexProgress)->Unit):MagnetIndexProgress{
         require(roots.isNotEmpty())
@@ -129,6 +131,7 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
                 checkpoint()
             }catch(e:CancellationException){throw e}
             catch(e:ScopedSyncPaused){throw e}
+            catch(e:MagnetPriorityDeferred){throw e}
             catch(e:DirectoryScanStopped){throw e}
             catch(e:Exception){
                 reason="生活事件读取失败，保留游标并补偿校验"

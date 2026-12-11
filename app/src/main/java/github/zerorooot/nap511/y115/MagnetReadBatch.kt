@@ -10,7 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Short-lived shared read-only cache for one worker run/account. Never use for mutation authorization. */
+/** Shared account/session-scoped discovery cache. A separate instance is used for fresh post-submit reads. */
 class MagnetReadBatch(private val repo:FileRepository,private val account:String){
     private val session=SessionGuard.capture(account)
     private val signLock=Mutex()
@@ -21,13 +21,11 @@ class MagnetReadBatch(private val repo:FileRepository,private val account:String
     private data class Timed<T>(val value:T,val at:Long)
     private var sign:Timed<String>?=null
     @Volatile private var retryAt=0L
-    @Volatile var throttled=false
-        private set
+    val throttled get()=retryAt>now()
     private fun now()=SystemClock.elapsedRealtime()
     fun observe(error:Throwable){
         if(MagnetParallelPolicy.rateLimited(error)){
-            throttled=true
-            retryAt=now()+15000
+            retryAt=maxOf(retryAt,now()+15000)
             UnifiedLog.event("magnet_parallel","rate_limit_reduce_to_one",error=error)
         }
     }
@@ -76,5 +74,15 @@ class MagnetReadBatch(private val repo:FileRepository,private val account:String
             val start=now()
             read(load).also{folderCache.put(cid,Timed(it,now()));UnifiedLog.event("magnet_parallel","folder_fetch",code=it.size,elapsed=now()-start)}
         }
+    }
+    companion object{
+        private val lock=Any()
+        private var active:Triple<String,Long,MagnetReadBatch>?=null
+        fun shared(repo:FileRepository,account:String):MagnetReadBatch=synchronized(lock){
+            val revision=github.zerorooot.nap511.data.network.client.UserSessionManager.revision.value
+            active?.takeIf{it.first==account&&it.second==revision&&it.third.repo===repo&&it.third.session.valid()}?.third
+                ?:MagnetReadBatch(repo,account).also{active=Triple(account,revision,it)}
+        }
+        fun invalidate(account:String){synchronized(lock){if(active?.first==account)active=null}}
     }
 }

@@ -501,7 +501,7 @@ class MagnetActivity : ComponentActivity() {
         (item.magnetName?.takeIf{it.isNotBlank()}?.let{"&dn="+java.net.URLEncoder.encode(it,"UTF-8")}.orEmpty())
     private fun openRecord(item: PreviewRecord) {
         if(externalMode)parseQueue.find(account,selectedQueueId)?.takeIf{it.hash==item.hash&&it.recordCid!=item.cid}?.let{entry->
-            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,recordCid=item.cid,cloudTasks=null,detail="等待云端文件",lastRefresh=0,refreshChecks=0));refreshQueueView()
+            parseQueue.update(account,entry.copy(state=MagnetQueueState.MANAGED,recordCid=item.cid,cloudTasks=null,stage=MagnetTaskStage.CLOUD_PENDING,detail="等待云端文件",lastRefresh=0,refreshChecks=0));refreshQueueView()
         }
         if(retryLink?.let{MagnetIdentity.hash(it)}!=item.hash)retryLink=retryMagnet(item)
         existingResource=null;indexedHash=null
@@ -512,17 +512,17 @@ class MagnetActivity : ComponentActivity() {
         fileSearch = ""; selectedOnly = false
     }
     private fun updateQueueName(hash:String,cloudName:String?=null,seedName:String?=null,storedName:String?=null,
-        files:List<PreviewEntry> = emptyList(),detail:String?=null){
+        files:List<PreviewEntry> = emptyList(),detail:String?=null,stage:MagnetTaskStage?=null){
         if(account.isBlank())return
         parseQueue.findHash(account,hash)?.takeIf{it.hash==hash&&(!externalMode||it.id==selectedQueueId)}?.let{entry->
             val named=entry.named(cloudName,seedName,storedName,files)
             val task=cloudState?.takeIf{it.task.infoHash.equals(hash,true)&&it.type==OfflineTaskType.DownloadingList}
             val percent=task?.task?.percentDone?.takeIf{it.isFinite()&&it>=0}?.coerceIn(0.0,100.0)?.toInt()
-            parseQueue.update(account,if(detail!=null)named.copy(detail=detail,progressPercent=percent)else named,expected=entry)
+            parseQueue.update(account,if(detail!=null)named.copy(detail=detail,progressPercent=percent,stage=stage?:named.stage)else named,expected=entry)
         }
     }
-    private fun updateQueueDetail(item:PreviewRecord,detail:String){
-        updateQueueName(item.hash,cloudName=cloudState?.task?.name,storedName=(store.latest(item)?:item).magnetName,files=entries,detail=detail)
+    private fun updateQueueDetail(item:PreviewRecord,detail:String,stage:MagnetTaskStage){
+        updateQueueName(item.hash,cloudName=cloudState?.task?.name,storedName=(store.latest(item)?:item).magnetName,files=entries,detail=detail,stage=stage)
     }
     private suspend fun load(original: PreviewRecord, fastFirst:Boolean=false) {
         val item=store.latest(original)?:original
@@ -537,7 +537,7 @@ class MagnetActivity : ComponentActivity() {
         applySelection()
         if(fastFirst && item.oldCleanupKeys.orEmpty().isEmpty() && (!cloudLayout.classifyTemp||item.classificationVerified) && entries.any { it.file.fileId in selected && it.file.pickCode.isNotBlank() &&
                 MagnetFilter.isVideo(it.file.name,it.file.isVideo==1) }) {
-            updateQueueDetail(item,"已取得文件 · 点击查看")
+            updateQueueDetail(item,"已取得文件 · 点击查看",MagnetTaskStage.CLOUD_READY)
             message="已发现可播放的选中文件，可立即尝试播放；完整清单与任务状态将在后续刷新"
             return
         }
@@ -584,6 +584,11 @@ class MagnetActivity : ComponentActivity() {
             task?.type==OfflineTaskType.FailedList->"云下载失败 · 点击查看"
             task?.type==OfflineTaskType.CompletedList->"云任务完成，等待文件同步"
             else->"等待云端文件"
+        },when{
+            task?.type==OfflineTaskType.DownloadingList->MagnetTaskStage.CLOUD_PENDING
+            entries.any{it.file.fileId.isNotBlank()&&it.file.pickCode.isNotBlank()}->MagnetTaskStage.CLOUD_READY
+            task?.type==OfflineTaskType.FailedList->MagnetTaskStage.CLOUD_FAILED
+            else->MagnetTaskStage.CLOUD_PENDING
         })
         val status = when (task?.type) {
             OfflineTaskType.CompletedList -> "云下载完成"
@@ -1019,7 +1024,7 @@ class MagnetActivity : ComponentActivity() {
                     openExisting(task)
                     unresolvedLink=null;localConflict=false
                     parseQueue.find(uid,selectedId)?.takeIf{it.hash==hash&&it.state==MagnetQueueState.ACTION}?.let{latest->
-                        parseQueue.update(uid,latest.copy(state=MagnetQueueState.CLOUD,detail="已有云资源 · 点击查看",
+                        parseQueue.update(uid,latest.copy(state=MagnetQueueState.CLOUD,stage=MagnetTaskStage.CLOUD_READY,detail="已有云资源 · 点击查看",
                             recordCid=null,cloudTasks=listOf(task),actionReason=null,localConflict=false,cloudChecked=true),expected=latest)
                     }
                     refreshQueueView()
