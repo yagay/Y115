@@ -187,8 +187,14 @@ class MagnetParseQueue(context:Context){
         updateRows(account,candidates.filter{it.waitingCloud||it.titleEvidence.rank<MagnetTitlePolicy.CLOUD}
             .filter{it.lastRefresh!=0L||it.refreshChecks!=0}.map{it.copy(lastRefresh=0,refreshChecks=0)})
     }
-    fun clearResolved(account:String)=synchronized(lock){
-        if(database.delete(account,"active=0 AND state NOT IN ('MANUAL','ACTION','FAILED','WAITING_LOGIN','LTX_UNVERIFIED')")>0)publish(account)
+    private val resolvedWhere="active=0 AND state NOT IN ('MANUAL','ACTION','FAILED','WAITING_LOGIN','LTX_UNVERIFIED')"
+    fun resolvedIds(account:String):Set<String> =synchronized(lock){
+        database.read(account,resolvedWhere).map{it.id}.toSet()
+    }
+    fun clearResolved(account:String,confirmedIds:Set<String>)=synchronized(lock){
+        var removed=0
+        for(id in confirmedIds)removed+=database.delete(account,"id=? AND ($resolvedWhere)",listOf(id))
+        if(removed>0)publish(account)
     }
     fun recoverInterrupted(account:String)=synchronized(lock){
         updateRows(account,database.read(account,"state='RUNNING'").map{it.copy(state=MagnetQueueState.QUEUED,stage=null,detail="等待恢复查询")})

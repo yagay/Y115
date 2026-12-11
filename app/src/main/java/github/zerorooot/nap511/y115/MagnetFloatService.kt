@@ -31,6 +31,7 @@ class MagnetFloatService:Service(){
     private var bubble:TextView?=null
     private var params:WindowManager.LayoutParams?=null
     private var panel:LinearLayout?=null
+    private var cleanupDialog:AlertDialog?=null
     private var panelParams:WindowManager.LayoutParams?=null
     private var listView:ListView?=null
     private var listAdapter:QueueAdapter?=null
@@ -280,6 +281,20 @@ class MagnetFloatService:Service(){
             showFallback(this);UnifiedLog.event("magnet_float","open_item_failed",error=e)
         }
     }
+    private fun confirmCleanup(title:String,detail:String,action:()->Unit){
+        if(cleanupDialog!=null||!Settings.canDrawOverlays(this))return
+        val uid=account
+        val revision=UserSessionManager.revision.value
+        val dialog=AlertDialog.Builder(this,if(dark)android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert)
+            .setTitle(title).setMessage(detail).setNegativeButton("取消",null)
+            .setPositiveButton("确认"){_,_->
+                if(account==uid&&UserSessionManager.uid==uid&&UserSessionManager.revision.value==revision)action()
+            }.create()
+        cleanupDialog=dialog
+        dialog.setOnDismissListener{if(cleanupDialog===dialog)cleanupDialog=null}
+        try{dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);dialog.show()}
+        catch(e:Exception){cleanupDialog=null;UnifiedLog.event("magnet_float","cleanup_confirm_failed",error=e)}
+    }
     private inner class QueueAdapter:BaseAdapter(){
         private var rows=emptyList<MagnetQueueItem>()
         fun submit(items:List<MagnetQueueItem>,resetScroll:Boolean=false){
@@ -321,7 +336,8 @@ class MagnetFloatService:Service(){
             }
             row.addView(body,LinearLayout.LayoutParams(0,-2,1f))
             if(item.state!=MagnetQueueState.RUNNING)row.addView(smallButton("×"){
-                if(account==UserSessionManager.uid)queue.remove(account,item.id)
+                val uid=account
+                confirmCleanup("移除磁力任务？",item.title+"\n仅移除本地任务，不删除网盘文件。"){queue.remove(uid,item.id)}
             }.apply{contentDescription="从列表移除任务，不删除网盘文件"},LinearLayout.LayoutParams(dp(36),dp(42)))
             return row
         }
@@ -393,7 +409,11 @@ class MagnetFloatService:Service(){
         val footer=LinearLayout(this).apply{
             gravity=Gravity.END
             addView(smallButton("刷新"){queue.resetRefresh(account);scheduleQueue()})
-            addView(smallButton("清除已完成"){queue.clearResolved(account)})
+            addView(smallButton("清除已完成"){
+                val uid=account
+                val ids=queue.resolvedIds(uid)
+                if(ids.isNotEmpty())confirmCleanup("清除已完成任务？","将移除当前 ${ids.size} 条已完成记录，不删除网盘文件或永久历史。"){queue.clearResolved(uid,ids)}
+            })
             addView(smallButton("完整列表"){
                 expanded=false;removePanel()
                 runCatching{startActivity(MagnetActivity.resumeIntent(this@MagnetFloatService))}
@@ -459,6 +479,7 @@ class MagnetFloatService:Service(){
         positionPanel()
     }
     private fun removePanel(){
+        cleanupDialog?.dismiss();cleanupDialog=null
         panel?.let{runCatching{wm.removeViewImmediate(it)}}
         panel=null;panelParams=null;panelSummary=null;listView=null;listAdapter=null;lastPanelBounds=null
         filterButtons=emptyMap();panelEmpty=null;renderedFilter=null;loadMoreButton=null;panelLimit=100

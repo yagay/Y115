@@ -63,6 +63,7 @@ class MagnetActivity : ComponentActivity() {
     private val parseQueue by lazy{MagnetParseQueue(applicationContext)}
     private var queueVersion by mutableStateOf(0L)
     private fun refreshQueueView(){queueVersion=MagnetParseQueue.changes.value}
+    private val cleanupConfirmation=CleanupConfirmation()
     private var selectedQueueId by mutableStateOf<String?>(null)
     private var pendingOverlayItem by mutableStateOf<String?>(null)
     private var overlayDetail by mutableStateOf(false)
@@ -260,6 +261,13 @@ class MagnetActivity : ComponentActivity() {
         }else returnToQueue()
     }
     /** Clear the local task only. No deletion, cancellation, or index mutation on 115. */
+    private fun requestClearViewed(expectedId:String?=selectedQueueId,expectedHash:String?=null){
+        val item=parseQueue.find(account,expectedId)?:return
+        val hash=expectedHash?:item.hash
+        cleanupConfirmation.request("清除当前磁力任务？",item.title+"\n仅移除本地任务，不删除网盘文件或下载历史。"){
+            clearViewedMagnet(item.id,hash)
+        }
+    }
     private fun clearViewedMagnet(expectedId:String?=selectedQueueId,expectedHash:String?=null){
         if(busy||account.isBlank()||UserSessionManager.uid!=account||expectedId==null||selectedQueueId!=expectedId)return
         val hash=expectedHash?:MagnetIdentity.hash(input)
@@ -391,7 +399,12 @@ class MagnetActivity : ComponentActivity() {
                                 else LinearProgressIndicator(progress={percent/100f},modifier=Modifier.fillMaxWidth().padding(top=4.dp))
                             }
                         }
-                        if(item.state!=MagnetQueueState.RUNNING)TextButton(onClick={parseQueue.remove(account,item.id);refreshQueueView()}){Text("移除")}
+                        if(item.state!=MagnetQueueState.RUNNING)TextButton(onClick={
+                            val uid=account
+                            cleanupConfirmation.request("移除磁力任务？",item.title+"\n仅移除本地任务记录，不删除网盘文件。"){
+                                if(account==uid){parseQueue.remove(uid,item.id);refreshQueueView()}
+                            }
+                        }){Text("移除")}
                     }
                 }
             }
@@ -401,7 +414,13 @@ class MagnetActivity : ComponentActivity() {
         }
         }
         Row{
-            TextButton(onClick={parseQueue.clearResolved(account);refreshQueueView()}){Text("清除已完成")}
+            TextButton(onClick={
+                val uid=account
+                val ids=parseQueue.resolvedIds(uid)
+                if(ids.isNotEmpty())cleanupConfirmation.request("清除已完成任务？","将移除当前 ${ids.size} 条已完成记录，不删除网盘文件或永久历史。"){
+                    if(account==uid){parseQueue.clearResolved(uid,ids);refreshQueueView()}
+                }
+            }){Text("清除已完成")}
             TextButton(onClick={parseQueue.resetRefresh(account);lifecycleScope.launch{enqueueExternal(emptyList())}}){Text("刷新任务")}
             TextButton(onClick={minimizePopup()}){Text("折叠")}
         }
@@ -1212,7 +1231,7 @@ class MagnetActivity : ComponentActivity() {
         },dialog=externalMode,actions={
             if(externalMode&&selectedQueueId!=null)TextButton(
                 enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account&&selectedTask?.pending!=true,
-                onClick={clearViewedMagnet()}){Text("清除任务")}
+                onClick={requestClearViewed()}){Text("清除任务")}
             if(externalMode)TextButton(onClick={minimizePopup()}){Text("折叠")}
         }) {
             Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1432,7 +1451,7 @@ class MagnetActivity : ComponentActivity() {
             }) { Text("移除记录") } },
             dismissButton = { TextButton(onClick = { forgetRecord = null }) { Text("取消") } }) }
         confirmRetry?.let{link->
-            var deleteOld by remember(link){mutableStateOf(true)}
+            var deleteOld by remember(link){mutableStateOf(false)}
             var allowHistoryOnce by remember(link){mutableStateOf(false)}
             AlertDialog(onDismissRequest={confirmRetry=null},
                 title={Text("完全重新下载？")},
@@ -1449,9 +1468,9 @@ class MagnetActivity : ComponentActivity() {
                     }
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Checkbox(checked=deleteOld,onCheckedChange={deleteOld=it})
-                        Text("删除原来的临时文件（默认开启）")
+                        Text("删除原来的临时文件（默认关闭）")
                     }
-                    Text("默认在新下载完成且核对文件无误后，将同一磁力的旧临时目录移入回收站。取消勾选可保留旧文件。已播放归档、手动保存及无法确认的文件不删除。",style=MaterialTheme.typography.bodySmall)
+                    Text("仅勾选后，在新下载完成且核对文件无误后，将同一磁力的旧临时目录移入回收站。默认保留旧文件。已播放归档、手动保存及无法确认的文件不删除。",style=MaterialTheme.typography.bodySmall)
                 }},
                 confirmButton={TextButton(onClick={confirmRetry=null;retryDownload(link,deleteOld,allowHistoryOnce)}){Text("重新下载")}},
                 dismissButton={TextButton(onClick={confirmRetry=null}){Text("取消")}})
@@ -1472,14 +1491,14 @@ class MagnetActivity : ComponentActivity() {
                 text={Text("共 ${metadata.files} 个文件 · ${metadata.size/1048576} MiB。上传种子需要登录115，不会直接提交离线任务。")},
                 confirmButton={TextButton(enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account&&UserSessionManager.cookie.isNotBlank(),onClick={uploadMetadata(metadata)}){Text("上传并选择文件")}},
                 dismissButton={Row{
-                    if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={clearViewedMagnet(expectedHash=metadata.hash)}){Text("清除任务")}
+                    if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={requestClearViewed(expectedHash=metadata.hash)}){Text("清除任务")}
                     TextButton(onClick={localMetadata=null}){Text("取消")}
                 }})
         }
         cachedTorrent?.let { bean ->
             val viewedId=selectedQueueId
             val clearAction:(()->Unit)?=if(externalMode&&viewedId!=null&&!busy) {
-                { clearViewedMagnet(viewedId,bean.infoHash.lowercase(java.util.Locale.ROOT)) }
+                { requestClearViewed(viewedId,bean.infoHash.lowercase(java.util.Locale.ROOT)) }
             }else null
             github.zerorooot.nap511.ui.dialog.CreateSelectTorrentFileDialog(bean,clearAction) { hash,path,wanted ->
                 cachedTorrent=null
@@ -1507,13 +1526,14 @@ class MagnetActivity : ComponentActivity() {
             }},
             confirmButton={TextButton(onClick={showMatches=false}){Text("关闭")}},
             dismissButton={Row{
-                if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={clearViewedMagnet()}){Text("清除任务")}
+                if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={requestClearViewed()}){Text("清除任务")}
                 if(matchingTasks.none{it.type==OfflineTaskType.DownloadingList})retryLink?.let{link->TextButton(onClick={showMatches=false;confirmRetry=link}){Text("重新下载")}}
             }})
         if (showSave) AlertDialog(onDismissRequest = { showSave = false }, title = { Text("保存选中文件？") },
             text = { Text("移动到指定手动保存目录（默认 /${cloudLayout.root}/${cloudLayout.saved}），不保留子目录结构。未选文件仍留在临时目录，不会移动到根目录。") },
             confirmButton = { TextButton(onClick = { showSave = false; save() }) { Text("确认") } },
             dismissButton = { TextButton(onClick = { showSave = false }) { Text("取消") } })
+        cleanupConfirmation.Dialog()
         if (showCleanup) AlertDialog(onDismissRequest = { showCleanup = false }, title = { Text("清理临时目录？") },
             text = { Text("会将该独立目录及其中全部文件移入回收站。只有确认云下载完成和目录归属后才执行。") },
             confirmButton = { TextButton(onClick = { showCleanup = false; cleanup() }) { Text("确认清理") } },
