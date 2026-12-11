@@ -53,7 +53,6 @@ data class SettingUiState(
     @SerializedName(ConfigKeyUtil.Y115_HOLD_SPEED) val holdSpeedEnabled: Boolean = true,
     @SerializedName(ConfigKeyUtil.Y115_SEEK_SECONDS) val seekSeconds: Int = 10,
     @SerializedName(ConfigKeyUtil.Y115_CONTROL_HIDE) val controlHideSeconds: Int = 3,
-    @SerializedName(ConfigKeyUtil.Y115_MEDIA_PREFIX) val mediaPrefixEnabled:Boolean=false,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_AUTO_PARSE) val magnetAutoParse:Boolean=true,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST) val magnetCloudFirst:Boolean=true,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM) val magnetAutoConfirm:Boolean=false,

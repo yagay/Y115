@@ -347,9 +347,7 @@ class VideoActivity : AppCompatActivity() {
                 }
             }
         }
-        ExoPlayerInitializer.initGSYExoPlayerWithOkHttp(launchVideoParams.videoAttribute.mediaPrefixEnabled,
-            onPrefixUsed={github.zerorooot.nap511.y115.DiagnosticReport.event(applicationContext,"player","prefix_hit")},
-            onHlsUsed={github.zerorooot.nap511.y115.DiagnosticReport.event(applicationContext,"player","hls_hit")}) { url, contentType, errorBody ->
+        ExoPlayerInitializer.initGSYExoPlayerWithOkHttp { url, contentType, errorBody ->
             viewModel.handleInterceptorError(
                 currentPositionMs = videoPlayer.currentPositionWhenPlaying,
                 url = url,
@@ -822,7 +820,6 @@ class VideoActivity : AppCompatActivity() {
     override fun onPause() {
         resetPlaybackMonitor()
         UnifiedLog.event("player","activity_pause")
-        viewModel.stopMediaPrefetch()
         if (::videoPlayer.isInitialized) {
             if(::launchVideoParams.isInitialized)recordActualPlayback(PlayerEngineBridge.current(videoPlayer))
             videoPlayer.endTemporarySpeed()
@@ -921,7 +918,6 @@ class VideoActivity : AppCompatActivity() {
             videoPlayer.setOnRepairVideo(null)
             videoPlayer.endTemporarySpeed()
         }
-        viewModel.stopMediaPrefetch()
         GSYVideoManager.releaseAllVideos()
         github.zerorooot.nap511.y115.PreviewUse.videoClosed()
         if(::launchVideoParams.isInitialized){
@@ -929,8 +925,6 @@ class VideoActivity : AppCompatActivity() {
                 github.zerorooot.nap511.y115.PlayedArchiveWorker.schedule(applicationContext,it)
             }
         }
-        github.zerorooot.nap511.y115.PlaybackPrefix.clear()
-        github.zerorooot.nap511.y115.HlsWarmup.clear()
         super.onDestroy()
     }
 }

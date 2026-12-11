@@ -61,8 +61,7 @@ data class VideoAttributeBean(
     val videoRepeatMode: String = ConfigKeyUtil.REPEAT_MODE_NONE,
     val holdSpeedEnabled: Boolean = true,
     val seekSeconds: Int = 10,
-    val controlHideSeconds: Int = 3,
-    val mediaPrefixEnabled:Boolean=false
+    val controlHideSeconds: Int = 3
 )
 
 @Immutable

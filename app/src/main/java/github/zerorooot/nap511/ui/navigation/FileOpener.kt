@@ -252,8 +252,7 @@ class FileOpener(
             videoRepeatMode = settings.videoRepeatMode,
             holdSpeedEnabled = settings.holdSpeedEnabled,
             seekSeconds = settings.seekSeconds,
-            controlHideSeconds = settings.controlHideSeconds,
-            mediaPrefixEnabled = settings.mediaPrefixEnabled
+            controlHideSeconds = settings.controlHideSeconds
         )
         val launchVideoParams = LaunchVideoParams(
             videoInfo = video,

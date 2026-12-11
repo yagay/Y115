@@ -66,7 +66,6 @@ class ConfigKeyUtil {
         const val Y115_HOLD_SPEED = "y115HoldSpeed"
         const val Y115_SEEK_SECONDS = "y115SeekSeconds"
         const val Y115_CONTROL_HIDE = "y115ControlHide"
-        const val Y115_MEDIA_PREFIX = "y115MediaPrefix"
         const val Y115_MAGNET_AUTO_PARSE = "y115MagnetAutoParse"
         const val Y115_MAGNET_CLOUD_FIRST = "y115MagnetCloudFirst"
         const val Y115_MAGNET_AUTO_CONFIRM = "y115MagnetAutoConfirm"

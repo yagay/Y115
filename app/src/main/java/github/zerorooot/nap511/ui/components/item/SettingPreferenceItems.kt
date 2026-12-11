@@ -265,14 +265,6 @@ fun LazyListScope.mediaPlaybackPreferenceItems(
             onCheckedChange = { onSaveConfig(ConfigKeyUtil.AUTO_JUMP_RETRY, it) }
         )
     }
-    item {
-        SwitchPreferenceItem(
-            title="下一部视频预缓冲（实验）",
-            summary="仅非计量 Wi-Fi/以太网；提前读取原文件前2 MiB或符合条件的HLS首分片（最多4 MiB），内存缓存",
-            checked=uiState.mediaPrefixEnabled,
-            onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MEDIA_PREFIX,it)}
-        )
-    }
     item { PreferenceCategoryHeader("播放器手势") }
     item {
         SwitchPreferenceItem(

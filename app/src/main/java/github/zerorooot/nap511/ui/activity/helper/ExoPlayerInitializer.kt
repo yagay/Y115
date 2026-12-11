@@ -17,9 +17,6 @@ import java.io.File
 object ExoPlayerInitializer {
 
     fun initGSYExoPlayerWithOkHttp(
-        prefixEnabled:Boolean=false,
-        onPrefixUsed:()->Unit={},
-        onHlsUsed:()->Unit={},
         onErrorInterceptor: (url: String, contentType: MediaType, errorBody: String) -> Boolean
     ) {
         val baseClient = OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("media"))
@@ -29,10 +26,7 @@ object ExoPlayerInitializer {
                 chain.proceed(if (trusted) req else req.newBuilder().removeHeader("Cookie").build())
             }
             .build()
-        val playbackClient=baseClient.newBuilder().apply{
-            if(prefixEnabled)addInterceptor(github.zerorooot.nap511.y115.HlsWarmup.interceptor(onHlsUsed))
-        }.build()
-        val customOkHttpClient = playbackClient.newBuilder()
+        val customOkHttpClient = baseClient.newBuilder()
             .addInterceptor(VideoErrorInterceptor { url, contentType, errorBody ->
                 onErrorInterceptor(url, contentType, errorBody)
             })
@@ -68,10 +62,7 @@ object ExoPlayerInitializer {
                     }
                     return result
                 }
-                val normal=factory(customOkHttpClient)
-                if(!prefixEnabled)return normal
-                val quiet=factory(baseClient.newBuilder().followSslRedirects(false).build())
-                return DataSource.Factory { github.zerorooot.nap511.y115.PrefixDataSource(normal,quiet,onPrefixUsed) }
+                return factory(customOkHttpClient)
             }
 
             @OptIn(UnstableApi::class)
