@@ -19,7 +19,7 @@ enum class LtxDecision(val message:String){
     }
 }
 
-/** Only verified metadata or account-local positive evidence can authorize a new submission.
+/** Only hash-verified metadata or a matching 115 seed can authorize a new submission.
  * An untrusted magnet display name, manual folder category, or failed resolution never does. */
 object MagnetLtxGate {
     fun matches(names:Iterable<String>):Boolean=names.any{
@@ -44,6 +44,11 @@ object MagnetLtxGate {
                 UnifiedLog.event("magnet_ltx",if(cached)"local_cache_ltx" else "local_cache_non_ltx")
                 return if(cached)LtxDecision.ALLOW else LtxDecision.NON_LTX
             }
+            MagnetMetadataService.cached(hash)?.let{metadata->
+                session.requireValid()
+                index.recordResolvedMetadata(account,hash,metadata.hasLtx)
+                return if(metadata.hasLtx)LtxDecision.ALLOW else LtxDecision.NON_LTX
+            }
             val resolved=seed?.takeIf{it.infoHash.equals(hash,true)}?:try{
                 SeedIndex(context).resolve(repo,account,hash)
             }catch(e:CancellationException){throw e}catch(e:Exception){
@@ -58,7 +63,7 @@ object MagnetLtxGate {
                 return decision
             }
             // The user explicitly enables metadata-only DHT through the setting description.
-            val metadata=MagnetMetadataResolver(context,repo).fetch(link,policy,account)
+            val metadata=MagnetMetadataService.fetch(context,link,policy)
             session.requireValid()
             index.recordResolvedMetadata(account,hash,metadata.hasLtx)
             return if(metadata.hasLtx)LtxDecision.ALLOW else LtxDecision.NON_LTX

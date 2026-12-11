@@ -360,7 +360,7 @@ class MagnetParseWorker @AssistedInject constructor(
                             val now=settings.settingUiStateFlow.first{it.isLoaded}
                             check(now.uid==account&&now.magnetBatch&&now.magnetAutoConfirm&&now.magnetCloudFirst&&
                                 now.magnetHistoryPages==latest.magnetHistoryPages&&now.cloudLayout()==latest.cloudLayout()&&now.magnetLtxOnly==latest.magnetLtxOnly){"批量下载设置已改变"}
-                            check(!now.magnetLtxOnly||deferred.all{store.index.hasLtx(account,it.hash)}){"批量中存在未确认 LTX 的任务，未提交"}
+                            check(!now.magnetLtxOnly||deferred.all{store.index.hasVerifiedLtx(account,it.hash)}){"批量中存在未确认 LTX 的任务，未提交"}
                             AccountLoginGate.verify(auth,account)
                             SessionGuard.capture(account).requireValid()
                         }

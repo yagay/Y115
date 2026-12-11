@@ -81,6 +81,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
     /** Persist negative results only after the entire hash-verified metadata was read. */
     fun recordResolvedMetadata(account:String,hash:String,hasLtx:Boolean){
         if(account.isBlank()||!validHash(hash))return
+        if(resolvedLtx(account,hash)==hasLtx)return
         val db=writableDatabase
         db.beginTransaction()
         try{
@@ -95,12 +96,12 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
     }
     fun resolvedLtx(account:String,hash:String):Boolean?{
         if(account.isBlank()||!validHash(hash))return null
-        // Existing positive evidence takes precedence over a negative result.
-        if(hasLtx(account,hash))return true
+        // Observed names are a classification hint, not authority for a new download.
         return readableDatabase.rawQuery("SELECT ltx FROM resolved_magnet_metadata WHERE account=? AND hash=?",arrayOf(account,hash)).use{
             if(it.moveToFirst())it.getInt(0)==1 else null
         }
     }
+    fun hasVerifiedLtx(account:String,hash:String):Boolean=resolvedLtx(account,hash)==true
     fun hasPreferredCompletedHistory(account:String,hash:String):Boolean=preferLocalHistory(account)&&
         (hasCompletedHistory(account,hash)||cloudHistory(account,hash=hash,completedOnly=true).any{it.task.status==2})
     fun localCompletedName(account:String,hash:String):String?=

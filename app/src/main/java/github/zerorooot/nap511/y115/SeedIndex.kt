@@ -32,13 +32,7 @@ class SeedIndex(private val context: Context) {
         val bean = repo.getOfflineTorrentTaskList(sha,sign,account)
         session.requireValid()
         if(!bean.state || !bean.infoHash.equals(hash,true) || bean.torrentFileListWeb.isEmpty()) return null
-        // The returned info hash has been verified; remember the real torrent name.
-        runCatching{
-            MagnetLtxGate.fromSeed(hash,bean)?.let{decision->
-                MagnetIndex.get(context).recordResolvedMetadata(account,hash,decision==LtxDecision.ALLOW)
-            }
-        }
-            .onFailure{UnifiedLog.event("magnet_index","ltx_seed_failed",error=it)}
+        // Evidence is persisted once, by MagnetLtxGate after verification.
         return bean.copy(fileSizeString=bean.fileSize.formatFileSize(),
             torrentFileListWeb=bean.torrentFileListWeb.map { it.copy(sizeString=it.size.formatFileSize()) })
     }

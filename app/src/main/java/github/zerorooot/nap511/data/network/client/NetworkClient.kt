@@ -12,6 +12,7 @@ object NetworkClient {
      */
     val sharedOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder().addInterceptor(github.zerorooot.nap511.y115.UnifiedLog.network("api"))
+            .addInterceptor(OneOneFiveSessionInterceptor)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

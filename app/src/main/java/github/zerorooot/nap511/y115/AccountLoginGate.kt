@@ -42,8 +42,10 @@ object AccountLoginGate {
         val revision=UserSessionManager.revision.value
         val cookie=UserSessionManager.cookie
         check(account.isNotBlank()&&UserSessionManager.uid==account&&!AccountRuntime.switching.get()){"账号已切换"}
-        if(cookie.isBlank()||rejected(account))throw LoginRequiredException()
+        if(cookie.isBlank())throw LoginRequiredException()
         val now=android.os.SystemClock.elapsedRealtime()
+        val before=evidence
+        if(rejected(account)&&before!=null&&now-before.checkedAt in 0L..120_000L)throw LoginRequiredException()
         if(evidence?.let{it.account==account&&it.revision==revision&&!it.rejected&&now-it.checkedAt in 0L..maxAgeMillis}==true)return@withLock
         val avatar=try{auth.validateCookie(cookie).getOrThrow()}
             catch(e:CancellationException){throw e}
@@ -53,7 +55,7 @@ object AccountLoginGate {
             }
         check(UserSessionManager.uid==account&&UserSessionManager.revision.value==revision&&!AccountRuntime.switching.get()){"账号或登录凭证已变化"}
         if(avatar.userId!=account){noteRejected(account,revision);throw LoginRequiredException()}
-        if(rejected(account))throw LoginRequiredException()
+        if(evidence!==before&&rejected(account))throw LoginRequiredException()
         evidence=Evidence(account,revision,android.os.SystemClock.elapsedRealtime(),false)
     }
 }
