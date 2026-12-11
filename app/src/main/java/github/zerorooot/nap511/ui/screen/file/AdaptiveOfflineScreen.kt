@@ -114,6 +114,8 @@ fun TaskDetailPane(
     onOpenFile: (String) -> Unit,
     onBack: (() -> Unit)? = null
 ) {
+    val cleanupConfirmation=androidx.compose.runtime.remember{github.zerorooot.nap511.y115.CleanupConfirmation()}
+    cleanupConfirmation.Dialog()
     Scaffold(
         topBar = {
             BaseTopAppBar(
@@ -223,7 +225,7 @@ fun TaskDetailPane(
                 }
 
                 OutlinedButton(
-                    onClick = { onDeleteTask(task) },
+                    onClick = { cleanupConfirmation.request("删除离线任务？",task.name+"\n将删除115离线任务记录，可能中止正在下载的任务。"){onDeleteTask(task)} },
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error

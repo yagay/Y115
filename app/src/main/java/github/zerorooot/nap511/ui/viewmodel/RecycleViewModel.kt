@@ -83,27 +83,27 @@ class RecycleViewModel @Inject constructor(
         }
     }
 
-    fun delete(index: Int) {
+    fun delete(index:Int){_recycleFileList.value.getOrNull(index)?.let{deleteItem(it)}}
+    fun deleteItem(item:RecycleBean) {
         viewModelScope.launch {
             val password = settingsRepository.getDataSuspend(ConfigKeyUtil.PASSWORD, "")
             if (password == "") {
                 _isOpenRecyclePasswordDialog.value = true
                 return@launch
             }
-            delete(index, password)
+            deleteItem(item, password)
         }
     }
 
-    fun delete(index: Int, password: String, save: Boolean = false) {
+    fun delete(index:Int,password:String,save:Boolean=false){_recycleFileList.value.getOrNull(index)?.let{deleteItem(it,password,save)}}
+    fun deleteItem(item:RecycleBean,password:String,save:Boolean=false) {
         viewModelScope.launch {
             runCatching {
-                val currentList = _recycleFileList.value
-                if (index !in currentList.indices) return@launch
-                val item = currentList[index]
+                if (_recycleFileList.value.none{it.id==item.id}) return@launch
                 val revert = fileApi.recycleClean(item.id, password)
                 XLog.i("RecycleViewModel delete $revert")
                 val message = if (revert.state) {
-                    _recycleFileList.update { list -> list.filterIndexed { i, _ -> i != index } }
+                    _recycleFileList.update { list -> list.filter { it.id != item.id } }
                     if (save) {
                         settingsRepository.saveData(ConfigKeyUtil.PASSWORD, password)
                     }

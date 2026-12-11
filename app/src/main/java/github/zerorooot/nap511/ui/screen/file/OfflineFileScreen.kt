@@ -261,6 +261,8 @@ fun OfflineFileContent(
     val toastProvider = LocalToastProvider.current
     val scope = rememberCoroutineScope()
 
+    val cleanupConfirmation=remember{github.zerorooot.nap511.y115.CleanupConfirmation()}
+    cleanupConfirmation.Dialog()
     // Tab 页标题及数量提示
     val tabs = listOf(
         "完成记录 (${uiState.offlineInfo.finishedCount})",
@@ -284,7 +286,7 @@ fun OfflineFileContent(
     val menuOnClick = { action: MenuItemAction, item: OfflineTask ->
         when (action) {
             MenuItemAction.COPY_LINK -> copyDownloadUrl(context, item.url, -1)
-            MenuItemAction.DELETE_FILE -> actions.onDeleteTask(item)
+            MenuItemAction.DELETE_FILE -> cleanupConfirmation.request("删除离线任务？",item.name+"\n将删除115离线任务记录，可能中止正在下载的任务。"){actions.onDeleteTask(item)}
             MenuItemAction.FILE_INFO -> actions.onOpenTaskDialog(item)
             else -> {}
         }
@@ -293,8 +295,8 @@ fun OfflineFileContent(
     val appBarOnClick = { action: AppBarAction ->
         when (action) {
             MenuItemAction.REFRESH_OFFLINE_FILES -> actions.onRefresh()
-            MenuItemAction.CLEAR_COMPLETED -> actions.onClearFinish()
-            MenuItemAction.CLEAR_FAILED -> actions.onClearError()
+            MenuItemAction.CLEAR_COMPLETED -> cleanupConfirmation.request("清除已完成离线任务？","将清除115云端全部已完成离线任务记录，不是仅当前页面。"){actions.onClearFinish()}
+            MenuItemAction.CLEAR_FAILED -> cleanupConfirmation.request("清除失败离线任务？","将清除115云端全部失败离线任务记录，不是仅当前页面。"){actions.onClearError()}
             MenuItemAction.COPY_PAGE_LINK -> {
                 val stringJoiner = StringJoiner("\n")
                 val allTasks = when (pagerState.currentPage) {

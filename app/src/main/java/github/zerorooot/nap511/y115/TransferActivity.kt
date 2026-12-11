@@ -44,6 +44,7 @@ class TransferActivity : ComponentActivity() {
     private val recovery by lazy { TransferRecovery(this) }
     private var filter by mutableStateOf("全部")
     private var acting by mutableStateOf(false)
+    private val cleanupConfirmation=CleanupConfirmation()
     private val choices by lazy {
         try { Gson().fromJson<List<BatchFile>>(intent.getStringExtra("batch"),object:TypeToken<List<BatchFile>>(){}.type) ?: emptyList() }
         catch(_:Exception) { emptyList<BatchFile>() }
@@ -106,6 +107,7 @@ class TransferActivity : ComponentActivity() {
             }
         }
         setContent { Y115Theme(settings) {
+            cleanupConfirmation.Dialog()
             Y115Page("本地传输任务",onBack={finish()}) {
                 Column(Modifier.fillMaxSize().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     Row { Text(status,Modifier.weight(1f)); TextButton(onClick={
@@ -173,7 +175,7 @@ class TransferActivity : ComponentActivity() {
                                                 finally{acting=false}
                                             }
                                         }) {Text("核实上传结果")}
-                                        if(!work.state.isFinished) TextButton(onClick={manager.cancelWorkById(work.id)}) { Text("取消任务") }
+                                        if(!work.state.isFinished) TextButton(onClick={cleanupConfirmation.request("取消传输任务？","正在进行的上传或下载将停止。"){manager.cancelWorkById(work.id)}}) { Text("取消任务") }
                                         if(work.state in listOf(WorkInfo.State.FAILED,WorkInfo.State.CANCELLED) &&
                                             recovery.forWork(work,account)!=null) TextButton(enabled=!acting,onClick={
                                             acting=true
@@ -184,11 +186,13 @@ class TransferActivity : ComponentActivity() {
                                             }
                                         }) { Text("继续下载") }
                                         if(work.state.isFinished) TextButton(enabled=!acting,onClick={
+                                            cleanupConfirmation.request("移除传输记录？","将移除本地传输记录及相关恢复断点，不删除网盘文件。"){
                                             acting=true
                                             lifecycleScope.launch {
                                                 try { recovery.remove(work,account); verification.remove(work.id.toString(),account); jobs=jobs.filterNot{it.id==work.id}; status="已移除本地记录" }
                                                 catch(e:CancellationException){throw e} catch(_:Exception){status="任务尚未结束或无法移除"}
                                                 finally{acting=false}
+                                            }
                                             }
                                         }) { Text("移除记录") }
                                     }

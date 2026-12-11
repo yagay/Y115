@@ -44,6 +44,8 @@ fun MagnetIndexSettings(){
     var last by remember{mutableStateOf<MagnetIndex.RebuildOutcome?>(null)}
     val scope=rememberCoroutineScope()
     val account=UserSessionManager.uid
+    val cleanupConfirmation=remember(account){CleanupConfirmation()}
+    cleanupConfirmation.Dialog()
     var scopePaused by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_paused_"+account,false))}
     var scopeResult by remember(account){mutableStateOf<MagnetIndexProgress?>(null)}
     var scopeResultTime by remember(account){mutableLongStateOf(0L)}
@@ -150,12 +152,14 @@ fun MagnetIndexSettings(){
                     Text("CID: $cid",style=MaterialTheme.typography.bodySmall)
                 }
                 TextButton(enabled=!busy,onClick={
-                    val remaining=savedRoots.filter{it!=cid}
+                    cleanupConfirmation.request("移除同步目录？",(folderNames[cid]?:cid)+"\n仅取消该目录的同步范围，保留网盘文件及永久历史。"){
+                    val remaining=historyPrefs.getString("scope_"+account,"").orEmpty().split(",").filter{it.isNotBlank()&&it!=cid}
                     folderNames=folderNames.filterKeys{it in remaining}
                     syncRoots=remaining.joinToString(",")
                     historyPrefs.edit().putString("scope_"+account,syncRoots)
                         .putString("scope_names_"+account,org.json.JSONObject(folderNames).toString()).apply()
                     note="同步范围已更新"
+                    }
                 }){Text("移除")}
             }
         }
@@ -250,8 +254,10 @@ fun MagnetIndexSettings(){
         }){Text("保存同步参数")}
         Text("保留移出目录的永久磁力历史：开启 · 断点续扫：开启 · 每日范围内补偿校验",style=MaterialTheme.typography.bodySmall)
         TextButton(enabled=!busy&&account.isNotBlank(),onClick={
+            cleanupConfirmation.request("重置扫描断点？","下次同步将重新扫描已选目录，永久磁力历史不受影响。"){
             historyPrefs.edit().remove("scope_queue_"+account).remove("scope_seen_"+account).remove("scope_signature_"+account).remove("scope_parents_"+account).remove("scope_full_"+account).remove("scope_page_ids_"+account).apply()
             note="扫描断点已重置，永久磁力历史不受影响"
+            }
         }){Text("重置扫描断点")}
         Text("未配置根目录时，仅同步历史，不扫描任何网盘目录。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){

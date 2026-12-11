@@ -72,9 +72,9 @@ fun RecycleScreen(
         recycleViewModel.getRecycleFileList()
     }
 
-    var deleteIndex by remember {
-        mutableIntStateOf(-1)
-    }
+    var deleteTarget by remember { androidx.compose.runtime.mutableStateOf<RecycleBean?>(null) }
+    val cleanupConfirmation=remember{github.zerorooot.nap511.y115.CleanupConfirmation()}
+    cleanupConfirmation.Dialog()
 
     val uiState by recycleViewModel.uiState.collectAsStateWithLifecycle()
 
@@ -85,25 +85,28 @@ fun RecycleScreen(
         onRefresh = { recycleViewModel.refresh() },
         onRevert = { index -> recycleViewModel.revert(index) },
         onDelete = { index ->
-            deleteIndex = index
-            recycleViewModel.delete(index)
+            uiState.recycleFileList.getOrNull(index)?.let{target->
+                cleanupConfirmation.request("永久删除回收站项目？","该项目将从115回收站永久删除，无法恢复。"){
+                    deleteTarget=target
+                    recycleViewModel.deleteItem(target)
+                }
+            }
         },
-        onDeleteAll = { recycleViewModel.deleteAll() },
+        onDeleteAll = {
+            cleanupConfirmation.request("永久清空回收站？","将永久删除115回收站中的全部项目，无法恢复。"){
+                deleteTarget=null
+                recycleViewModel.deleteAll()
+            }
+        },
         onPasswordEntered = { password ->
             if (!password.isNullOrEmpty()) {
                 recycleViewModel.savePassword(password)
 
-                if (deleteIndex == -1) {
-                    recycleViewModel.deleteAll()
-                } else {
-                    recycleViewModel.delete(
-                        deleteIndex,
-                        password.subSequence(0, 6).toString(),
-                        true
-                    )
-                    deleteIndex = -1
-                }
+                val target=deleteTarget
+                if(target==null)recycleViewModel.deleteAll()
+                else recycleViewModel.deleteItem(target,password.take(6),true)
             }
+            deleteTarget=null
             recycleViewModel.closeDialog()
         },
         onClick = onClick

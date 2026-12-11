@@ -1251,6 +1251,8 @@ fun LogScreen(
     val toastProvider = LocalToastProvider.current
     val lazyListState = rememberLazyListState()
     val coroutine = rememberCoroutineScope()
+    val cleanupConfirmation=remember{github.zerorooot.nap511.y115.CleanupConfirmation()}
+    cleanupConfirmation.Dialog()
 
     val actions = remember(viewModel, onClick, toastProvider) {
         LogScreenActions(
@@ -1278,7 +1280,7 @@ fun LogScreen(
                 }
             },
             onExportLog = { viewModel.exportLog() },
-            onClearLog = { viewModel.clearLog() },
+            onClearLog = { cleanupConfirmation.request("清空日志？","仅清除本机运行日志，无法恢复已清空的日志。"){viewModel.clearLog()} },
             onRefreshLog = {
                 viewModel.refreshLogs()
                 viewModel.setAutoScrollEnabled(true)

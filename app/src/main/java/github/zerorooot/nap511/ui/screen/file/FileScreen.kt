@@ -105,6 +105,8 @@ fun FileScreen(
     drawerState: () -> Boolean,
     fileOpener: FileOpener
 ) {
+    val cleanupConfirmation=remember{github.zerorooot.nap511.y115.CleanupConfirmation()}
+    cleanupConfirmation.Dialog()
     val fabPosition = when (settingUiState.fabPosition) {
         "Start" -> FabPosition.Start
         "Center" -> FabPosition.Center
@@ -541,7 +543,16 @@ fun FileScreen(
             TopBarAction.SELECT_UP -> fileViewModel.selectToUp()
             TopBarAction.SELECT_DOWN -> fileViewModel.selectToDown()
             TopBarAction.CUT -> fileViewModel.cut()
-            TopBarAction.DELETE -> fileViewModel.deleteMultiple()
+            TopBarAction.DELETE -> {
+                val snapshot=fileViewModel.contentState.value
+                val ids=snapshot.selectedFileIds.toSet()
+                if(ids.isNotEmpty())cleanupConfirmation.request("删除所选文件？","已选择 ${ids.size} 项，将移入网盘回收站。文件夹内的文件也会一并移入。"){
+                    val current=fileViewModel.contentState.value
+                    if(current.currentCid==snapshot.currentCid&&current.source==snapshot.source&&current.selectedFileIds==ids)
+                        fileViewModel.deleteMultiple()
+                    else toastProvider.showToast("选择已变化，请重新确认")
+                }
+            }
             TopBarAction.SELECT_REVERSE -> fileViewModel.selectReverse()
             TopBarAction.TOGGLE_SELECT_ALL -> fileViewModel.toggleSelectAll()
             TopBarAction.UNZIP_ALL -> {
@@ -677,7 +688,11 @@ fun FileScreen(
             onItemClick = ::myItemOnClick,
             onItemLongClick = ::itemOnLongClick,
             onCut = { fileViewModel.cut(it) },
-            onDelete = { fileViewModel.delete(it) },
+            onDelete = { target ->
+                cleanupConfirmation.request("删除${if(target.isFolder)"文件夹" else "文件"}？",target.name+"\n将移入网盘回收站。"){
+                    fileViewModel.delete(target)
+                }
+            },
             onRename = { fileBean ->
                 fileViewModel.openRenameFileDialog(fileBean)
             },

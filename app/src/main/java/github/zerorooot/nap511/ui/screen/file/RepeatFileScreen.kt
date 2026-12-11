@@ -246,6 +246,8 @@ fun RepeatFileScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val toastProvider = LocalToastProvider.current
     var showDeleteDialog by remember { mutableStateOf(false) }
+    val cleanupConfirmation=remember{github.zerorooot.nap511.y115.CleanupConfirmation()}
+    cleanupConfirmation.Dialog()
 
     val actions = remember(viewModel, onClick, toastProvider) {
         RepeatFileActions(
@@ -260,7 +262,7 @@ fun RepeatFileScreen(
                 viewModel.triggerForceRefresh()
             },
             onDeleteEmptyFilesClick = {
-                viewModel.clearEmptyFile()
+                cleanupConfirmation.request("清理空文件？","将执行115网盘的空文件清理操作，请确认清理范围。"){viewModel.clearEmptyFile()}
             },
             onDrawerClick = onClick,
             onRefresh = {
