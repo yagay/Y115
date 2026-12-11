@@ -291,7 +291,23 @@ class MagnetActivity : ComponentActivity() {
     private fun openQueueItem(item:MagnetQueueItem){
         if(busy||item.pending)return
         if(item.state==MagnetQueueState.SKIPPED){message=item.detail;return}
-        if(item.state==MagnetQueueState.WAITING_LOGIN){message=item.detail;startActivity(Intent(this,AccountActivity::class.java));return}
+        if(item.state==MagnetQueueState.WAITING_LOGIN){
+            runTask {
+                message="正在重新验证当前账号"
+                try{
+                    AccountLoginGate.verify(auth,account,maxAgeMillis=0L)
+                    parseQueue.resumeLogin(account)
+                    refreshQueueView()
+                    MagnetParseQueue.schedule(applicationContext,account)
+                    message="账号验证成功，已恢复任务"
+                }catch(e:CancellationException){throw e}
+                catch(e:LoginRequiredException){
+                    message="115账号验证失败，请在网盘设置中重新登录"
+                    startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.MainActivity::class.java))
+                }
+            }
+            return
+        }
         if(item.state==MagnetQueueState.MANUAL||item.state==MagnetQueueState.FAILED||item.state==MagnetQueueState.LTX_UNVERIFIED){
             parseQueue.start(account,item.id);refreshQueueView()
             lifecycleScope.launch{try{MagnetParseQueue.schedule(applicationContext,account)}catch(e:CancellationException){throw e}catch(e:Exception){message="后台调度失败，请重试"}}
@@ -616,6 +632,7 @@ class MagnetActivity : ComponentActivity() {
         } finally {metadataBusy=false;MagnetParsePriority.leave(uid)}
     }
     private fun uploadMetadata(metadata:LocalMagnetMetadata) = runTask {
+        AccountLoginGate.verify(auth,account,maxAgeMillis=0L)
         localMetadata=null
         message="上传已验证种子并读取115文件清单"
         val seedDir=cloud.resolve(account,settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout(),CloudFolder.SEEDS)
@@ -1416,7 +1433,7 @@ class MagnetActivity : ComponentActivity() {
         localMetadata?.let { metadata ->
             AlertDialog(onDismissRequest={localMetadata=null},title={Text("已获取并验证种子")},
                 text={Text("共 ${metadata.files} 个文件 · ${metadata.size/1048576} MiB。上传种子需要登录115，不会直接提交离线任务。")},
-                confirmButton={TextButton(enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account&&UserSessionManager.cookie.isNotBlank()&&!AccountLoginGate.rejected(account),onClick={uploadMetadata(metadata)}){Text("上传并选择文件")}},
+                confirmButton={TextButton(enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account&&UserSessionManager.cookie.isNotBlank(),onClick={uploadMetadata(metadata)}){Text("上传并选择文件")}},
                 dismissButton={Row{
                     if(externalMode&&selectedQueueId!=null)TextButton(enabled=!busy,onClick={clearViewedMagnet(expectedHash=metadata.hash)}){Text("清除任务")}
                     TextButton(onClick={localMetadata=null}){Text("取消")}

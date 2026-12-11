@@ -1127,8 +1127,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun cleanupReplacedForAccount(account:String,allowDelete:suspend ()->Boolean={true}):Int =
         cleanupService.cleanupReplacedForAccount(account,allowDelete)
     suspend fun cleanupEmpty(record:PreviewRecord):Boolean=cleanupService.cleanupEmpty(record)
-    suspend fun cleanup(record:PreviewRecord,automatic:Boolean=false,retentionDays:Int?=null):Boolean =
-        cleanupService.cleanup(record,automatic,retentionDays)
+    suspend fun cleanup(record:PreviewRecord):Boolean = cleanupService.cleanup(record)
     companion object {
         private val submitLock = Mutex();private val indexRebuildLock=Mutex() }
 }

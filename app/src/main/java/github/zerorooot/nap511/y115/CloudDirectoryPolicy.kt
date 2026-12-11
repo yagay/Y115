@@ -23,6 +23,5 @@ data class CloudDirectoryLayout(
 }
 object CloudDirectoryPolicy {
     fun validName(name:String)=name.isNotBlank()&&name==name.trim()&&name.length<=100&&name!="."&&name!=".."&&name.none{it in "/\\:*?\"<>|"||it.code<32}
-    fun retention(configured:Int,legacy:Int)=if(configured<0)legacy.coerceIn(0,30) else configured.coerceIn(0,30)
 }
 fun SettingUiState.cloudLayout()=CloudDirectoryLayout(magnetRootName,magnetTempName,magnetPlayedName,magnetSavedName,magnetSeedsName,magnetManualSaveCid,magnetClassifyTemp)

@@ -160,16 +160,14 @@ internal class PreviewCleanupService(
         if(result.state){store.remove(record);UnifiedLog.event("magnet","empty_preview_cleaned")}
         result.state
     }
-    suspend fun cleanup(record: PreviewRecord, automatic: Boolean = false, retentionDays:Int?=null): Boolean = submitLock.withLock {
+    suspend fun cleanup(record: PreviewRecord): Boolean = submitLock.withLock {
         val session=SessionGuard.capture(record.account)
-        if (PreviewUse.videoBusy() || (automatic && PreviewUse.busy())) return@withLock false
+        if (PreviewUse.videoBusy()) return@withLock false
         if(store.pendingPlayed(record.account).any{it.recordKey==record.key})return@withLock false
         if (!finished(record) || !owned(record)) return@withLock false
         session.requireValid()
         val latest = store.records(record.account).firstOrNull { it.cid == record.cid && it.key == record.key } ?: return@withLock false
-        if (PreviewUse.videoBusy() || (automatic && PreviewUse.busy())) return@withLock false
-        // Automatic deletion of non-empty directories is no longer supported.
-        if(automatic)return@withLock false
+        if (PreviewUse.videoBusy()) return@withLock false
         session.requireValid()
         if(!owned(latest)||store.pendingPlayed(latest.account).any{it.recordKey==latest.key})return@withLock false
         val result = repo.delete(latest.parent, latest.cid)

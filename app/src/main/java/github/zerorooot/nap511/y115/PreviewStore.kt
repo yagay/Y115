@@ -183,7 +183,5 @@ class PreviewStore(context: Context) {
     fun setAutoCategoryRepair(account:String,enabled:Boolean){
         check(prefs.edit().putBoolean("category_repair_auto_$account",enabled).commit()){"自动分类修复设置保存失败"}
     }
-    fun retention(account: String) = prefs.getInt("retention_$account", 0).coerceIn(0, 30)
-    fun setRetention(account: String, days: Int) { prefs.edit().putInt("retention_$account", days.coerceIn(0, 30)).apply() }
     companion object { private val lock = Any() }
 }

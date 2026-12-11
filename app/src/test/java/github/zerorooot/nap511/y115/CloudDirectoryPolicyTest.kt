@@ -13,5 +13,4 @@ class CloudDirectoryPolicyTest {
         assertTrue(runCatching{CloudDirectoryLayout(temp="A",played="a").validate()}.isFailure)
         assertTrue(runCatching{CloudDirectoryLayout(manualCid="0").validate()}.isFailure)
     }
-    @Test fun preservesLegacyRetention(){assertEquals(7,CloudDirectoryPolicy.retention(-1,7));assertEquals(0,CloudDirectoryPolicy.retention(0,7));assertEquals(30,CloudDirectoryPolicy.retention(90,0))}
 }
