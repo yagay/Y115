@@ -5,7 +5,6 @@ import github.zerorooot.nap511.data.repository.AuthRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import retrofit2.HttpException
 import java.io.IOException
 
 class LoginRequiredException : IOException("115账号未登录或登录已失效，请重新登录")
@@ -24,14 +23,14 @@ object AccountLoginGate {
     }
 
     fun isRejection(error:Throwable):Boolean = generateSequence(error){it.cause}.take(8).any{
-        it is LoginRequiredException || it is HttpException && it.code()==401
+        it is LoginRequiredException
     }
 
     fun rejected(account:String):Boolean = evidence?.let{
         it.account==account&&it.revision==UserSessionManager.revision.value&&it.rejected
     }==true
 
-    fun noteRejected(account:String,revision:Long){
+    private fun noteRejected(account:String,revision:Long){
         if(UserSessionManager.uid==account&&UserSessionManager.revision.value==revision){
             evidence=Evidence(account,revision,android.os.SystemClock.elapsedRealtime(),true)
             UnifiedLog.event("account","login_required")
@@ -44,8 +43,7 @@ object AccountLoginGate {
         check(account.isNotBlank()&&UserSessionManager.uid==account&&!AccountRuntime.switching.get()){"账号已切换"}
         if(cookie.isBlank())throw LoginRequiredException()
         val now=android.os.SystemClock.elapsedRealtime()
-        val before=evidence
-        if(rejected(account)&&before!=null&&now-before.checkedAt in 0L..120_000L)throw LoginRequiredException()
+        // A previous failure never prevents a fresh account verification.
         if(evidence?.let{it.account==account&&it.revision==revision&&!it.rejected&&now-it.checkedAt in 0L..maxAgeMillis}==true)return@withLock
         val avatar=try{auth.validateCookie(cookie).getOrThrow()}
             catch(e:CancellationException){throw e}
@@ -54,8 +52,8 @@ object AccountLoginGate {
                 throw e
             }
         check(UserSessionManager.uid==account&&UserSessionManager.revision.value==revision&&!AccountRuntime.switching.get()){"账号或登录凭证已变化"}
-        if(avatar.userId!=account){noteRejected(account,revision);throw LoginRequiredException()}
-        if(evidence!==before&&rejected(account))throw LoginRequiredException()
+        check(avatar.userId==account){"登录账号与当前账号不一致"}
         evidence=Evidence(account,revision,android.os.SystemClock.elapsedRealtime(),false)
+        UnifiedLog.event("account","login_verified")
     }
 }

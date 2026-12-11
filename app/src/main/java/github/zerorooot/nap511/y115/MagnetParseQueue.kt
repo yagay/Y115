@@ -121,7 +121,7 @@ class MagnetParseQueue(context:Context){
                 if(auto)MagnetQueueState.QUEUED else MagnetQueueState.MANUAL,titleRank=title.rank)
             val resolved=if(hash !in freshHashes&&index.hasPreferredCompletedHistory(account,hash))
                 item.asLocalExisting(index.localCompletedName(account,hash))
-                else if(auto&&(UserSessionManager.cookie.isBlank()||AccountLoginGate.rejected(account)))
+                else if(auto&&UserSessionManager.cookie.isBlank())
                     item.copy(state=MagnetQueueState.WAITING_LOGIN,detail="等待登录115 · 登录后自动继续",resumeAfterLogin=true)
                 else item
             items.add(resolved)

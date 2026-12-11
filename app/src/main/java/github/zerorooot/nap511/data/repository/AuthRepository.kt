@@ -89,7 +89,7 @@ class DefaultAuthRepository(
                 val type = object : TypeToken<Base115Response<AvatarBean>>() {}.type
                 val result = gson.fromJson<Base115Response<AvatarBean>>(bodyStr, type)
 
-                val rawAvatarBean = result?.takeIf{it.state}?.data ?: run {
+                val rawAvatarBean = result?.data ?: run {
                     val json = JsonParser.parseString(bodyStr).takeIf { it.isJsonObject }?.asJsonObject
                     val detail = listOf("message", "msg", "error", "error_msg").mapNotNull { key ->
                         json?.get(key)?.takeIf { it.isJsonPrimitive }?.asString

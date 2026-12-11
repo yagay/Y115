@@ -726,8 +726,7 @@ class MagnetActivity : ComponentActivity() {
                 if(it==LtxDecision.UNKNOWN)AccountLoginGate.verify(auth,account,maxAgeMillis=15_000L)
             }
         }catch(e:CancellationException){throw e}catch(e:Exception){
-            if(AccountLoginGate.isRejection(e)||AccountLoginGate.rejected(account)){
-                AccountLoginGate.noteRejected(account,revision)
+            if(AccountLoginGate.isRejection(e)){
                 parseQueue.findHash(account,MagnetIdentity.hash(link))?.takeIf{!it.pending&&!it.waitingCloud}?.let{item->
                     parseQueue.update(account,item.copy(state=MagnetQueueState.WAITING_LOGIN,detail="等待登录115 · 登录后重新确认",resumeAfterLogin=false),expected=item)
                     refreshQueueView()

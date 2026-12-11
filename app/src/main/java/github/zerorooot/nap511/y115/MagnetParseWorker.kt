@@ -57,7 +57,7 @@ class MagnetParseWorker @AssistedInject constructor(
         val parsing=!inputData.getBoolean("refresh_only",false)&&(queue.hasPending(account)||queue.hasWaitingLogin(account))
         if(parsing)MagnetParsePriority.enter(account)
         try{
-            AccountLoginGate.verify(auth,account)
+            AccountLoginGate.verify(auth,account,maxAgeMillis=if(queue.hasWaitingLogin(account))0L else 120_000L)
             val readBatch=MagnetReadBatch.shared(repo,account)
             if(!inputData.getBoolean("refresh_only",false)){
                 queue.resumeLogin(account)
@@ -86,8 +86,8 @@ class MagnetParseWorker @AssistedInject constructor(
                                 queue.update(account,result)
                             }catch(e:CancellationException){throw e}
                             catch(e:Exception){
-                                if(AccountLoginGate.isRejection(e)||AccountLoginGate.rejected(account)){
-                                     AccountLoginGate.noteRejected(account,revision);throw LoginRequiredException()
+                                if(AccountLoginGate.isRejection(e)){
+                                     throw e
                                  }
                                  if(DirectoryRequestGuard.stop(e))throw e
                                 readBatch.observe(e)
@@ -173,7 +173,7 @@ class MagnetParseWorker @AssistedInject constructor(
                     }else item
                     queue.update(account,refreshed.checked(),expected=item)
                 }catch(e:CancellationException){throw e}catch(e:Exception){
-                    if(AccountLoginGate.isRejection(e)||AccountLoginGate.rejected(account))throw LoginRequiredException()
+                    if(AccountLoginGate.isRejection(e))throw LoginRequiredException()
                     if(DirectoryRequestGuard.stop(e))throw e
                     UnifiedLog.event("magnet_queue","refresh_failed",error=e)
                     // A failed read is not new evidence; retain the prior task state.
@@ -187,9 +187,8 @@ class MagnetParseWorker @AssistedInject constructor(
             }
             Result.success()
         }catch(e:CancellationException){throw e}catch(e:Exception){
-            if(AccountLoginGate.isRejection(e)||AccountLoginGate.rejected(account)){
+            if(AccountLoginGate.isRejection(e)){
                 if(UserSessionManager.uid==account&&UserSessionManager.revision.value==revision){
-                    AccountLoginGate.noteRejected(account,revision)
                     queue.pauseForLogin(account)
                     UnifiedLog.event("magnet_queue","waiting_login")
                     if(!refreshOnly&&settings.settingUiStateFlow.value.magnetLtxOnly)
