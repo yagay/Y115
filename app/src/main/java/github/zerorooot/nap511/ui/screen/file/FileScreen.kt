@@ -117,7 +117,7 @@ fun FileScreen(
     var pendingStateScrollToIndex by remember { mutableIntStateOf(-1) }
     val contentState by fileViewModel.contentState.collectAsStateWithLifecycle()
     val companionReturn = github.zerorooot.nap511.y115.LocalCompanionFolderReturn.current
-    val fileBeanList = remember(contentState.fileBeanList,contentState.sizeFilterActive,contentState.minimumFileMiB){contentState.visibleFileBeanList}
+    val fileBeanList = remember(contentState.fileBeanList,contentState.sizeFilterActive,contentState.minimumFileMiB,contentState.maximumFileMiB){contentState.visibleFileBeanList}
     val refreshing = contentState.isRefreshing
     // Direct children only. The unfiltered paging total includes folders and files.
     val countSource=contentState.source as? FileListSource.Folder
@@ -257,10 +257,15 @@ fun FileScreen(
 
     // 采用标准 Compose snapshotFlow 惯用法监听当前视图滚动触底状态并触发加载更多
     var previousMinimum by rememberSaveable{mutableIntStateOf(contentState.minimumFileMiB)}
-    LaunchedEffect(contentState.minimumFileMiB){
-        if(previousMinimum!=contentState.minimumFileMiB){pendingStateScrollToIndex=0;previousMinimum=contentState.minimumFileMiB}
+    var previousMaximum by rememberSaveable{mutableIntStateOf(contentState.maximumFileMiB)}
+    LaunchedEffect(contentState.minimumFileMiB,contentState.maximumFileMiB){
+        if(previousMinimum!=contentState.minimumFileMiB||previousMaximum!=contentState.maximumFileMiB){
+            pendingStateScrollToIndex=0
+            previousMinimum=contentState.minimumFileMiB
+            previousMaximum=contentState.maximumFileMiB
+        }
     }
-    LaunchedEffect(currentScrollState,fileBeanList.size,contentState.minimumFileMiB,contentState.source.paginationKey) {
+    LaunchedEffect(currentScrollState,fileBeanList.size,contentState.minimumFileMiB,contentState.maximumFileMiB,contentState.source.paginationKey) {
         snapshotFlow { currentScrollState.isNearBottom }
             .distinctUntilChanged()
             .collect { isNearBottom ->
@@ -846,12 +851,12 @@ fun FileScreen(
                 if(contentState.sizeFilterActive){
                     Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
                         TextButton(enabled=!contentState.isLongClickState&&!contentState.isCutState,onClick={fileViewModel.openSearchDialog()}){
-                            Text(if(contentState.sizeFilterActive)"大小 ≥ "+contentState.minimumFileMiB+" MB" else "大小筛选")
+                            Text(github.zerorooot.nap511.y115.FolderSizeFilter.label(contentState.minimumFileMiB,contentState.maximumFileMiB))
                         }
                         if(contentState.sizeFilterActive){
                             Text("${fileBeanList.count{!it.isFolder}} 个文件",style=MaterialTheme.typography.labelMedium,modifier=Modifier.weight(1f))
                             if(contentState.totalCount>contentState.fileBeanList.size)TextButton(enabled=!refreshing&&!contentState.isLongClickState,onClick={fileViewModel.loadMoreFiles()}){Text("加载更多")}
-                            TextButton(enabled=!contentState.isLongClickState&&!contentState.isCutState,onClick={fileViewModel.setMinimumFileMiB(0);pendingStateScrollToIndex=0}){Text("清除")}
+                            TextButton(enabled=!contentState.isLongClickState&&!contentState.isCutState,onClick={fileViewModel.setFileSizeRange(0,0);pendingStateScrollToIndex=0}){Text("清除")}
                         }
                     }
                 }

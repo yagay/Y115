@@ -148,6 +148,7 @@ data class FileContentUiState(
     val source: FileListSource,
     val totalCount: Int = 0,
     val minimumFileMiB:Int=0,
+    val maximumFileMiB:Int=0,
 ) {
     // 兼容现有引用点
     val isQueryState: Boolean
@@ -157,10 +158,10 @@ data class FileContentUiState(
         get() = selectedFileIds.size
 
     val sizeFilterActive:Boolean
-        get()=(source is FileListSource.Folder||source is FileListSource.Filter||source is FileListSource.Search)&&minimumFileMiB>0
+        get()=(source is FileListSource.Folder||source is FileListSource.Filter||source is FileListSource.Search)&&(minimumFileMiB>0||maximumFileMiB>0)
     val visibleFileBeanList:List<FileBean>
         get()=if(!sizeFilterActive)fileBeanList else fileBeanList.filter{
-            github.zerorooot.nap511.y115.FolderSizeFilter.visible(it.isFolder,it.size,minimumFileMiB)
+            github.zerorooot.nap511.y115.FolderSizeFilter.visible(it.isFolder,it.size,minimumFileMiB,maximumFileMiB)
         }
     // Do not implicitly select directories when a file-size condition is active.
     val bulkSelectableFiles:List<FileBean>

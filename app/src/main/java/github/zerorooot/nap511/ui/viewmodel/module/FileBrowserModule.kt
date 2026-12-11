@@ -760,7 +760,8 @@ class FileBrowserModule(
         }
     }
 
-    suspend fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB) {
+    suspend fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB) {
+        if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(minimumMiB,maximumMiB))return
         val currentCid = stateHolder.currentContentState.currentCid
         val targetSource = FileListSource.Search(currentCid, searchKey, stringProvider)
         val limit = UserSessionManager.requestLimitCount
@@ -778,6 +779,7 @@ class FileBrowserModule(
                 copy(
                     source = targetSource,
                     minimumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(minimumMiB),
+                    maximumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(maximumMiB),
                     selectedFileIds=emptySet(),
                     isLongClickState = false,
                     fileBeanList = formattedList,
@@ -824,8 +826,10 @@ class FileBrowserModule(
         name: String,
         order: OrderBean,
         fcMix: Int = currentFilesBeanFcMix,
-        minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB
+        minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,
+        maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB
     ) {
+        if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(minimumMiB,maximumMiB))return
         val currentCid = stateHolder.currentContentState.currentCid
         val limit = UserSessionManager.requestLimitCount
         stateHolder.setRefreshing(true)
@@ -858,6 +862,7 @@ class FileBrowserModule(
                 copy(
                     source = targetSource,
                     minimumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(minimumMiB),
+                    maximumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(maximumMiB),
                     selectedFileIds=emptySet(),
                     fcMix = targetSource.fcMix,
                     isLongClickState = false,

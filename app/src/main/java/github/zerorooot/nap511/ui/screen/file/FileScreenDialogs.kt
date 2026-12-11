@@ -114,14 +114,15 @@ fun CreateDialogs(
             CombinedFileSearchDialog(
                 initialType=(state.source as? FileListSource.Filter)?.filterType?:0,
                 initialMinimumMiB=state.minimumFileMiB,
+                initialMaximumMiB=state.maximumFileMiB,
                 initialKeyword=(state.source as? FileListSource.Search)?.keyword.orEmpty(),
                 onDismiss=fileViewModel::closeSearchDialog,
-                onSearch={keyword,minimum->
-                    fileViewModel.search(keyword,minimum)
+                onSearch={keyword,minimum,maximum->
+                    fileViewModel.search(keyword,minimum,maximum)
                     fileViewModel.closeSearchDialog()
                 },
-                onApply={type,name,minimum->
-                    fileViewModel.applyFileFilters(type,name,minimum)
+                onApply={type,name,minimum,maximum->
+                    fileViewModel.applyFileFilters(type,name,minimum,maximum)
                     fileViewModel.closeSearchDialog()
                 }
             )

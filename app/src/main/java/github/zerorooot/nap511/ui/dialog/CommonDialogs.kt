@@ -221,8 +221,8 @@ fun RecyclePasswordDialog(isOpen: Boolean, enter: (String?) -> Unit) {
 
 @Composable
 fun SearchDialog(search:(String?)->Unit,onSelectStrategy:(String)->Unit){
-    CombinedFileSearchDialog(onDismiss={search(null)},onSearch={value,_->search(value)},
-        onApply={type,name,_->if(type==0)search(null)else onSelectStrategy(name)})
+    CombinedFileSearchDialog(onDismiss={search(null)},onSearch={value,_,_->search(value)},
+        onApply={type,name,_,_->if(type==0)search(null)else onSelectStrategy(name)})
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -230,20 +230,26 @@ fun SearchDialog(search:(String?)->Unit,onSelectStrategy:(String)->Unit){
 fun CombinedFileSearchDialog(
     initialType:Int=0,
     initialMinimumMiB:Int=0,
+    initialMaximumMiB:Int=0,
     initialKeyword:String="",
     onDismiss:()->Unit,
-    onSearch:(String,Int)->Unit,
-    onApply:(Int,String,Int)->Unit
+    onSearch:(String,Int,Int)->Unit,
+    onApply:(Int,String,Int,Int)->Unit
 ){
     var keyword by remember(initialKeyword){mutableStateOf(initialKeyword)}
     var type by remember(initialType){mutableStateOf(initialType)}
-    var minimum by remember(initialMinimumMiB){mutableStateOf(initialMinimumMiB.coerceIn(0,500))}
+    var minimumText by remember(initialMinimumMiB){mutableStateOf(initialMinimumMiB.takeIf{it>0}?.toString().orEmpty())}
+    var maximumText by remember(initialMaximumMiB){mutableStateOf(initialMaximumMiB.takeIf{it>0}?.toString().orEmpty())}
+    val minimum=if(minimumText.isBlank())0 else minimumText.toIntOrNull()
+    val maximum=if(maximumText.isBlank())0 else maximumText.toIntOrNull()
+    val rangeValid=minimum!=null&&maximum!=null&&github.zerorooot.nap511.y115.FolderSizeFilter.valid(minimum,maximum)
+    val sliderLimit=maxOf(20480,minimum?:0,maximum?:0).toFloat()
     val strategies=listOf(
         Triple(4,"视频",Icons.Default.Movie),Triple(3,"音频",Icons.Default.MusicNote),
         Triple(2,"图片",Icons.Default.Image),Triple(1,"文档",Icons.Default.Description),
         Triple(6,"软件",Icons.Default.Apps),Triple(5,"压缩",Icons.Default.FolderZip)
     )
-    fun submitSearch(){if(keyword.isNotBlank())onSearch(keyword.trim(),minimum)}
+    fun submitSearch(){if(keyword.isNotBlank()&&rangeValid)onSearch(keyword.trim(),minimum!!,maximum!!)}
     AlertDialog(onDismissRequest=onDismiss,title={Text("搜索与筛选")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
             OutlinedTextField(value=keyword,onValueChange={keyword=it},modifier=Modifier.fillMaxWidth(),
@@ -251,7 +257,7 @@ fun CombinedFileSearchDialog(
                 trailingIcon={if(keyword.isNotEmpty())IconButton(onClick={keyword=""}){Icon(Icons.Default.Clear,contentDescription="清空输入")}},
                 keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={submitSearch()}))
-            TextButton(enabled=keyword.isNotBlank(),onClick={submitSearch()}){Text("搜索关键词")}
+            TextButton(enabled=keyword.isNotBlank()&&rangeValid,onClick={submitSearch()}){Text("搜索关键词")}
             Text("按文件类型筛选",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.fillMaxWidth()){
                 FilterChip(selected=type==0,onClick={type=0},label={Text("全部")})
@@ -262,13 +268,22 @@ fun CombinedFileSearchDialog(
             }
             Text("按文件大小筛选",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text(if(minimum==0)"不限大小" else "最小文件大小：$minimum MB",modifier=Modifier.weight(1f))
-                TextButton(onClick={minimum=0}){Text("重置")}
+                Text(if(rangeValid)github.zerorooot.nap511.y115.FolderSizeFilter.label(minimum!!,maximum!!) else "请检查大小范围",modifier=Modifier.weight(1f))
+                TextButton(onClick={minimumText="";maximumText=""}){Text("重置")}
             }
-            Slider(value=minimum.toFloat(),onValueChange={minimum=it.toInt()},valueRange=0f..500f)
+            OutlinedTextField(value=minimumText,onValueChange={if(it.length<=10&&it.all{c->c in '0'..'9'})minimumText=it},
+                modifier=Modifier.fillMaxWidth(),label={Text("最小大小 (MB)")},placeholder={Text("不限")},
+                singleLine=true,isError=minimum==null||!rangeValid,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+            Slider(value=(minimum?:0).toFloat().coerceIn(0f,sliderLimit),onValueChange={minimumText=it.toInt().takeIf{n->n>0}?.toString().orEmpty()},valueRange=0f..sliderLimit)
+            OutlinedTextField(value=maximumText,onValueChange={if(it.length<=10&&it.all{c->c in '0'..'9'})maximumText=it},
+                modifier=Modifier.fillMaxWidth(),label={Text("最大大小 (MB)")},placeholder={Text("不限")},
+                singleLine=true,isError=maximum==null||!rangeValid,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+            Slider(value=(maximum?:0).toFloat().coerceIn(0f,sliderLimit),onValueChange={maximumText=it.toInt().takeIf{n->n>0}?.toString().orEmpty()},valueRange=0f..sliderLimit)
+            Text("留空或输入0表示不限，1 GB = 1024 MB。",style=MaterialTheme.typography.bodySmall)
+            if(!rangeValid)Text("最大大小不能小于最小大小，请输入有效范围。",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
             Text("类型与大小同时生效；关键词搜索也可叠加大小条件。筛选不会删除文件。",style=MaterialTheme.typography.bodySmall)
         }
-    },confirmButton={Button(onClick={onApply(type,strategies.firstOrNull{it.first==type}?.second.orEmpty(),minimum)}){Text("应用筛选")}},
+    },confirmButton={Button(enabled=rangeValid,onClick={onApply(type,strategies.firstOrNull{it.first==type}?.second.orEmpty(),minimum!!,maximum!!)}){Text("应用筛选")}},
         dismissButton={TextButton(onClick=onDismiss){Text("取消")}})
 }
 

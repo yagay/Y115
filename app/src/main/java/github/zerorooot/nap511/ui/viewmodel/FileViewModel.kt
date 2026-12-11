@@ -137,10 +137,14 @@ class FileViewModel @Inject constructor(
     // 便捷只读属性访问器（对齐原有 UI/外部组件调用）
     val fileBeanList: List<FileBean> get() = contentState.value.fileBeanList
     val visibleFileBeanList:List<FileBean> get()=contentState.value.visibleFileBeanList
-    fun setMinimumFileMiB(value:Int){
+    fun setMinimumFileMiB(value:Int) = setFileSizeRange(value,stateHolder.currentContentState.maximumFileMiB)
+    fun setFileSizeRange(minimum:Int,maximum:Int){
+        val min=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(minimum)
+        val max=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(maximum)
+        if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(min,max))return
         stateHolder.updateContentState{
             if(isLongClickState||isCutState)this
-            else copy(minimumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(value),selectedFileIds=emptySet())
+            else copy(minimumFileMiB=min,maximumFileMiB=max,selectedFileIds=emptySet())
         }
     }
     val selectedFiles: List<FileBean>
@@ -372,33 +376,36 @@ class FileViewModel @Inject constructor(
         viewModelScope.launch { browserModule.updateOrder(order, fcMix) }
     }
 
-    fun applyFileFilters(type:Int,name:String,minimumMiB:Int){
+    fun applyFileFilters(type:Int,name:String,minimumMiB:Int,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB){
+        if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(minimumMiB,maximumMiB))return
         val current=stateHolder.currentContentState
         if(current.isLongClickState||current.isCutState)return
         if(type==0){
-            setMinimumFileMiB(minimumMiB)
+            setFileSizeRange(minimumMiB,maximumMiB)
             if(current.isQueryState)back()
         }else if(current.source is FileListSource.Filter&&current.source.filterType==type){
-            setMinimumFileMiB(minimumMiB)
-        }else filterFile(type,name,minimumMiB=minimumMiB)
+            setFileSizeRange(minimumMiB,maximumMiB)
+        }else filterFile(type,name,minimumMiB=minimumMiB,maximumMiB=maximumMiB)
     }
 
-    fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB) {
+    fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB) {
+        if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(minimumMiB,maximumMiB))return
         getFilesJob?.cancel()
         queryJob?.cancel()
         if (stateHolder.currentContentState.isLoadingFolder) {
             stateHolder.updateContentState { copy(isLoadingFolder = false) }
         }
-        queryJob = viewModelScope.launch { browserModule.search(searchKey,minimumMiB) }
+        queryJob = viewModelScope.launch { browserModule.search(searchKey,minimumMiB,maximumMiB) }
     }
 
-    fun filterFile(type: Int, name: String, order: OrderBean = orderBean,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB) {
+    fun filterFile(type: Int, name: String, order: OrderBean = orderBean,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB) {
+        if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(minimumMiB,maximumMiB))return
         getFilesJob?.cancel()
         queryJob?.cancel()
         if (stateHolder.currentContentState.isLoadingFolder) {
             stateHolder.updateContentState { copy(isLoadingFolder = false) }
         }
-        queryJob = viewModelScope.launch { browserModule.filterFile(type, name, order,minimumMiB=minimumMiB) }
+        queryJob = viewModelScope.launch { browserModule.filterFile(type, name, order,minimumMiB=minimumMiB,maximumMiB=maximumMiB) }
     }
 
     fun starFileScreen() {
