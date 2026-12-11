@@ -194,7 +194,7 @@ class MagnetParseQueue(context:Context){
         updateRows(account,database.read(account,"state='RUNNING'").map{it.copy(state=MagnetQueueState.QUEUED,stage=null,detail="等待恢复查询")})
     }
     fun claimBatch(account:String,count:Int):List<MagnetQueueItem> =synchronized(lock){
-        val active=database.read(account,"state='QUEUED'",limit=MagnetBatchPolicy.limit(count))
+        val active=database.read(account,"state='QUEUED'",limit=MagnetParallelPolicy.limit(count))
             .map{it.copy(state=MagnetQueueState.RUNNING,stage=MagnetTaskStage.DISCOVERY,detail="查询已有资源",lastAttemptAt=System.currentTimeMillis(),nextRetryAt=0)}
         updateRows(account,active)
         active

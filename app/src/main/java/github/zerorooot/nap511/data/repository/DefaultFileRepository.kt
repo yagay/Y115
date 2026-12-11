@@ -157,27 +157,8 @@ class DefaultFileRepository @Inject constructor(
 
     override suspend fun addManagedOfflineTask(list:List<String>,currentCid:String,offlinePath:String):Pair<Boolean,String>{
         require(currentCid!="0"&&github.zerorooot.nap511.y115.DirectoryScope.validId(currentCid)){"禁止自动下载到根目录"}
+        require(list.size==1&&github.zerorooot.nap511.y115.MagnetIdentity.hash(list.single()).isNotBlank()){"Y115独立磁力任务只能逐条提交"}
         return submitOfflineUrls(list,currentCid,offlinePath,false){}
-    }
-
-    override suspend fun addManagedOfflineBatch(account:String,links:List<String>,cid:String,beforeSend:suspend ()->Unit):github.zerorooot.nap511.data.model.OfflineUrlSubmitResponse = offlineSubmissionMutex.withLock {
-        val session=github.zerorooot.nap511.y115.SessionGuard.capture(account)
-        val hashes=links.map{github.zerorooot.nap511.y115.MagnetIdentity.hash(it)}
-        require(links.size in 1..github.zerorooot.nap511.y115.MagnetBatchPolicy.MAX&&hashes.all{it.isNotBlank()}&&hashes.distinct().size==links.size&&
-            cid!="0"&&github.zerorooot.nap511.y115.DirectoryScope.validId(cid)){"批量任务参数无效"}
-        val quota=offlineApi.quota()
-        session.requireValid()
-        check(quota.surplus>=links.size){"离线配额不足，未提交批量任务"}
-        val sign=getOfflineSign().sign
-        session.requireValid()
-        check(sign.isNotBlank()){"无法获取离线授权"}
-        val form=hashMapOf("savepath" to "","wp_path_id" to cid,"uid" to account,"sign" to sign,
-            "time" to (System.currentTimeMillis()/1000).toString())
-        links.forEachIndexed{index,link->form["url[$index]"]=link}
-        // Persist the whole batch before any request can reach 115.
-        beforeSend()
-        session.requireValid()
-        offlineApi.addTask(form).also{session.requireValid()}
     }
 
     private suspend fun submitOfflineUrls(list:List<String>,currentCid:String,offlinePath:String,updateGlobalPath:Boolean,handle:(Boolean)->Unit):Pair<Boolean,String> = offlineSubmissionMutex.withLock {

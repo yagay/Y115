@@ -153,8 +153,6 @@ class DataStoreSettingsRepository @Inject constructor(
                 magnetParallel = github.zerorooot.nap511.y115.MagnetParallelPolicy.limit(pref[intPreferencesKey(ConfigKeyUtil.Y115_MAGNET_PARALLEL)] ?: default.magnetParallel),
                  magnetDhtTimeout = github.zerorooot.nap511.y115.DhtMetadataPolicy.timeoutLimit(pref[intPreferencesKey(ConfigKeyUtil.Y115_DHT_TIMEOUT)] ?: default.magnetDhtTimeout),
                  magnetDhtRetries = github.zerorooot.nap511.y115.DhtMetadataPolicy.retryLimit(pref[intPreferencesKey(ConfigKeyUtil.Y115_DHT_RETRIES)] ?: default.magnetDhtRetries),
-                magnetBatch = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_MAGNET_BATCH)] ?: default.magnetBatch,
-                magnetBatchSize = github.zerorooot.nap511.y115.MagnetBatchPolicy.limit(pref[intPreferencesKey(ConfigKeyUtil.Y115_MAGNET_BATCH_SIZE)] ?: default.magnetBatchSize),
                 magnetRootName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_ROOT)] ?: default.magnetRootName,
                 magnetTempName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_TEMP)] ?: default.magnetTempName,
                 magnetClassifyTemp = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_CLASSIFY_TEMP)] ?: default.magnetClassifyTemp,

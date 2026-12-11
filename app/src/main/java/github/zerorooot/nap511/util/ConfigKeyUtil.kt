@@ -78,8 +78,6 @@ class ConfigKeyUtil {
         const val Y115_MAGNET_PARALLEL = "y115MagnetParallel"
         const val Y115_DHT_TIMEOUT = "y115DhtTimeout"
         const val Y115_DHT_RETRIES = "y115DhtRetries"
-        const val Y115_MAGNET_BATCH = "y115MagnetBatch"
-        const val Y115_MAGNET_BATCH_SIZE = "y115MagnetBatchSize"
         const val Y115_DIR_ROOT = "magnetRootName"
         const val Y115_DIR_TEMP = "magnetTempName"
         const val Y115_CLASSIFY_TEMP = "y115ClassifyTemp"
