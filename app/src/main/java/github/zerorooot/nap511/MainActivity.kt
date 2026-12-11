@@ -15,6 +15,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import github.zerorooot.nap511.y115.CompanionFolderReturn
+import github.zerorooot.nap511.y115.LocalCompanionFolderReturn
+import github.zerorooot.nap511.y115.DirectoryScope
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -40,6 +44,11 @@ class MainActivity : AppCompatActivity() {
     @Inject
     lateinit var settingsRepository: SettingsRepository
 
+    private val companionRoot = mutableStateOf<String?>(null)
+    private fun readCompanionRoot(source: Intent): String? = source.getStringExtra(CompanionFolderReturn.EXTRA_ROOT)
+        ?.takeIf { DirectoryScope.validId(it) && it != "0" && source.data?.scheme == "nap511" &&
+            source.data?.host == "detail" && source.data?.path == "/jump" && source.data?.getQueryParameter("param") == it }
+
     private val rootBackPolicy by lazy {
         RootBackPressPolicy(
             onShowToast = { msg ->
@@ -62,12 +71,13 @@ class MainActivity : AppCompatActivity() {
         // 在 SplashScreen 显示期间发起预加载流程（数据就绪后自动将 isReady 设为 true 促使 SplashScreen 淡出）
         SplashScreenManager.setup(this, lifecycleScope)
         super.onCreate(savedInstanceState)
+        companionRoot.value = readCompanionRoot(intent)
         github.zerorooot.nap511.y115.PreviewCleanupWorker.schedule(this)
 
         // 挂载常驻根拦截器
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                rootBackPolicy.handleRootBackPress()
+                if (companionRoot.value != null) finish() else rootBackPolicy.handleRootBackPress()
             }
         })
         //不设置会报错：No NavigationEventDispatcher was provided via LocalNavigationEventDispatcherOwner
@@ -108,7 +118,8 @@ class MainActivity : AppCompatActivity() {
             // 5. 渲染应用核心内容
             Nap511Theme(dynamicColor = dynamicColor, darkTheme = darkTheme) {
                 CompositionLocalProvider(
-                    LocalToastProvider provides toastProvider
+                    LocalToastProvider provides toastProvider,
+                    LocalCompanionFolderReturn provides companionRoot.value?.let { CompanionFolderReturn(it) { finish() } }
                 ) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
@@ -136,6 +147,7 @@ class MainActivity : AppCompatActivity() {
     // 重点：当 Activity 被复用时，新的 Intent 会走这里
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        companionRoot.value = readCompanionRoot(intent)
         setIntent(intent) // 更新 Activity 的 intent 引用，确保 fileViewModel 能捕获最新的 Deep Link
     }
 }

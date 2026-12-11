@@ -116,6 +116,7 @@ fun FileScreen(
     }
     var pendingStateScrollToIndex by remember { mutableIntStateOf(-1) }
     val contentState by fileViewModel.contentState.collectAsStateWithLifecycle()
+    val companionReturn = github.zerorooot.nap511.y115.LocalCompanionFolderReturn.current
     val fileBeanList = remember(contentState.fileBeanList,contentState.sizeFilterActive,contentState.minimumFileMiB){contentState.visibleFileBeanList}
     val refreshing = contentState.isRefreshing
     // Direct children only. The unfiltered paging total includes folders and files.
@@ -391,6 +392,12 @@ fun FileScreen(
         if (contentState.currentCid != "0" && !contentState.isLongClickState && !contentState.isQueryState) {
             fileViewModel.setListLocation(contentState.source.paginationKey, currentScrollState)
         }
+        if (companionReturn != null && !contentState.isLongClickState && !contentState.isQueryState &&
+            !contentState.isCutState && companionReturn.shouldReturn(contentState.currentCid,
+                contentState.pathList.map { it.cid }, contentState.isLoadingFolder)) {
+            companionReturn.close()
+            return
+        }
         isBottomBarShow = true
         isTopBarShow = true
         //触发路径和数据源的改变，重组后交由上方滚动
@@ -398,7 +405,7 @@ fun FileScreen(
     }
 
     BackHandler(
-        contentState.currentCid != "0" || contentState.isLongClickState || contentState.isQueryState,
+        companionReturn != null || contentState.currentCid != "0" || contentState.isLongClickState || contentState.isQueryState,
         ::onBack
     )
 
@@ -505,7 +512,7 @@ fun FileScreen(
     fun myAppBarOnClick(action: AppBarAction) {
         when (action) {
             TopBarAction.BACK -> {
-                if (contentState.currentCid == "0" && !contentState.isLongClickState && !contentState.isQueryState) {
+                if (companionReturn == null && contentState.currentCid == "0" && !contentState.isLongClickState && !contentState.isQueryState) {
                     openDrawer()
                     return
                 }

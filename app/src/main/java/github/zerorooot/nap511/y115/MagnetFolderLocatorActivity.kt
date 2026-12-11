@@ -114,7 +114,7 @@ class MagnetFolderLocatorActivity: ComponentActivity() {
         try {
             startActivity(Intent(this,MainActivity::class.java).setAction(Intent.ACTION_VIEW)
                 .setData(Uri.parse("nap511://detail/jump?param="+location.cid))
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                .putExtra(CompanionFolderReturn.EXTRA_ROOT,location.cid))
             launchTicket?.let{MagnetFolderLaunchTicket.mark(it,"directory_requested")}
             UnifiedLog.event("magnet_location","companion_directory_launch_requested")
             finish()
