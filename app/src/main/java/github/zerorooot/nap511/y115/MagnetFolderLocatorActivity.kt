@@ -33,6 +33,8 @@ class MagnetFolderLocatorActivity: ComponentActivity() {
     private var results by mutableStateOf(emptyList<MagnetDownloadLocation>())
     private var guard: SessionGuard? = null
     private var acknowledged = false
+    private var launchTicket: String? = null
+    private var request: MagnetFolderLaunchTicket.Request? = null
     @Suppress("DEPRECATION")
     private fun receipt(): ResultReceiver? = if(Build.VERSION.SDK_INT>=33)
         intent.getParcelableExtra("receipt",ResultReceiver::class.java)
@@ -43,12 +45,22 @@ class MagnetFolderLocatorActivity: ComponentActivity() {
         if(!acknowledged){
             acknowledged=true
             UnifiedLog.event("magnet_location","companion_locator_resumed")
-            runCatching{receipt()?.send(1,null)}
+            launchTicket?.let{MagnetFolderLaunchTicket.mark(it,"resumed")}
+            if(launchTicket==null)runCatching{receipt()?.send(1,null)}
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The exported entry accepts only a one-shot token minted by the authorized provider.
+        // Legacy private PendingIntent requests no longer accept raw hash extras here.
+        launchTicket=intent.getStringExtra("locator_ticket")
+        request=launchTicket?.let{MagnetFolderLaunchTicket.consume(it)}
+        if(request==null){
+            UnifiedLog.event("magnet_location","companion_ticket_rejected")
+            finish()
+            return
+        }
         UnifiedLog.event("magnet_location","companion_locator_created")
         setContent { Y115Theme(settings) { LocatorScreen() } }
         locate()
@@ -58,12 +70,13 @@ class MagnetFolderLocatorActivity: ComponentActivity() {
         lifecycleScope.launch {
             busy = true
             try {
-                val hash = intent.getStringExtra("hash").orEmpty()
-                val issuedAt = intent.getLongExtra("issued_at",0L)
+                val req=checkNotNull(request)
+                val hash=req.hash
+                val issuedAt=req.issuedAt
                 check(hash.matches(Regex("[0-9a-f]{40}")) && System.currentTimeMillis()-issuedAt in 0..120_000L) { "定位请求已过期，请重新点击115标记" }
                 check(withTimeoutOrNull(8000L) { AccountRuntime.awaitReady() } == true) { "Y115尚未登录或账号未准备好" }
                 val account = UserSessionManager.uid
-                val issued = intent.getStringExtra("issued_account").orEmpty()
+                val issued = req.account
                 check(account.isNotBlank() && UserSessionManager.cookie.isNotBlank()) { "请先登录Y115" }
                 check(issued.isEmpty() || issued == account) { "账号已变化，请重新点击115标记" }
                 val session = SessionGuard.capture(account)
@@ -78,12 +91,14 @@ class MagnetFolderLocatorActivity: ComponentActivity() {
                 check(store.index.enabled()) { "磁力索引联动已关闭" }
                 results = report.locations.filter { it.verified && DirectoryScope.validId(it.cid) && it.cid != "0" }.distinctBy { it.cid }
                 message = if(results.isEmpty()) "暂时无法核实对应文件夹。可能文件已删除、移动或仅保留下载历史。不会重新下载。" else "选择对应文件夹"
+                launchTicket?.let{MagnetFolderLaunchTicket.mark(it,if(results.isEmpty())"not_found" else "located")}
                 if(results.size==1) open(results.single())
                 UnifiedLog.event("magnet_location","companion_lookup",code=results.size)
             } catch(e:CancellationException) { throw e }
             catch(e:Exception) {
                 message = if(UserSessionManager.uid.isBlank() || UserSessionManager.cookie.isBlank()) "请先登录Y115，再重新点击115标记"
                     else "无法核实文件位置，请返回后重试或更新磁力索引。"
+                launchTicket?.let{MagnetFolderLaunchTicket.mark(it,"lookup_failed")}
                 UnifiedLog.event("magnet_location","companion_lookup_failed",error=e)
             } finally { busy=false }
         }
@@ -100,6 +115,7 @@ class MagnetFolderLocatorActivity: ComponentActivity() {
             startActivity(Intent(this,MainActivity::class.java).setAction(Intent.ACTION_VIEW)
                 .setData(Uri.parse("nap511://detail/jump?param="+location.cid))
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            launchTicket?.let{MagnetFolderLaunchTicket.mark(it,"directory_requested")}
             UnifiedLog.event("magnet_location","companion_directory_launch_requested")
             finish()
         } catch(e:Exception) {

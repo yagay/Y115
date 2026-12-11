@@ -19,30 +19,33 @@ import kotlinx.coroutines.withTimeoutOrNull
 class MagnetIndexProvider:ContentProvider(){
     override fun onCreate()=true
     override fun call(method:String,arg:String?,extras:Bundle?):Bundle? {
-        if(method!="locate_magnet_folder_v1")return super.call(method,arg,extras)
+        if(method !in setOf("locate_magnet_folder_v1","locate_magnet_folder_v3","locate_magnet_folder_status_v3"))return super.call(method,arg,extras)
         val ctx=checkNotNull(context)
         val caller=callingPackage
         val packages=ctx.packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
         if(caller !in setOf("com.yagay.yjavdb","com.yagay.yprojectjav") || caller !in packages)
             throw SecurityException("Unauthorized locator caller")
+        if(method=="locate_magnet_folder_status_v3"){
+            return Bundle().apply{putString("status",MagnetFolderLaunchTicket.status(arg.orEmpty(),caller.orEmpty()))}
+        }
         val hash=arg?.takeIf{it.matches(Regex("[0-9a-f]{40}"))}?:return Bundle().apply{putString("status","invalid")}
         val identity=Binder.clearCallingIdentity()
         try {
             if(!MagnetIndex.get(ctx).enabled())return Bundle().apply{putString("status","disabled")}
+            if(method=="locate_magnet_folder_v3"){
+                val ticket=MagnetFolderLaunchTicket.issue(hash,UserSessionManager.uid,caller.orEmpty())
+                UnifiedLog.event("magnet_location","companion_ticket_issued")
+                return Bundle().apply{putString("status","ready");putString("ticket",ticket);putInt("protocol",3)}
+            }
             // Grant only a one-shot immutable capability for the private locator screen.
             // No directory identifiers, account credentials or filenames leave Y115.
+            val legacyTicket=MagnetFolderLaunchTicket.issue(hash,UserSessionManager.uid,caller.orEmpty())
             val intent=Intent(ctx,MagnetFolderLocatorActivity::class.java)
                 .setData(Uri.parse("y115-internal://locate/"+java.util.UUID.randomUUID()))
-                .putExtra("hash",hash)
-                .putExtra("issued_account",UserSessionManager.uid)
-                .putExtra("issued_at",System.currentTimeMillis())
-            @Suppress("DEPRECATION")
-            val receipt = if(Build.VERSION.SDK_INT>=33) extras?.getParcelable("receipt",ResultReceiver::class.java)
-                else extras?.getParcelable<ResultReceiver>("receipt")
-            if(receipt!=null)intent.putExtra("receipt",receipt)
-            val pending=PendingIntent.getActivity(ctx,0,intent,PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
+                .putExtra("locator_ticket",legacyTicket)
+             val pending=PendingIntent.getActivity(ctx,0,intent,PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
             UnifiedLog.event("magnet_location","companion_launch_issued")
-            return Bundle().apply{putString("status","ready");putParcelable("launch",pending);putInt("protocol",2)}
+            return Bundle().apply{putString("status","ready");putParcelable("launch",pending);putInt("protocol",1)}
         }finally{Binder.restoreCallingIdentity(identity)}
     }
     override fun getType(uri:Uri)="vnd.android.cursor.dir/vnd.y115.magnet"
