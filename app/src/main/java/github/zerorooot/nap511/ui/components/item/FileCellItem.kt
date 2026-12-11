@@ -131,7 +131,6 @@ fun FileCellItem(
                     MenuItemAction.UNZIP_FILE -> itemActions.onUnzip.invoke(fileBean)
                     MenuItemAction.RENAME_FILE -> itemActions.onRename.invoke(fileBean)
                     MenuItemAction.CLASSIFY_FOLDER -> itemActions.onClassify(fileBean)
-                    MenuItemAction.CONVERT_BATCH -> itemActions.onConvert(fileBean)
                     MenuItemAction.MAGNET_INFO -> itemActions.onMagnetInfo(fileBean)
                     MenuItemAction.OFFLINE_CID -> itemActions.onSetOfflineCid.invoke(fileBean)
                     MenuItemAction.FILE_INFO -> itemActions.onFileInfo.invoke(fileBean)
@@ -154,7 +153,6 @@ fun FileCellItem(
                     isPinned = pinned,
                     isStar = isStar,
                     canClassify = itemActions.canClassify(fileBean),
-                    canConvert = itemActions.canConvert(fileBean),
                     onClick = dispatchMenuClick
                 )
             } else {
