@@ -5,7 +5,7 @@ import github.zerorooot.nap511.data.repository.FileRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
-data class MagnetDownloadLocation(val cid:String,val path:String,val status:String,val files:List<String>)
+data class MagnetDownloadLocation(val cid:String,val path:String,val status:String,val files:List<String>,val verified:Boolean=false)
 data class MagnetDownloadLocations(val locations:List<MagnetDownloadLocation>,val unverified:Int,
     val limited:Boolean,val historyDisabled:Boolean,val tasks:List<PreviewTaskState> = emptyList(),
     val historyQueryFailed:Boolean=false)
@@ -13,7 +13,7 @@ data class MagnetDownloadLocations(val locations:List<MagnetDownloadLocation>,va
 /** Read-only evidence lookup for confirmation. Never submit, move, delete or create cloud files. */
 class MagnetDownloadLocationLookup(private val repo:FileRepository,private val store:PreviewStore,
     private val previews:PreviewRepository){
-    suspend fun find(account:String,hash:String,historyPages:Int):MagnetDownloadLocations{
+    suspend fun find(account:String,hash:String,historyPages:Int,strictLocation:Boolean=false):MagnetDownloadLocations{
         require(hash.matches(Regex("[a-fA-F0-9]{40}")))
         val session=SessionGuard.capture(account)
         val locations=linkedMapOf<String,MagnetDownloadLocation>()
@@ -74,7 +74,9 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                 }
                 if(expected.isNotEmpty()&&files.size<expected.size)limited=true
                 if(files.size>5||page.count>page.fileBeanList.size||page.fileBeanList.any{it.fileId.isBlank()})limited=true
-                locations[cid]=MagnetDownloadLocation(cid,directoryPath,status,files.distinct().take(5))
+                val verified = if(expected.isNotEmpty()) files.isNotEmpty() else completed || record?.completedProof==true
+                if(!strictLocation || verified) locations[cid]=MagnetDownloadLocation(cid,directoryPath,status,files.distinct().take(5),verified)
+                else unverified++
             }catch(e:CancellationException){throw e}catch(e:Exception){
                 unverified++
                 UnifiedLog.event("magnet_location","directory_unverified",error=e)
@@ -87,6 +89,20 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                 }
             }
             for((cid,rows) in tracked.groupBy{it.folder})read(cid,expected=rows)
+            if(strictLocation){
+                // Repair only the missing exact identities, using file metadata and a scoped
+                // directory read; never scan unrelated roots or infer by filename.
+                val missing=tracked.filter{it.folder !in locations}.distinctBy{it.fileId to it.pickCode}.take(12)
+                for(row in missing){
+                    try{
+                        val info=repo.getFileInfo(row.fileId)
+                        session.requireValid()
+                        if(info.pickCode.isBlank()||info.pickCode!=row.pickCode)continue
+                        val parents=info.paths.map{it.fileId}.filter{DirectoryScope.validId(it)&&it!="0"&&it!=row.fileId}.takeLast(1)
+                        for(cid in parents)read(cid,expected=listOf(row))
+                    }catch(e:CancellationException){throw e}catch(e:Exception){unverified++}
+                }
+            }
             for(record in store.records(account).filter{it.hash.equals(hash,true)})read(record.cid,record=record)
             val roots=store.batchReceipts(account).map{it.root}.toSet()
             val cached=if(store.index.preferLocalHistory(account))store.index.cloudHistory(account,hash=hash,completedOnly=true)

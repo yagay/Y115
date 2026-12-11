@@ -68,6 +68,7 @@ class FileIntegrationModule(
             is DeepLinkAction.JumpDirectory -> {
                 FileCacheManager.remove(stateHolder.currentContentState.currentCid)
                 navigator.navigateTo(action.targetCid)
+                _navigationEvent.emit(NavEvent.NavigateToScreen(Route.MyFile))
             }
             // adb shell am start -W -a android.intent.action.VIEW -d "nap511://detail/copy?param=copy_test" github.zerorooot.nap511
             is DeepLinkAction.CopyText -> {
