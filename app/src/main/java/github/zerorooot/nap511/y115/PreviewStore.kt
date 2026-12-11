@@ -2,7 +2,6 @@ package github.zerorooot.nap511.y115
 
 import android.content.Context
 import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import java.util.concurrent.atomic.AtomicInteger
 
 data class PreviewRecord(val account: String, val key: String, val hash: String, val cid: String,
@@ -31,67 +30,52 @@ class PreviewStore(context: Context) {
     internal val index by lazy { MagnetIndex.get(app) }
     private val prefs = context.applicationContext.getSharedPreferences("y115_previews", 0)
     private val gson = Gson()
-    private fun read(): List<PreviewRecord> = try {
-        gson.fromJson<List<PreviewRecord>>(prefs.getString("records", "[]"),
-            object : TypeToken<List<PreviewRecord>>() {}.type) ?: emptyList()
-    } catch (_: Exception) { emptyList() }
-    fun records(account: String) = synchronized(lock) { read().filter { it.account == account }.sortedByDescending { it.touched } }
+    private val database=PreviewStateDatabase.get(app)
+    fun records(account:String)=synchronized(lock){database.records(account)}
     fun activeRecords(account:String)=records(account).filterNot{it.superseded}
     /** Keep former records for archive provenance; only replace the active download pointer. */
-    fun replaceActive(item:PreviewRecord)=synchronized(lock){
-        val list=read().filterNot{it.account==item.account&&it.cid==item.cid}.map{
-            if(it.account==item.account&&it.hash==item.hash)it.copy(superseded=true)else it
-        }+item.copy(superseded=false)
-        check(prefs.edit().putString("records",gson.toJson(list)).commit()){"历史记录替换失败"}
-    }
+    fun replaceActive(item:PreviewRecord)=synchronized(lock){database.replaceActive(item)}
     fun put(item: PreviewRecord) = synchronized(lock) {
-        val old=read()
-        val current=old.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}
+        val current=database.record(item.account,item.cid)?.takeIf{it.key==item.key}
         // A playback/refresh touch must never overwrite a verified cloud folder relocation.
         val merged=current?.let{item.copy(parent=it.parent,magnetName=it.magnetName?:item.magnetName,
             classificationVerified=it.classificationVerified&&(!item.observedLtx||it.observedLtx),pendingCategoryParent=it.pendingCategoryParent,observedLtx=it.observedLtx||item.observedLtx,
             submitted=it.submitted||item.submitted,superseded=it.superseded,freshDownload=it.freshDownload||item.freshDownload,completedProof=it.completedProof||item.completedProof,oldCleanupKeys=it.oldCleanupKeys)}?:item
-        val list = old.filterNot { it.account == item.account && it.cid == item.cid } + merged
-        check(prefs.edit().putString("records", gson.toJson(list)).commit()) { "临时目录记录保存失败" }
+        database.putRecord(merged)
     }
     fun rememberTaskName(item:PreviewRecord,name:String?):PreviewRecord=synchronized(lock){
-        val all=read()
-        val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:return@synchronized item
+        val current=database.record(item.account,item.cid)?.takeIf{it.key==item.key}?:return@synchronized item
         val valid=MagnetTitlePolicy.valid(item.hash,name)?:return@synchronized current
         if(current.magnetName==valid)return@synchronized current
         val updated=current.copy(magnetName=valid)
-        check(prefs.edit().putString("records",gson.toJson(all.map{if(it==current)updated else it})).commit()){"任务名称保存失败"}
+        database.putRecord(updated)
         updated
     }
     fun markCompleted(item:PreviewRecord)=synchronized(lock){
-        val all=read()
-        val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:return@synchronized
-        if(!current.completedProof)check(prefs.edit().putString("records",gson.toJson(all.map{if(it==current)it.copy(completedProof=true,submitted=true)else it})).commit()){"完成凭据保存失败"}
+        val current=database.record(item.account,item.cid)?.takeIf{it.key==item.key}?:return@synchronized
+        if(!current.completedProof)database.putRecord(current.copy(completedProof=true,submitted=true))
         runCatching{index.recordCompleted(current.account,listOf(current.hash))}.onFailure{UnifiedLog.event("magnet_index","completion_history_failed",error=it)}
     }
     /** Only remove consent targets from the persisted plan; stale UI touches cannot restore them. */
     fun finishOldCleanup(item:PreviewRecord,key:String)=synchronized(lock){
-        val all=read()
-        val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:return@synchronized
+        val current=database.record(item.account,item.cid)?.takeIf{it.key==item.key}?:return@synchronized
         val remaining=current.oldCleanupKeys.orEmpty().filterNot{it==key}
-        check(prefs.edit().putString("records",gson.toJson(all.map{if(it==current)it.copy(oldCleanupKeys=remaining)else it})).commit()){"旧文件清理记录保存失败"}
+        database.putRecord(current.copy(oldCleanupKeys=remaining))
     }
-    fun latest(item:PreviewRecord):PreviewRecord?=records(item.account).firstOrNull{it.key==item.key&&it.cid==item.cid}
+    fun latest(item:PreviewRecord):PreviewRecord?=synchronized(lock){database.record(item.account,item.cid)?.takeIf{it.key==item.key}}
     fun observeLtx(item:PreviewRecord)=synchronized(lock){
-        val all=read()
-        val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:return@synchronized
-        if(!current.observedLtx)check(prefs.edit().putString("records",gson.toJson(all.map{if(it==current)it.copy(observedLtx=true,classificationVerified=false)else it})).commit()){"分类证据保存失败"}
+        val current=database.record(item.account,item.cid)?.takeIf{it.key==item.key}?:return@synchronized
+        if(!current.observedLtx)database.putRecord(current.copy(observedLtx=true,classificationVerified=false))
     }
     fun categoryUpdate(item:PreviewRecord,parent:String,verified:Boolean,taskName:String?,pending:String?):PreviewRecord=synchronized(lock){
-        val all=read()
-        val current=all.firstOrNull{it.account==item.account&&it.key==item.key&&it.cid==item.cid}?:error("临时任务记录已不存在")
+        val current=database.record(item.account,item.cid)?.takeIf{it.key==item.key}?:error("临时任务记录已不存在")
         val updated=current.copy(parent=parent,classificationVerified=verified,pendingCategoryParent=pending,
             magnetName=MagnetTitlePolicy.valid(current.hash,taskName)?:current.magnetName,submitted=true)
-        check(prefs.edit().putString("records",gson.toJson(all.filterNot{it.account==item.account&&it.cid==item.cid}+updated)).commit()){"分类记录保存失败"}
+        database.putRecord(updated)
         updated
     }
     fun remove(item: PreviewRecord) = synchronized(lock) {
-        prefs.edit().putString("records", gson.toJson(read().filterNot { it.account == item.account && it.cid == item.cid })).commit()
+        database.removeRecord(item.account,item.cid)
         runCatching { index.invalidateSource(item.account,item.cid) }.onFailure { UnifiedLog.event("magnet_index","invalidate_failed",error=it) }
     }
     fun playedRoot(account:String):PlayedRoot?=synchronized(lock){
@@ -112,10 +96,7 @@ class PreviewStore(context: Context) {
     fun putCloudDirectory(account:String,parent:String,name:String,cid:String)=synchronized(lock){
         check(prefs.edit().putString("cloud_dir_${account}_${parent}_$name",cid).commit()){"云端目录记录保存失败"}
     }
-    fun pendingPlayed(account:String):List<PlayedPending> = synchronized(lock){
-        gson.fromJson<List<PlayedPending>>(prefs.getString("played_pending_$account","[]"),
-            object:TypeToken<List<PlayedPending>>(){}.type)?:emptyList()
-    }
+    fun pendingPlayed(account:String):List<PlayedPending> = synchronized(lock){database.pendingPlayed(account)}
     fun markPlayed(account:String,recordKey:String,fileId:String,pickCode:String)=synchronized(lock){
         SessionGuard.capture(account)
         if(!DirectoryScope.validId(fileId)||fileId=="0"||pickCode.isBlank()||
@@ -123,17 +104,14 @@ class PreviewStore(context: Context) {
         val pending=pendingPlayed(account)
         if(pending.any{it.fileId==fileId})return@synchronized true
         check(pending.size<5000){"已播放待归档记录已满"}
-        check(prefs.edit().putString("played_pending_$account",gson.toJson(pending+PlayedPending(recordKey,fileId,pickCode))).commit()){"无法保存已播放记录"}
+        database.addPlayed(account,PlayedPending(recordKey,fileId,pickCode))
         true
     }
     fun clearPlayed(account:String,ids:Set<String>)=synchronized(lock){
-        check(prefs.edit().putString("played_pending_$account",gson.toJson(pendingPlayed(account).filterNot{it.fileId in ids})).commit()){"无法更新归档记录"}
+        database.clearPlayed(account,ids)
     }
     // Separate from PreviewRecord: a batch root must never enter whole-folder archive or cleanup.
-    fun batchReceipts(account:String):List<BatchDownloadReceipt> = synchronized(lock){
-        gson.fromJson<List<BatchDownloadReceipt>>(prefs.getString("batch_receipts_"+account,"[]"),
-            object:TypeToken<List<BatchDownloadReceipt>>(){}.type)?:emptyList()
-    }
+    fun batchReceipts(account:String):List<BatchDownloadReceipt> = synchronized(lock){database.receipts(account)}
     /** A confirmed independent redownload supersedes routing, not historical batch provenance. */
     fun batchReceipt(account:String,hash:String):BatchDownloadReceipt?=synchronized(lock){
         val receipt=batchReceipts(account).lastOrNull{it.hash.equals(hash,true)}?:return@synchronized null
@@ -142,9 +120,7 @@ class PreviewStore(context: Context) {
         receipt.takeUnless{newer}
     }
     fun putBatchReceipts(account:String,receipts:List<BatchDownloadReceipt>)=synchronized(lock){
-        val old=batchReceipts(account)
-        val keys=receipts.map{it.hash to it.root}.toSet()
-        check(prefs.edit().putString("batch_receipts_"+account,gson.toJson(old.filterNot{(it.hash to it.root) in keys}+receipts)).commit()){"批量提交凭据保存失败"}
+        database.putReceipts(account,receipts)
     }
     fun bindBatchResource(account:String,receipt:BatchDownloadReceipt,id:String)=synchronized(lock){
         val all=batchReceipts(account)
