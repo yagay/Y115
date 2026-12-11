@@ -56,6 +56,10 @@ class MagnetIndexWorker @AssistedInject constructor(
             if(account.isBlank()||UserSessionManager.uid!=account||state.cookie.isBlank()){
                 return@withContext finish(MagnetIndexProgress(action+"失败",reason="请先登录115账号"),true)
             }
+            if(!manualRebuild&&!historyOnly&&!scopeOnly&&!latestHistory&&MagnetParsePriority.active(account)){
+                UnifiedLog.event("magnet_index","deferred_for_magnet_parse")
+                return@withContext Result.retry()
+            }
             val service=PreviewRepository(repo,PreviewStore(applicationContext)).apply{layout=state.cloudLayout()}
             index.markAttempted(account)
             val rootConfig=applicationContext.getSharedPreferences("y115_cloud_history_settings",0)

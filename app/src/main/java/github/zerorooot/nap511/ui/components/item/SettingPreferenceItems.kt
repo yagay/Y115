@@ -94,8 +94,14 @@ fun LazyListScope.downloadAria2PreferenceItems(
         checked=uiState.magnetCloudFirst,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST,it)}) }
     item { SwitchPreferenceItem(title="自动确认云下载",summary="开启后可跳过确认弹窗并消耗离线配额；按下方页数检查，查询异常时停止",
         checked=uiState.magnetAutoConfirm,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM,it)}) }
-    item { SwitchPreferenceItem(title="仅下载 LTX 磁力",summary="提交前检查已验证的种子名称与文件路径；无缓存时允许仅通过 DHT 获取元数据（不下载内容）。不含 LTX 或无法确认时跳过，不消耗云下载配额。",
+    item { SwitchPreferenceItem(title="仅下载 LTX 磁力",summary="提交前检查已验证的种子名称与文件路径；无缓存时允许仅通过 DHT 获取元数据（不下载内容）。确认不含 LTX 才跳过；无法确认则保留待验证任务，不消耗云下载配额。",
         checked=uiState.magnetLtxOnly,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_LTX_ONLY,it)}) }
+    item { EditTextPreferenceItem(title="DHT 单次解析超时",summary="当前 ${uiState.magnetDhtTimeout} 秒；共享会话最多并行3个元数据查询",
+        value=uiState.magnetDhtTimeout.toString(),label="15–60 秒",isNumber=true,
+        onValueSave={value->value.toIntOrNull()?.let{onSaveConfig(ConfigKeyUtil.Y115_DHT_TIMEOUT,github.zerorooot.nap511.y115.DhtMetadataPolicy.timeoutLimit(it))}}) }
+    item { EditTextPreferenceItem(title="DHT 自动重试次数",summary="当前 ${uiState.magnetDhtRetries} 次；仅在未取得元数据时重试，失败仍保留任务",
+        value=uiState.magnetDhtRetries.toString(),label="0–2 次",isNumber=true,
+        onValueSave={value->value.toIntOrNull()?.let{onSaveConfig(ConfigKeyUtil.Y115_DHT_RETRIES,github.zerorooot.nap511.y115.DhtMetadataPolicy.retryLimit(it))}}) }
     item {
         EditTextPreferenceItem(
             title="历史任务检查页数",

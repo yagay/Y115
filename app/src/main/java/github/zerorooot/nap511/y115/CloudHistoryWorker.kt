@@ -21,7 +21,7 @@ class CloudHistoryWorker @AssistedInject constructor(
         val account=inputData.getString("account").orEmpty()
         val prefs=applicationContext.getSharedPreferences("y115_cloud_history_settings",0)
         suspend fun allowed()=account.isNotBlank()&&prefs.getBoolean("auto_"+account,false)&&
-            UserSessionManager.uid==account&&!DirectoryRequestGuard.blocked()&&!TransferGuard.active(applicationContext,account)
+            UserSessionManager.uid==account&&!DirectoryRequestGuard.blocked()&&!MagnetParsePriority.active(account)&&!TransferGuard.active(applicationContext,account)
         if(!AccountRuntime.awaitReady()||!allowed())return@withContext Result.success()
         try{
             PreviewRepository(repo,PreviewStore(applicationContext)).syncCloudHistory(account,false,allowSync={allowed()})

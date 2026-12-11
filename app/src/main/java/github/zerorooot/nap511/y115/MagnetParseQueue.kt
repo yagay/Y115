@@ -264,10 +264,12 @@ class MagnetParseWorker @AssistedInject constructor(
         if(cfg.cookie.isBlank()||UserSessionManager.cookie.isBlank()){queue.pauseForLogin(account);return@withLock Result.success()}
         if(inputData.getBoolean("refresh_only",false)&&!queue.hasRefresh(account))return@withLock Result.success()
         val revision=UserSessionManager.revision.value
-        val readBatch=MagnetReadBatch(repo,account)
         val start=android.os.SystemClock.elapsedRealtime()
+        val parsing=!inputData.getBoolean("refresh_only",false)&&(queue.hasPending(account)||queue.hasWaitingLogin(account))
+        if(parsing)MagnetParsePriority.enter(account)
         try{
             AccountLoginGate.verify(auth,account)
+            val readBatch=MagnetReadBatch(repo,account)
             if(!inputData.getBoolean("refresh_only",false)){
                 queue.resumeLogin(account)
                 queue.reconcileLocalHistory(account)
@@ -445,7 +447,7 @@ class MagnetParseWorker @AssistedInject constructor(
                     Result.success()
                 }else Result.retry()
             }else{UnifiedLog.event("magnet_queue","worker_failed",error=e);Result.retry()}
-        }
+        }finally{if(parsing)MagnetParsePriority.leave(account)}
     }}
     private suspend fun managed(item:MagnetQueueItem,record:PreviewRecord,service:PreviewRepository):MagnetQueueItem{
         // Completion is historical proof, not proof that files still exist.
@@ -532,13 +534,16 @@ class MagnetParseWorker @AssistedInject constructor(
         }
         if(cfg.magnetLtxOnly){
             queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="对比本地磁力记录 / 验证 LTX"))
-            val decision=MagnetLtxGate.evaluate(applicationContext,repo,account,item.link)
+            var failure:String?=null
+            val decision=MagnetLtxGate.evaluate(applicationContext,repo,account,item.link,
+                policy=DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries),onUnavailable={failure=it})
             if(decision==LtxDecision.UNKNOWN){
                 try{AccountLoginGate.verify(auth,account,maxAgeMillis=15_000L)}
                 catch(e:CancellationException){throw e}catch(e:LoginRequiredException){throw e}
                 catch(e:Exception){UnifiedLog.event("magnet_ltx","login_check_unavailable",error=e)}
             }
-            if(decision!=LtxDecision.ALLOW)return item.copy(state=decision.blockedState(),detail=decision.message,actionReason=null)
+            if(decision!=LtxDecision.ALLOW)return item.copy(state=decision.blockedState(),
+                detail=if(decision==LtxDecision.UNKNOWN&&failure!=null)"待验证 LTX · "+failure+" · 点击重试" else decision.message,actionReason=null)
         }
         suspend fun submit():MagnetQueueItem{
             queue.update(account,item.copy(state=MagnetQueueState.RUNNING,detail="提交云下载"))

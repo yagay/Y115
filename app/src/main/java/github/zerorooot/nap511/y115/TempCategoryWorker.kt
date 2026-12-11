@@ -33,7 +33,7 @@ class TempCategoryWorker @AssistedInject constructor(
         suspend fun safe():Boolean{
             val current=settings.settingUiStateFlow.value
             return current.uid==account&&UserSessionManager.uid==account&&current.cloudLayout()==state.cloudLayout()&&
-                !DirectoryRequestGuard.blocked()&&!PreviewUse.busy()&&!TransferGuard.active(applicationContext,account)
+                !DirectoryRequestGuard.blocked()&&!PreviewUse.busy()&&!MagnetParsePriority.active(account)&&!TransferGuard.active(applicationContext,account)
         }
         if(!safe())return if(runAttemptCount<3)Result.retry()else Result.success()
         return try{withContext(DirectoryBudget(24)){

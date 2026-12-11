@@ -4,18 +4,12 @@ import android.content.Context
 import github.zerorooot.nap511.data.model.TorrentFileBean
 import github.zerorooot.nap511.data.network.client.UserSessionManager
 import github.zerorooot.nap511.data.repository.FileRepository
-import github.zerorooot.nap511.util.formatFileSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.libtorrent4j.SessionManager
-import org.libtorrent4j.SessionParams
-import org.libtorrent4j.SettingsPack
 import org.libtorrent4j.TorrentInfo
-import org.libtorrent4j.swig.settings_pack
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -34,55 +28,49 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
         session.requireValid()
         return value.copy(bytes=value.bytes.copyOf())
     }
-    suspend fun fetch(link:String):LocalMagnetMetadata = fetchLock.withLock {
+    suspend fun fetch(link:String,policy:DhtMetadataPolicy=DhtMetadataPolicy(),account:String=UserSessionManager.uid):LocalMagnetMetadata=withContext(Dispatchers.IO){
         val hash=MagnetIdentity.hash(link)
-        require(hash.isNotBlank()) { "暂仅支持有效的 BTIH 磁力" }
-        withContext(Dispatchers.IO) {
-            val account=UserSessionManager.uid
-            check(account.isNotBlank() && !AccountRuntime.switching.get()){"请先登录115"}
-            val key="$account:$hash"
-            cached(account,hash)?.let{return@withContext it}
-            val dir=File(context.cacheDir,"y115-dht-"+UUID.randomUUID())
-            check(dir.mkdirs()) { "无法创建临时解析目录" }
-            var manager:SessionManager?=null
-            try {
-                val pack=SettingsPack()
-                pack.setEnableDht(true)
-                pack.setEnableLsd(false)
-                pack.setMaxMetadataSize(4*1024*1024)
-                pack.setBoolean(settings_pack.bool_types.enable_upnp.swigValue(),false)
-                pack.setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(),false)
-                val session=SessionManager()
-                manager=session
-                session.start(SessionParams(pack))
-                // Hash only: do not forward arbitrary trackers, peers, display names or web seeds.
-                val data=runInterruptible { session.fetchMagnet("magnet:?xt=urn:btih:$hash",45,dir) }
-                    ?: error("45秒内未获得磁力元数据；可能没有在线节点，或网络限制DHT")
-                ensureActive()
-                require(data.size in 2..(5*1024*1024)) { "元数据大小异常" }
-                check(TorrentInfoHash.read(data)==hash) { "元数据与磁力不匹配" }
-                val torrent=TorrentInfo(data)
-                check(torrent.isValid && torrent.numFiles() in 1..5000 && torrent.totalSize()>=0) { "种子清单无效或超过5000项" }
-                check(UserSessionManager.uid==account && !AccountRuntime.switching.get()){"账号已切换"}
-                // The info hash was checked against the exact metadata before reading file paths.
-                val names=buildList{
-                    add(torrent.name())
-                    val files=torrent.files()
-                    for(i in 0 until torrent.numFiles())add(files.filePath(i))
-                }
-                runCatching{
-                    SessionGuard.capture(account).requireValid()
-                    MagnetIndex.get(context).recordResolvedMetadata(account,hash,MagnetLtxGate.matches(names))
-                }.onFailure{UnifiedLog.event("magnet_index","ltx_metadata_failed",error=it)}
-                LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize(),torrent.name(),MagnetLtxGate.matches(names)).also {
-                    metadataCache.put(key,it.copy(bytes=it.bytes.copyOf()))
-                }
-            } catch(e:LinkageError) {
-                throw IllegalStateException("DHT原生库不可用，请使用已有种子或云下载")
-            } finally {
-                try { manager?.stop() } catch(_:Exception) { } catch(_:LinkageError) { }
-                dir.deleteRecursively()
+        require(hash.isNotBlank()){"暂仅支持有效的 BTIH 磁力"}
+        val guard=SessionGuard.capture(account)
+        // Same hash never enters the native engine twice concurrently. Other hashes can proceed.
+        val hashLock=hashLocks[(hash.hashCode() and Int.MAX_VALUE)%hashLocks.size]
+        hashLock.withLock{
+            guard.requireValid()
+            cached(account,hash)?.let{
+                UnifiedLog.event("magnet_dht","metadata_cache_hit")
+                return@withLock it
             }
+            val key="$account:$hash"
+            val dir=File(context.cacheDir,"y115-dht-"+UUID.randomUUID())
+            if(!dir.mkdirs())throw DhtMetadataException(DhtFailureReason.TEMP_DIRECTORY)
+            val start=android.os.SystemClock.elapsedRealtime()
+            try{
+                val data=DhtMetadataEngine.fetch(hash,dir,policy)
+                ensureActive()
+                val metadata=try{
+                    check(data.size in 2..(5*1024*1024)&&TorrentInfoHash.read(data)==hash)
+                    val torrent=TorrentInfo(data)
+                    check(torrent.isValid&&torrent.numFiles() in 1..5000&&torrent.totalSize()>=0)
+                    val names=buildList{
+                        add(torrent.name())
+                        val files=torrent.files()
+                        for(i in 0 until torrent.numFiles())add(files.filePath(i))
+                    }
+                    LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize(),torrent.name(),MagnetLtxGate.matches(names))
+                }catch(e:LinkageError){
+                    throw DhtMetadataException(DhtFailureReason.NATIVE_UNAVAILABLE)
+                }catch(e:Exception){
+                    throw DhtMetadataException(DhtFailureReason.INVALID_METADATA)
+                }
+                // Transport is credential-free, but account-specific evidence must not cross a login change.
+                guard.requireValid()
+                metadataCache.put(key,metadata.copy(bytes=metadata.bytes.copyOf()))
+                UnifiedLog.event("magnet_dht","metadata_verified",code=metadata.files,elapsed=android.os.SystemClock.elapsedRealtime()-start)
+                metadata
+            }catch(e:DhtMetadataException){
+                UnifiedLog.event("magnet_dht","failed_"+e.reason.name.lowercase(),elapsed=android.os.SystemClock.elapsedRealtime()-start)
+                throw e
+            }finally{dir.deleteRecursively()}
         }
     }
     suspend fun uploadAndResolve(metadata:LocalMagnetMetadata,account:String,dest:String):TorrentFileBean {
@@ -108,8 +96,8 @@ class MagnetMetadataResolver(private val context:Context,private val repo:FileRe
         } finally { withContext(Dispatchers.IO){file.delete()} }
     }
     companion object {
-        private val fetchLock=Mutex()
-        // Maximum four verified seeds, up to 5 MiB each, no disk persistence.
-        private val metadataCache=ExpiringCache<String,LocalMagnetMetadata>(4,15*60*1000L,android.os.SystemClock::elapsedRealtime)
+        private val hashLocks=Array(64){Mutex()}
+        // Maximum eight verified seeds, up to 5 MiB each; account-scoped, memory only.
+        private val metadataCache=ExpiringCache<String,LocalMagnetMetadata>(8,30*60*1000L,android.os.SystemClock::elapsedRealtime)
     }
 }

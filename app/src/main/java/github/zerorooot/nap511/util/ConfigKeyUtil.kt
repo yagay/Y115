@@ -76,6 +76,8 @@ class ConfigKeyUtil {
         const val Y115_REDOWNLOAD_DUPLICATE_CHECK = "y115RedownloadDuplicateCheck"
         const val Y115_REDOWNLOAD_HISTORY_PAGES = "y115RedownloadHistoryPages"
         const val Y115_MAGNET_PARALLEL = "y115MagnetParallel"
+        const val Y115_DHT_TIMEOUT = "y115DhtTimeout"
+        const val Y115_DHT_RETRIES = "y115DhtRetries"
         const val Y115_MAGNET_BATCH = "y115MagnetBatch"
         const val Y115_MAGNET_BATCH_SIZE = "y115MagnetBatchSize"
         const val Y115_DIR_ROOT = "magnetRootName"

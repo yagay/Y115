@@ -33,7 +33,8 @@ object MagnetLtxGate {
         return null
     }
 
-    suspend fun evaluate(context:Context,repo:FileRepository,account:String,link:String,seed:TorrentFileBean?=null):LtxDecision=withContext(Dispatchers.IO){
+    suspend fun evaluate(context:Context,repo:FileRepository,account:String,link:String,seed:TorrentFileBean?=null,
+        policy:DhtMetadataPolicy=DhtMetadataPolicy(),onUnavailable:(String)->Unit={}):LtxDecision=withContext(Dispatchers.IO){
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(link)
         require(hash.isNotBlank()){"无效磁力"}
@@ -57,7 +58,7 @@ object MagnetLtxGate {
                 return decision
             }
             // The user explicitly enables metadata-only DHT through the setting description.
-            val metadata=MagnetMetadataResolver(context,repo).fetch(link)
+            val metadata=MagnetMetadataResolver(context,repo).fetch(link,policy,account)
             session.requireValid()
             index.recordResolvedMetadata(account,hash,metadata.hasLtx)
             return if(metadata.hasLtx)LtxDecision.ALLOW else LtxDecision.NON_LTX
@@ -66,6 +67,7 @@ object MagnetLtxGate {
             if(AccountLoginGate.isRejection(e))throw LoginRequiredException()
             session.requireValid()
             UnifiedLog.event("magnet_ltx","metadata_unavailable",error=e)
+            onUnavailable(if(e is DhtMetadataException)e.reason.description else "暂时无法验证种子元数据")
             LtxDecision.UNKNOWN
         }
         session.requireValid()

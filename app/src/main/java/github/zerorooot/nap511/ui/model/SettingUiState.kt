@@ -63,6 +63,8 @@ data class SettingUiState(
     @SerializedName(ConfigKeyUtil.Y115_REDOWNLOAD_DUPLICATE_CHECK) val redownloadDuplicateCheck:Boolean=false,
     @SerializedName(ConfigKeyUtil.Y115_REDOWNLOAD_HISTORY_PAGES) val redownloadHistoryPages:Int=0,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_PARALLEL) val magnetParallel:Int=3,
+    @SerializedName(ConfigKeyUtil.Y115_DHT_TIMEOUT) val magnetDhtTimeout:Int=60,
+    @SerializedName(ConfigKeyUtil.Y115_DHT_RETRIES) val magnetDhtRetries:Int=1,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_BATCH) val magnetBatch:Boolean=true,
     @SerializedName(ConfigKeyUtil.Y115_MAGNET_BATCH_SIZE) val magnetBatchSize:Int=10,
     @SerializedName(ConfigKeyUtil.Y115_DIR_ROOT) val magnetRootName:String="Y115",

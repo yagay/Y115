@@ -598,10 +598,13 @@ class MagnetActivity : ComponentActivity() {
     }
     private fun fetchMetadata(link:String) = runTask {
         check(account.isNotBlank() && UserSessionManager.uid==account) { "请先登录115" }
+        val uid=account
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         metadataBusy=true
         message="DHT解析中：只获取种子元数据，不提交115离线任务"
+        MagnetParsePriority.enter(uid)
         try {
-            localMetadata=MagnetMetadataResolver(this@MagnetActivity,repo).fetch(link)
+            localMetadata=MagnetMetadataResolver(this@MagnetActivity,repo).fetch(link,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries),uid)
             updateQueueName(MagnetIdentity.hash(link),seedName=localMetadata?.name)
             message="已验证磁力元数据，等待确认上传种子"
             DiagnosticReport.event(this@MagnetActivity,"magnet","dht_hit")
@@ -609,7 +612,7 @@ class MagnetActivity : ComponentActivity() {
         catch(e:Exception) {
             message=e.message ?: "DHT解析失败"
             DiagnosticReport.event(this@MagnetActivity,"magnet","dht_failed")
-        } finally {metadataBusy=false}
+        } finally {metadataBusy=false;MagnetParsePriority.leave(uid)}
     }
     private fun uploadMetadata(metadata:LocalMagnetMetadata) = runTask {
         localMetadata=null
@@ -709,9 +712,13 @@ class MagnetActivity : ComponentActivity() {
         if(!enabled)return true
         message="正在对比本地磁力记录 / 验证 LTX"
         val revision=UserSessionManager.revision.value
+        val uid=account
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        var failure:String?=null
+        MagnetParsePriority.enter(uid)
         val decision=try{
             AccountLoginGate.verify(auth,account)
-            MagnetLtxGate.evaluate(this,repo,account,link,seed).also{
+            MagnetLtxGate.evaluate(this,repo,uid,link,seed,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries),onUnavailable={failure=it}).also{
                 if(it==LtxDecision.UNKNOWN)AccountLoginGate.verify(auth,account,maxAgeMillis=15_000L)
             }
         }catch(e:CancellationException){throw e}catch(e:Exception){
@@ -725,15 +732,16 @@ class MagnetActivity : ComponentActivity() {
             }
             UnifiedLog.event("magnet_ltx","manual_verification_unavailable",error=e)
             LtxDecision.UNKNOWN
-        }
+        }finally{MagnetParsePriority.leave(uid)}
         if(decision==LtxDecision.ALLOW)return true
+        val decisionDetail=if(decision==LtxDecision.UNKNOWN&&failure!=null)"待验证 LTX · "+failure+" · 点击重试" else decision.message
         val hash=MagnetIdentity.hash(link)
         parseQueue.findHash(account,hash)?.takeIf{it.hash==hash&&!it.waitingCloud&&!it.pending}?.let{item->
-            parseQueue.update(account,item.copy(state=decision.blockedState(),detail=decision.message,actionReason=null),expected=item)
+            parseQueue.update(account,item.copy(state=decision.blockedState(),detail=decisionDetail,actionReason=null),expected=item)
             refreshQueueView()
         }
         unresolvedLink=null;retryLink=link.takeIf{decision==LtxDecision.UNKNOWN};confirmCloud=null;confirmRetry=null;cachedTorrent=null;localMetadata=null
-        message=decision.message
+        message=decisionDetail
         return false
     }
     private suspend fun runDirectCloud(link:String){
@@ -1418,7 +1426,7 @@ class MagnetActivity : ComponentActivity() {
             dismissButton={TextButton(onClick={confirmCloud=null}){Text("取消")}})}
         dhtConsentLink?.let { link ->
             AlertDialog(onDismissRequest={dhtConsentLink=null},title={Text("连接BT网络解析磁力？")},
-                text={Text("会连接DHT及对等节点，你的公网IP可能被其他节点看到。只获取元数据，不下载媒体、不提交115离线任务。最多等待45秒。仅使用你有权访问的资源。")},
+                text={Text("会连接DHT及对等节点，你的公网IP可能被其他节点看到。只获取元数据，不下载媒体、不提交115离线任务。每次等待时间及重试次数由设置控制。仅使用你有权访问的资源。")},
                 confirmButton={TextButton(onClick={dhtConsentLink=null;fetchMetadata(link)}){Text("开始解析")}},
                 dismissButton={TextButton(onClick={dhtConsentLink=null}){Text("取消")}})
         }
