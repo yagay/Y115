@@ -4,6 +4,8 @@ import android.content.ContentProvider
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
+import android.os.Build
+import android.os.ResultReceiver
 import android.content.ContentValues
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -34,8 +36,13 @@ class MagnetIndexProvider:ContentProvider(){
                 .putExtra("hash",hash)
                 .putExtra("issued_account",UserSessionManager.uid)
                 .putExtra("issued_at",System.currentTimeMillis())
+            @Suppress("DEPRECATION")
+            val receipt = if(Build.VERSION.SDK_INT>=33) extras?.getParcelable("receipt",ResultReceiver::class.java)
+                else extras?.getParcelable<ResultReceiver>("receipt")
+            if(receipt!=null)intent.putExtra("receipt",receipt)
             val pending=PendingIntent.getActivity(ctx,0,intent,PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
-            return Bundle().apply{putString("status","ready");putParcelable("launch",pending)}
+            UnifiedLog.event("magnet_location","companion_launch_issued")
+            return Bundle().apply{putString("status","ready");putParcelable("launch",pending);putInt("protocol",2)}
         }finally{Binder.restoreCallingIdentity(identity)}
     }
     override fun getType(uri:Uri)="vnd.android.cursor.dir/vnd.y115.magnet"

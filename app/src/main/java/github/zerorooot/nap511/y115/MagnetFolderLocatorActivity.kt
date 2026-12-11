@@ -3,6 +3,8 @@ package github.zerorooot.nap511.y115
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.os.ResultReceiver
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -30,9 +32,24 @@ class MagnetFolderLocatorActivity: ComponentActivity() {
     private var message by mutableStateOf("正在核实文件位置…")
     private var results by mutableStateOf(emptyList<MagnetDownloadLocation>())
     private var guard: SessionGuard? = null
+    private var acknowledged = false
+    @Suppress("DEPRECATION")
+    private fun receipt(): ResultReceiver? = if(Build.VERSION.SDK_INT>=33)
+        intent.getParcelableExtra("receipt",ResultReceiver::class.java)
+        else intent.getParcelableExtra<ResultReceiver>("receipt")
+
+    override fun onResume() {
+        super.onResume()
+        if(!acknowledged){
+            acknowledged=true
+            UnifiedLog.event("magnet_location","companion_locator_resumed")
+            runCatching{receipt()?.send(1,null)}
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UnifiedLog.event("magnet_location","companion_locator_created")
         setContent { Y115Theme(settings) { LocatorScreen() } }
         locate()
     }
@@ -61,8 +78,7 @@ class MagnetFolderLocatorActivity: ComponentActivity() {
                 check(store.index.enabled()) { "磁力索引联动已关闭" }
                 results = report.locations.filter { it.verified && DirectoryScope.validId(it.cid) && it.cid != "0" }.distinctBy { it.cid }
                 message = if(results.isEmpty()) "暂时无法核实对应文件夹。可能文件已删除、移动或仅保留下载历史。不会重新下载。" else "选择对应文件夹"
-                if(results.size==1 && !report.limited && report.unverified==0) open(results.single())
-                else if(results.size==1) open(results.single())
+                if(results.size==1) open(results.single())
                 UnifiedLog.event("magnet_location","companion_lookup",code=results.size)
             } catch(e:CancellationException) { throw e }
             catch(e:Exception) {
@@ -80,10 +96,16 @@ class MagnetFolderLocatorActivity: ComponentActivity() {
             return
         }
         if(!location.verified || !DirectoryScope.validId(location.cid) || location.cid=="0")return
-        startActivity(Intent(this,MainActivity::class.java).setAction(Intent.ACTION_VIEW)
-            .setData(Uri.parse("nap511://detail/jump?param="+location.cid))
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-        finish()
+        try {
+            startActivity(Intent(this,MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+                .setData(Uri.parse("nap511://detail/jump?param="+location.cid))
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            UnifiedLog.event("magnet_location","companion_directory_launch_requested")
+            finish()
+        } catch(e:Exception) {
+            message="无法打开文件目录，请重试"
+            UnifiedLog.event("magnet_location","companion_directory_launch_failed",error=e)
+        }
     }
 
     @Composable private fun LocatorScreen(){
