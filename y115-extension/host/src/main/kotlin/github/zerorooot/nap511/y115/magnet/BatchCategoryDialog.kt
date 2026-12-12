@@ -50,51 +50,11 @@ internal fun BatchCategoryDialog(
     fun start(){
         if(running||finished)return
         if(!currentCheck()){notice="账号或当前目录已变化，请返回重新选择";return}
-        running=true
-        val selected=target
-        scope.launch{
-            try{
-                val session=SessionGuard.capture(request.account)
-                val service=PreviewRepository(repository,PreviewStore(context)).apply{layout=request.layout}
-                suspend fun safe():Boolean=withContext(Dispatchers.Main.immediate){
-                    currentCheck()&&session.valid()&&!PreviewUse.busy()&&!TransferGuard.active(context,request.account)&&!DirectoryRequestGuard.blocked()
-                }
-                for(batch in folders.chunked(10)){
-                    if(stop)break
-                    for(bean in batch){
-                        if(stop)break
-                        if(!safe()){notice="账号、目录、播放、传输或接口状态已变化，剩余任务暂停";stop=true;break}
-                        current=bean.name
-                        try{
-                            val result=withContext(Dispatchers.IO+DirectoryBudget(30)){
-                                service.classifySelectedFolder(request.account,bean.categoryId,bean.name,selected.category,
-                                    expectedParent=request.parentCid,allowMove={safe()})
-                            }
-                            results.add(CategoryResult(bean.categoryId,bean.name,if(result.skipped!=null)CategoryStatus.SKIPPED else CategoryStatus.SUCCESS,result.message))
-                        }catch(e:CancellationException){throw e}
-                        catch(e:Exception){
-                            val reason=e.message?.take(180)?:LogSafety.errorType(e)
-                            results.add(CategoryResult(bean.categoryId,bean.name,CategoryStatus.FAILED,reason))
-                            if(DirectoryRequestGuard.stop(e)||AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred||!safe()){
-                                notice="接口限流、登录或操作条件变化，剩余任务暂停"
-                                stop=true
-                                break
-                            }
-                        }
-                        if(!stop)delay(250)
-                    }
-                    if(!stop&&results.size<folders.size)delay(750)
-                }
-                if(stop&&notice.isBlank())notice="已停止，未处理文件夹保留原位"
-            }catch(e:CancellationException){throw e}
-            catch(e:Exception){notice=e.message?.take(180)?:"无法开始分类"}
-            finally{
-                running=false
-                finished=true
-                current=""
-                finishedCallback()
-            }
-        }
+        try{
+            CategoryBackgroundStore(context).submit(request,target.category)
+            finishedCallback()
+            onDismiss()
+        }catch(e:Exception){notice=e.message?.take(180)?:"无法登记后台任务"}
     }
     AlertDialog(
         onDismissRequest={if(!running)onDismiss()},
@@ -139,9 +99,37 @@ internal fun BatchCategoryDialog(
             when{
                 running->TextButton(enabled=!stop,onClick={stop=true}){Text("停止剩余任务")}
                 finished->TextButton(onClick=onDismiss){Text("关闭")}
-                else->TextButton(onClick={start()}){Text("确认分类")}
+                else->TextButton(onClick={start()}){Text("后台执行")}
             }
         },
         dismissButton={if(!running&&!finished)TextButton(onClick=onDismiss){Text("取消")}}
     )
+}
+
+@Composable
+internal fun CategoryBackgroundPanel(account:String){
+    val context=LocalContext.current.applicationContext
+    val tasks=remember(context){CategoryBackgroundStore(context)}
+    var task by remember(account){mutableStateOf(tasks.read(account))}
+    var expanded by remember(account){mutableStateOf(false)}
+    LaunchedEffect(account){
+        while(true){task=tasks.read(account);delay(1000)}
+    }
+    val value=task?:return
+    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Text("后台分类任务 · "+value.state,style=MaterialTheme.typography.titleSmall)
+        LinearProgressIndicator(progress={value.results.size.toFloat()/value.folders.size.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
+        Text("已处理 ${value.results.size}/${value.folders.size} · 成功 ${value.results.count{it.state=="成功"}} · 跳过 ${value.results.count{it.state=="跳过"}} · 失败 ${value.results.count{it.state=="失败"}}")
+        if(value.current.isNotBlank())Text("当前："+value.current)
+        if(value.notice.isNotBlank())Text(value.notice)
+        Row{
+            if(value.state in listOf("运行","等待"))TextButton(onClick={tasks.pause(account);task=tasks.read(account)}){Text("暂停")}
+            if(value.state=="暂停")TextButton(onClick={tasks.resume(account);task=tasks.read(account)}){Text("继续")}
+            if(value.state !in listOf("完成","取消"))TextButton(onClick={tasks.cancel(account);task=tasks.read(account)}){Text("取消剩余")}
+            TextButton(onClick={expanded=!expanded}){Text(if(expanded)"收起"else "详情")}
+        }
+        if(expanded)LazyColumn(Modifier.heightIn(max=220.dp)){
+            items(value.results,key={it.cid}){row->Text(row.name+" · "+row.state+" · "+row.message,style=MaterialTheme.typography.bodySmall);HorizontalDivider()}
+        }
+    }
 }
