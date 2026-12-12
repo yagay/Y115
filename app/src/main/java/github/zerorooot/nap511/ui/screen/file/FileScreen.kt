@@ -451,13 +451,13 @@ fun FileScreen(
         scope.launch{
             try{
                 val service=PreviewRepository(fileViewModel.fileRepository,PreviewStore(context)).apply{layout=cfg.cloudLayout()}
-                val result="已分类到 "+service.classifySelectedFolder(cfg.uid,bean.categoryId,bean.name,category,allowMove={
+                val result=service.classifySelectedFolder(cfg.uid,bean.categoryId,bean.name,category,allowMove={
                     fileViewModel.settingUiStateFlow.value.let{it.uid==cfg.uid&&it.cloudLayout()==cfg.cloudLayout()}&&
                         !TransferGuard.active(context,cfg.uid)&&!DirectoryRequestGuard.blocked()
                 })
-                toastProvider.showToast(result)
+                toastProvider.showToast(result.message)
                 categoryFolder=null
-                refresh(true)
+                if(result.moved)refresh(true)
             }catch(e:CancellationException){throw e}
             catch(e:Exception){
                 categoryMessage=e.message?:"分类失败"
@@ -472,11 +472,11 @@ fun FileScreen(
             text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(bean.name)
                 Text("当前目录："+(currentName?:"待核实"),style=MaterialTheme.typography.bodySmall)
-                Text("手动选择会移动整个任务文件夹并保存分类决定，之后自动分类不会覆盖。")
+                Text("自动分类只移动有 LTX 证据的文件夹。手动选择会移动整个任务文件夹并保存决定，之后自动分类不会覆盖。")
                 listOf("手动纠正为 LTX" to TempCategoryPolicy.LTX,"手动纠正为其他" to TempCategoryPolicy.OTHER).forEach{(label,category)->
                     OutlinedButton(enabled=!categoryBusy,onClick={classifyFolder(bean,category)},modifier=Modifier.fillMaxWidth()){Text(label)}
                 }
-                TextButton(enabled=!categoryBusy,onClick={classifyFolder(bean)}){Text("按证据自动分类")}
+                TextButton(enabled=!categoryBusy,onClick={classifyFolder(bean)}){Text("自动分类（仅 LTX）")}
                 if(categoryBusy){LinearProgressIndicator(Modifier.fillMaxWidth());Text("正在核实及移动…")}
                 if(categoryMessage.isNotBlank())Text(categoryMessage,color=MaterialTheme.colorScheme.error)
             }},confirmButton={TextButton(enabled=!categoryBusy,onClick={categoryFolder=null}){Text("关闭")}})

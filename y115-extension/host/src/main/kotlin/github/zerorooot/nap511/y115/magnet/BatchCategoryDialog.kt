@@ -25,9 +25,10 @@ internal data class BatchCategoryRequest(
 private enum class BatchCategoryTarget(val label:String,val category:String?){
     LTX("移动到 LTX",TempCategoryPolicy.LTX),
     OTHER("移动到其他",TempCategoryPolicy.OTHER),
-    AUTO("按证据自动分类",null)
+    AUTO("自动分类（仅 LTX）",null)
 }
-private data class CategoryResult(val cid:String,val name:String,val success:Boolean,val message:String)
+private enum class CategoryStatus{SUCCESS,SKIPPED,FAILED}
+private data class CategoryResult(val cid:String,val name:String,val status:CategoryStatus,val message:String)
 
 @Composable
 internal fun BatchCategoryDialog(
@@ -65,15 +66,15 @@ internal fun BatchCategoryDialog(
                         if(!safe()){notice="账号、目录、播放、传输或接口状态已变化，剩余任务暂停";stop=true;break}
                         current=bean.name
                         try{
-                            val category=withContext(Dispatchers.IO+DirectoryBudget(30)){
+                            val result=withContext(Dispatchers.IO+DirectoryBudget(30)){
                                 service.classifySelectedFolder(request.account,bean.categoryId,bean.name,selected.category,
                                     expectedParent=request.parentCid,allowMove={safe()})
                             }
-                            results.add(CategoryResult(bean.categoryId,bean.name,true,"已分类到 "+category))
+                            results.add(CategoryResult(bean.categoryId,bean.name,if(result.skipped!=null)CategoryStatus.SKIPPED else CategoryStatus.SUCCESS,result.message))
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){
                             val reason=e.message?.take(180)?:LogSafety.errorType(e)
-                            results.add(CategoryResult(bean.categoryId,bean.name,false,reason))
+                            results.add(CategoryResult(bean.categoryId,bean.name,CategoryStatus.FAILED,reason))
                             if(DirectoryRequestGuard.stop(e)||AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred||!safe()){
                                 notice="接口限流、登录或操作条件变化，剩余任务暂停"
                                 stop=true
@@ -109,7 +110,7 @@ internal fun BatchCategoryDialog(
                             Text(choice.label)
                         }
                     }
-                    Text(if(target==BatchCategoryTarget.AUTO)"仅依据已有磁力及文件证据判断，不确定的保留原位。"
+                    Text(if(target==BatchCategoryTarget.AUTO)"仅移动确认有 LTX 证据的文件夹；非 LTX、待确认及手动分类的文件夹均保留原位。"
                         else "确认后移动整个任务文件夹，并记录手动分类决定；不会重新下载或删除文件。",
                         style=MaterialTheme.typography.bodySmall)
                     LazyColumn(Modifier.heightIn(max=150.dp)){
@@ -117,14 +118,16 @@ internal fun BatchCategoryDialog(
                     }
                 }else{
                     LinearProgressIndicator(progress={results.size.toFloat()/folders.size.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
-                    val success=results.count{it.success}
-                    Text("已处理 ${results.size}/${folders.size} · 成功 $success · 失败 ${results.size-success} · 未处理 ${folders.size-results.size}")
+                    val success=results.count{it.status==CategoryStatus.SUCCESS}
+                    val skipped=results.count{it.status==CategoryStatus.SKIPPED}
+                    val failed=results.count{it.status==CategoryStatus.FAILED}
+                    Text("已处理 ${results.size}/${folders.size} · 成功 $success · 跳过 $skipped · 失败 $failed · 未处理 ${folders.size-results.size}")
                     if(current.isNotBlank())Text("正在处理：$current",style=MaterialTheme.typography.bodySmall)
                     if(stop&&running)Text("正在等待当前目录核实完成…",style=MaterialTheme.typography.bodySmall)
                     LazyColumn(Modifier.heightIn(max=210.dp)){
                         items(results,key={it.cid}){result->
                             Text(result.name,style=MaterialTheme.typography.bodyMedium)
-                            Text(result.message,style=MaterialTheme.typography.bodySmall,color=if(result.success)MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                            Text(result.message,style=MaterialTheme.typography.bodySmall,color=if(result.status==CategoryStatus.FAILED)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                             HorizontalDivider()
                         }
                     }

@@ -17,6 +17,7 @@ class HistoryCategoryPolicyTest{
         assertTrue(HistoryCategoryPolicy.positive(record,null,true))
         assertTrue(HistoryCategoryPolicy.positive(record,OfflineTask(name="x-ltx"),false))
         assertEquals("LTX",HistoryCategoryPolicy.target(false,true))
-        assertEquals("其他",HistoryCategoryPolicy.target(false,false))
+        assertNull(HistoryCategoryPolicy.target(false,false))
+        assertEquals("LTX",HistoryCategoryPolicy.target(true,false))
     }
 }

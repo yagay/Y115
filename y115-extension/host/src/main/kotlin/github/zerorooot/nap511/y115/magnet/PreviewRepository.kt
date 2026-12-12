@@ -462,11 +462,11 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val temp=page.path.firstOrNull{entry->entry.name==layout.temp&&page.path.any{root->root.cid==entry.pid&&root.name==layout.root&&root.pid=="0"}}?:return@withLock current
         if(actual!=temp.cid&&page.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return@withLock current
         val names=page.fileBeanList.map{it.name}+scan?.files.orEmpty().map{it.path}
-        val complete=scan?.truncated==false||(page.count>0&&page.count<=page.fileBeanList.size&&page.fileBeanList.none{it.fileId.isBlank()})
         val positive=HistoryCategoryPolicy.positive(current,task,current.hash in store.index.ltxHashes(current.account))||names.any{it.contains("LTX",true)}
         if(positive)store.index.recordLtx(current.account,current.hash,listOf(task.name)+names+listOfNotNull(current.magnetName))
-        val category=store.manualCategory(current.account,current.cid,current.hash)?:if(positive)TempCategoryPolicy.LTX else TempCategoryPolicy.completedCategory(task.name,names,complete)
-            ?:return@withLock current
+        val manual=store.manualCategory(current.account,current.cid,current.hash)
+        if(manual!=null||!positive)return@withLock current
+        val category=TempCategoryPolicy.LTX
         val target=cloud.tempCategory(current.account,layout,category)
         session.requireValid()
         if(!allowMove()||PreviewUse.videoBusy())return@withLock current
@@ -524,7 +524,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return store.reverseMagnets(account,id,isFolder,pickCode)
     }
     /** Explicit single-folder operation. No history lookup or sibling directory traversal. */
-    suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,expectedParent:String?=null,allowMove:suspend ()->Boolean={true}):String=submitLock.withLock{
+    suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,expectedParent:String?=null,allowMove:suspend ()->Boolean={true}):FolderCategoryResult=submitLock.withLock{
         require(DirectoryScope.validId(cid)&&cid!="0"&&name !in TempCategoryPolicy.categories)
         val session=SessionGuard.capture(account)
         layout.validate()
@@ -543,25 +543,32 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val reverse=store.reverseMagnets(account,cid,true)
         check(reverse.size<=1){"该文件夹关联多个磁力，不能整体自动分类"}
         val match=reverse.singleOrNull()
-        val selected=category?:store.manualCategory(account,cid,match?.hash?:record?.hash)?:run{
+        val selected=if(category!=null)category else {
+            val manual=store.manualCategory(account,cid,match?.hash?:record?.hash)
+            val alreadyLtx=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX}
+            // Return before target resolution or move; no category directory is created for skipped items.
+            val initialSkip=TempCategoryPolicy.automaticSkip(manual,alreadyLtx,true)
+            if(initialSkip!=null)return@withLock FolderCategoryResult(skipped=initialSkip)
             val hash=match?.hash?:record?.hash.orEmpty()
             val title=match?.name?:record?.magnetName?.let{MagnetTitlePolicy.valid(hash,it)}
-            val localPositive=match?.category==TempCategoryPolicy.LTX||record?.observedLtx==true||store.index.hasLtx(account,hash)
-            if(localPositive||title?.contains("LTX",true)==true)return@run TempCategoryPolicy.LTX
-            // Read only the selected folder, at most one additional page. A filename is
-            // positive evidence only; a partial listing cannot prove absence of LTX.
-            val listing=repo.getFiles(cid=cid,limit=200,offset=0,fcMix=1)
-            session.requireValid()
-            check(listing.isSuccess&&DirectoryScope.matches(cid,listing.cid,listing.path.lastOrNull()?.cid)){"无法读取当前文件夹，请手动选择分类"}
-            val names=listing.fileBeanList.map{it.name}
-            if(names.any{it.contains("LTX",true)}){
-                if(record!=null)store.observeLtx(record)
-                if(hash.isNotBlank())store.index.recordLtx(account,hash,names)
-                TempCategoryPolicy.LTX
-            }else if(title!=null&&listing.count>0&&listing.count<=names.size&&listing.fileBeanList.none{it.fileId.isBlank()})TempCategoryPolicy.OTHER
-            else if(!name.startsWith("Y115-preview-",true)&&name.contains("LTX",true))TempCategoryPolicy.LTX
-            else if(names.isNotEmpty()&&listing.count>0&&listing.count<=names.size&&listing.fileBeanList.none{it.fileId.isBlank()})TempCategoryPolicy.OTHER
-            else error("当前文件夹未取得完整分类证据，请手动选择 LTX 或其他")
+            var positive=match?.category==TempCategoryPolicy.LTX||record?.observedLtx==true||
+                store.index.hasLtx(account,hash)||title?.contains("LTX",true)==true||
+                (!name.startsWith("Y115-preview-",true)&&name.contains("LTX",true))
+            if(!positive){
+                // Bounded inspection: missing/partial evidence is never grounds to move to OTHER.
+                val listing=repo.getFiles(cid=cid,limit=200,offset=0,fcMix=1)
+                session.requireValid()
+                check(listing.isSuccess&&DirectoryScope.matches(cid,listing.cid,listing.path.lastOrNull()?.cid)){"无法核实当前文件夹"}
+                val names=listing.fileBeanList.map{it.name}
+                positive=names.any{it.contains("LTX",true)}
+                if(positive){
+                    if(record!=null)store.observeLtx(record)
+                    if(hash.isNotBlank())store.index.recordLtx(account,hash,names)
+                }
+            }
+            val skip=TempCategoryPolicy.automaticSkip(store.manualCategory(account,cid,match?.hash?:record?.hash),alreadyLtx,positive)
+            if(skip!=null)return@withLock FolderCategoryResult(skipped=skip)
+            TempCategoryPolicy.LTX
         }
         require(selected in TempCategoryPolicy.categories)
         val target=cloud.tempCategory(account,layout.copy(classifyTemp=true),selected)
@@ -588,7 +595,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             store.setManualCategory(account,cid,match?.hash?:record?.hash,category)
         }
         UnifiedLog.event("magnet","manual_category_done")
-        selected
+        FolderCategoryResult(category=selected,moved=actual!=target.cid)
     }
     data class CategoryRepair(val cid:String,val name:String,val parent:String,val evidence:String,
         val target:String=TempCategoryPolicy.LTX,val key:String="",val hash:String="")

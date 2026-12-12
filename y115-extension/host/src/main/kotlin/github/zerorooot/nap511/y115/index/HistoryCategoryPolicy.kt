@@ -10,8 +10,8 @@ internal object HistoryCategoryPolicy {
         (task.fileId==record.cid||task.wpPathId==record.cid)
     fun positive(record:PreviewRecord,task:OfflineTask?,indexedLtx:Boolean):Boolean =
         record.observedLtx||indexedLtx||record.magnetName?.contains("LTX",true)==true||task?.name?.contains("LTX",true)==true
-    fun target(positive:Boolean,alreadyLtx:Boolean):String =
-        if(positive||alreadyLtx)TempCategoryPolicy.LTX else TempCategoryPolicy.OTHER
+    fun target(positive:Boolean,alreadyLtx:Boolean):String? =
+        if(positive||alreadyLtx)TempCategoryPolicy.LTX else null
     fun stamp(record:PreviewRecord,task:OfflineTask?):String =
         listOf(record.key,record.hash,record.cid,MagnetTitlePolicy.valid(record.hash,task?.name)?:record.magnetName.orEmpty()).joinToString("|")
 }

@@ -284,6 +284,7 @@ internal class PreviewCategoryRepairService(
                 // Positive history evidence first; previously inspected negatives are skipped.
                 for(original in candidates.sortedByDescending{HistoryCategoryPolicy.positive(it,tasks[it.cid],it.hash in indexedLtx)}){
                     if(!allowMove()||examined>=maxRecords)break
+                    if(store.manualCategory(account,original.cid,original.hash)!=null)continue
                     val task=tasks[original.cid]
                     val stamp=HistoryCategoryPolicy.stamp(original,task)
                     val positive=HistoryCategoryPolicy.positive(original,task,original.hash in indexedLtx)
@@ -307,7 +308,11 @@ internal class PreviewCategoryRepairService(
                         else unknown++
                     }
                     val target=HistoryCategoryPolicy.target(found,actual==ltx)
-                    val targetId=if(target==TempCategoryPolicy.LTX)ltx else other
+                    if(target==null){
+                        onProgress("已核实 $examined 个任务 · 待移动 ${result.size} · 未发现 LTX，保留原位")
+                        continue
+                    }
+                    val targetId=ltx
                     if(found)store.observeLtx(original)
                     val current=store.latest(original)?:continue
                     if(targetId==actual){
@@ -339,7 +344,7 @@ internal class PreviewCategoryRepairService(
                 val parents=mutableMapOf(temp to roots)
                 suspend fun list(parent:String):List<FileBean> = parents[parent]?:directEntries(session,parent).also{parents[parent]=it}
                 var moved=0
-                for((category,entries) in plan.distinctBy{it.cid}.filter{it.target in TempCategoryPolicy.categories}.groupBy{it.target}){
+                for((category,entries) in plan.distinctBy{it.cid}.filter{it.target==TempCategoryPolicy.LTX}.groupBy{it.target}){
                     if(!allowMove()||PreviewUse.videoBusy())break
                     val target=categories[category]?.singleOrNull()?.categoryId?:cloud.tempCategory(account,layout,category).cid
                     val occupied=list(target).map{it.name.lowercase(java.util.Locale.ROOT)}.toMutableSet()
@@ -349,6 +354,7 @@ internal class PreviewCategoryRepairService(
                         val ready=mutableListOf<Pair<PreviewRecord,CategoryRepair>>()
                         for(entry in group){
                             val item=records[entry.cid]?:continue
+                            if(store.manualCategory(account,item.cid,item.hash)!=null)continue
                             if(!item.completedProof||item.key!=entry.key||item.hash!=entry.hash||item.name!=entry.name||
                                 entry.parent !in allowed||entry.parent==target||
                                 (item.parent!=entry.parent&&item.pendingCategoryParent!=entry.parent))continue

@@ -27,4 +27,13 @@ class TempCategoryPolicyTest {
         assertEquals(TempCategoryPolicy.UNKNOWN,TempCategoryPolicy.category(link,"磁力 012345678901"))
         assertEquals(TempCategoryPolicy.UNKNOWN,TempCategoryPolicy.category(link,"Y115-preview-abc"))
     }
+    @Test fun automaticReclassificationOnlyPromotesLtx(){
+        assertNull(TempCategoryPolicy.automaticSkip(null,false,true))
+        assertEquals(CategorySkip.NO_LTX_EVIDENCE,TempCategoryPolicy.automaticSkip(null,false,false))
+        assertEquals(CategorySkip.ALREADY_LTX,TempCategoryPolicy.automaticSkip(null,true,false))
+        assertEquals(CategorySkip.ALREADY_LTX,TempCategoryPolicy.automaticSkip(null,true,true))
+        assertEquals(CategorySkip.MANUAL,TempCategoryPolicy.automaticSkip(TempCategoryPolicy.OTHER,false,true))
+        assertEquals(CategorySkip.MANUAL,TempCategoryPolicy.automaticSkip(TempCategoryPolicy.LTX,false,true))
+        assertEquals("未发现 LTX 证据，保留原位",FolderCategoryResult(skipped=CategorySkip.NO_LTX_EVIDENCE).message)
+    }
 }
