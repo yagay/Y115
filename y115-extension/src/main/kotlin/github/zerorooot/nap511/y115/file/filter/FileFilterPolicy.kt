@@ -12,6 +12,9 @@ data class FileFilterState(val type:Int=0,val minimum:Int=0,val maximum:Int=0,va
     val filesOnlySelection get()=type in 1..6||minimum>0||maximum>0
     // Size-limited queries prioritize small files, without changing display sorting.
     val preferSmallFiles get()=type!=7&&minimum==0&&maximum>0
+    val sizeBounded get()=valid&&type!=7&&(minimum>0||maximum>0)
+    /** Maximum (including two-sided ranges): ascending. Minimum only: descending. */
+    val sizeQueryAscending:Boolean? get()=if(sizeBounded)maximum>0 else null
     fun label()=listOfNotNull(FileFilterPolicy.name(type).takeIf{type!=0},
         FolderSizeFilter.label(minimum,maximum).takeIf{minimum>0||maximum>0}, "包含子文件夹".takeIf{recursive}).joinToString(" · ").ifBlank{"不限"}
 }
@@ -54,4 +57,21 @@ object FileFilterPolicy{
 data class FileSearchRecord(val keyword:String,val filter:FileFilterState)
 object FileHistoryPolicy{
     fun <T> recent(existing:List<T>,entry:T,limit:Int):List<T> =(listOf(entry)+existing.filterNot{it==entry}).take(limit)
+}
+
+/** Early termination is conditional, never inferred from one nonmatching row.
+ * The caller supplies the unmodified server sequence, including prior pages,
+ * excluding navigation folders. Unknown sizes and pinned files invalidate proof. */
+data class SizeBoundaryDecision(val ordered:Boolean,val reached:Boolean)
+object SizeBoundaryPolicy{
+    fun evaluate(filter:FileFilterState,orderConfirmed:Boolean,sizes:List<Long?>):SizeBoundaryDecision{
+        val ascending=filter.sizeQueryAscending?:return SizeBoundaryDecision(false,false)
+        if(!orderConfirmed||sizes.isEmpty()||sizes.any{it==null||it<0})return SizeBoundaryDecision(false,false)
+        val values=sizes.filterNotNull()
+        val ordered=values.zipWithNext().all{(a,b)->if(ascending)a<=b else a>=b}
+        if(!ordered)return SizeBoundaryDecision(false,false)
+        val last=values.last()
+        val reached=if(ascending)last>filter.maximum*1048576L else last<filter.minimum*1048576L
+        return SizeBoundaryDecision(true,reached)
+    }
 }

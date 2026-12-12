@@ -72,10 +72,14 @@ sealed interface FileListSource {
         val fcMix: Int,
         override val stringProvider: AppStringProvider,
         val recursive:Boolean=false,
-        val queryOrder:OrderBean=order
+        val queryOrder:OrderBean=order,
+        val sizeWindow:FileFilterState?=null,
+        val sizeOrderVerified:Boolean=true
     ) : FileListSource {
-        override val paginationKey: String get() = filterKey(cid, filterType, order, fcMix)+(if(recursive)":recursive" else "")+
-            ":query:${queryOrder.type}:${queryOrder.asc}"
+        override val paginationKey: String get() = if(sizeWindow!=null)
+            "size:$cid:$filterType:$recursive:${sizeWindow.minimum}:${sizeWindow.maximum}:${queryOrder.asc}:$fcMix"
+            else filterKey(cid, filterType, order, fcMix)+(if(recursive)":recursive" else "")+
+                ":query:${queryOrder.type}:${queryOrder.asc}"
         override val appName = stringProvider.getFilterTitle(name)
     }
 
@@ -178,7 +182,7 @@ data class FileContentUiState(
             }
             val filterSource=source as? FileListSource.Filter
             // Only re-sort a size-prioritized query; other browsing streams keep their original ordering.
-            if(filterSource==null||filterSource.queryOrder==filterSource.order||localOrder!=null)return visible
+            if(filterSource==null||(filterSource.sizeWindow==null&&(filterSource.queryOrder==filterSource.order||localOrder!=null)))return visible
             val order=filterSource.order
             return visible.sortedWith(Comparator{a,b->
                 if(fcMix==0&&a.isFolder!=b.isFolder)return@Comparator if(a.isFolder)-1 else 1
@@ -188,6 +192,8 @@ data class FileContentUiState(
                     OrderEnum.update->(a.modifiedTime.toLongOrNull()?:0L).compareTo(b.modifiedTime.toLongOrNull()?:0L)
                     OrderEnum.open->(a.openTime.toLongOrNull()?:0L).compareTo(b.openTime.toLongOrNull()?:0L)
                     OrderEnum.type->a.icoString.compareTo(b.icoString,ignoreCase=true)
+                    OrderEnum.videoDuration->a.playLong.compareTo(b.playLong)
+                    OrderEnum.starFile->a.isStar.compareTo(b.isStar)
                     else->a.name.compareTo(b.name,ignoreCase=true)
                 }
                 if(order.isAscending)compare else -compare

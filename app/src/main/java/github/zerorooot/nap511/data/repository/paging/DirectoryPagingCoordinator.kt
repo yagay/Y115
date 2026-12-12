@@ -19,7 +19,8 @@ data class PageAppendResult(
     val combinedList: List<FileBean>,
     val latestTotalCount: Int,
     val nextPhysicalOffset: Int,
-    val isComplete: Boolean
+    val isComplete: Boolean,
+    val sizeOrderVerified:Boolean?=null
 )
 
 /**

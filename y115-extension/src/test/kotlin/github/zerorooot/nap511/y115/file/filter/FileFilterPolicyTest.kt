@@ -51,4 +51,25 @@ class FileFilterPolicyTest{
         assertFalse(FileFilterState(minimum=300).preferSmallFiles)
         assertFalse(FileFilterState(minimum=100,maximum=300).preferSmallFiles)
     }
+    @Test fun sortedSizeBoundary(){
+        val max=FileFilterState(maximum=300)
+        val min=FileFilterState(minimum=500)
+        val range=FileFilterState(minimum=100,maximum=300)
+        fun mib(vararg n:Long)=n.map{it*1048576L}
+        assertEquals(true,max.sizeQueryAscending)
+        assertEquals(false,min.sizeQueryAscending)
+        assertEquals(true,range.sizeQueryAscending)
+        assertNull(FileFilterState().sizeQueryAscending)
+        assertEquals(SizeBoundaryDecision(true,false),SizeBoundaryPolicy.evaluate(max,true,mib(10,300)))
+        assertEquals(SizeBoundaryDecision(true,true),SizeBoundaryPolicy.evaluate(max,true,mib(10,300,301)))
+        assertEquals(SizeBoundaryDecision(true,false),SizeBoundaryPolicy.evaluate(min,true,mib(900,500)))
+        assertEquals(SizeBoundaryDecision(true,true),SizeBoundaryPolicy.evaluate(min,true,mib(900,500,499)))
+        assertEquals(SizeBoundaryDecision(true,true),SizeBoundaryPolicy.evaluate(range,true,mib(10,100,300,301)))
+        assertEquals(SizeBoundaryDecision(false,false),SizeBoundaryPolicy.evaluate(max,true,mib(10,350,100)))
+        assertEquals(SizeBoundaryDecision(false,false),SizeBoundaryPolicy.evaluate(max,false,mib(10,350)))
+        assertEquals(SizeBoundaryDecision(false,false),SizeBoundaryPolicy.evaluate(max,true,listOf(10L,null,400L*1048576L)))
+        assertEquals(SizeBoundaryDecision(false,false),SizeBoundaryPolicy.evaluate(max,true,emptyList()))
+        // Cross-page inversion must not trigger a stop.
+        assertFalse(SizeBoundaryPolicy.evaluate(max,true,mib(10,200,100,400)).reached)
+    }
 }
