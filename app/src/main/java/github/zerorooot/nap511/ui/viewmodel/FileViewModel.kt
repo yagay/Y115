@@ -153,8 +153,8 @@ class FileViewModel @Inject constructor(
             toastProvider.showToast("星标列表不支持目录递归，请进入文件夹后筛选")
             return
         }
-        if(filter.recursive&&source !is FileListSource.Search){
-            if(source is FileListSource.Filter&&source.recursive&&source.filterType==filter.type&&state.fileFilter==filter)return
+        if((filter.recursive||filter.sizeBounded)&&source !is FileListSource.Search&&source !is FileListSource.Star){
+            if(source is FileListSource.Filter&&source.recursive==filter.recursive&&source.filterType==filter.type&&state.fileFilter==filter&&(!filter.sizeBounded||source.sizeWindow==filter))return
             getFilesJob?.cancel()
             queryJob?.cancel()
             filterPagingJob?.cancel()
@@ -163,12 +163,12 @@ class FileViewModel @Inject constructor(
             queryJob=viewModelScope.launch{
                 try{
                     browserModule.filterFile(filter.type,github.zerorooot.nap511.y115.FileFilterPolicy.name(filter.type),
-                        browserModule.serverOrderBean,minimumMiB=filter.minimum,maximumMiB=filter.maximum,recursive=true)
+                        browserModule.currentOrderBean,minimumMiB=filter.minimum,maximumMiB=filter.maximum,recursive=filter.recursive)
                 }finally{if(token==filterRequestToken)filterQueryActive.value=false}
             }
             return
         }
-        if(source is FileListSource.Filter&&source.recursive&&!filter.recursive){
+        if(source is FileListSource.Filter&&(source.recursive||source.sizeWindow!=null)&&!filter.recursive&&!filter.sizeBounded){
             back()
         }
         stateHolder.updateContentState{

@@ -102,7 +102,9 @@ class DirectoryPagingCoordinatorImpl(
                 limit = limit
             )
 
-            is FileListSource.Filter -> if(source.recursive){
+            is FileListSource.Filter -> if(source.sizeWindow!=null){
+                github.zerorooot.nap511.y115.SizeFilterQuery.read(fileRepository,source,currentPhysicalOffset,limit)
+            }else if(source.recursive){
                 check(source.filterType!=7){"递归文件夹由专用分页器处理"}
                 fileRepository.recursiveFiles(source.cid,source.filterType.takeIf{it in 1..6},source.queryOrder.type,source.queryOrder.asc,currentPhysicalOffset,limit,fcMix)
             }else fileRepository.filterFile(
@@ -132,12 +134,17 @@ class DirectoryPagingCoordinatorImpl(
             item.fileId.ifEmpty { item.categoryId.ifEmpty { item.pickCode } }
         }
 
-        val latestTotalCount = if (res.count > 0) res.count else currentTotalCount
+        val sizeSource=(source as? FileListSource.Filter)?.takeIf{it.sizeWindow!=null}
+        val sizeDecision=sizeSource?.let{github.zerorooot.nap511.y115.SizeFilterQuery.decision(it,res,currentList,formattedNewItems)}
+        val serverTotalCount = if (res.count > 0) res.count else currentTotalCount
+        val latestTotalCount=if(sizeDecision?.reached==true)combinedList.size
+            else if(sizeSource!=null&&res.count<=0&&rawNewItems.size>=limit)maxOf(serverTotalCount,combinedList.size+1)
+            else serverTotalCount
 
         // 3. 双重完备性校验（单批次不足 limit 或已满足总条目数）
-        val isEndByBatchSize = if(source is FileListSource.Filter&&source.recursive&&res.count>0)rawNewItems.isEmpty()||nextPhysicalOffset>=res.count else rawNewItems.size < limit
+        val isEndByBatchSize = if(source is FileListSource.Filter&&(source.recursive||source.sizeWindow!=null)&&res.count>0)rawNewItems.isEmpty()||nextPhysicalOffset>=res.count else rawNewItems.size < limit
         val isEndByCount = latestTotalCount > 0 && combinedList.size >= latestTotalCount
-        val isComplete = isEndByBatchSize || isEndByCount
+        val isComplete = sizeDecision?.reached==true || isEndByBatchSize || isEndByCount
 
         // 4. 仅 Folder 模式就地更新内存与持久化缓存
         if (source is FileListSource.Folder) {
@@ -166,9 +173,10 @@ class DirectoryPagingCoordinatorImpl(
         PageAppendResult(
             rawNewItems = formattedNewItems,
             combinedList = combinedList,
-            latestTotalCount = latestTotalCount,
+            latestTotalCount = if(sizeSource!=null&&isComplete)combinedList.size else latestTotalCount,
             nextPhysicalOffset = nextPhysicalOffset,
-            isComplete = isComplete
+            isComplete = isComplete,
+            sizeOrderVerified=sizeDecision?.ordered
         )
     }
 

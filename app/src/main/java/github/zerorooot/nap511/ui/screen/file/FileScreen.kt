@@ -122,7 +122,7 @@ fun FileScreen(
     val filterQueryActive by fileViewModel.filterQueryActive.collectAsStateWithLifecycle()
     val scanPaused by fileViewModel.scanPaused.collectAsStateWithLifecycle()
     val companionReturn = github.zerorooot.nap511.y115.LocalCompanionFolderReturn.current
-    val fileBeanList = remember(contentState.fileBeanList,contentState.fileFilter){contentState.visibleFileBeanList}
+    val fileBeanList = remember(contentState.fileBeanList,contentState.fileFilter,contentState.source,contentState.localOrder,contentState.fcMix){contentState.visibleFileBeanList}
     val refreshing = contentState.isRefreshing
     // Direct children only. The unfiltered paging total includes folders and files.
     val countSource=contentState.source as? FileListSource.Folder
@@ -295,6 +295,8 @@ fun FileScreen(
             val latest=fileViewModel.contentState.value
             if(latest.source!=initial.source||latest.fileFilter!=initial.fileFilter)return@LaunchedEffect
         }
+        // Folder recursion can spend eight directory reads in one batch; require an explicit tap.
+        if(initial.source is FileListSource.Filter&&initial.source.recursive&&initial.source.filterType==7)return@LaunchedEffect
         repeat(1){
             kotlinx.coroutines.delay(1500)
             val before=fileViewModel.contentState.value

@@ -581,6 +581,8 @@ class FileBrowserModule(
                 // 分页追加后列表顺序由服务端数据集决定，本地序失效由 updateContentState 守卫自动判定
                 stateHolder.updateContentState {
                     copy(
+                        source=if(currentRequestSource is FileListSource.Filter&&result.sizeOrderVerified!=null)
+                            currentRequestSource.copy(sizeOrderVerified=result.sizeOrderVerified) else source,
                         fileBeanList = result.combinedList,
                         totalCount = result.latestTotalCount
                     )
@@ -594,6 +596,7 @@ class FileBrowserModule(
                     toastProvider.showToast("加载完毕")
                 }
             }
+        } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
             XLog.e("loadMoreFiles Exception", e)
             toastProvider.showToast("加载更多失败")
@@ -647,6 +650,17 @@ class FileBrowserModule(
 
     suspend fun updateOrder(order: OrderBean, fcMix: Int) {
         XLog.d("updateOrder called: order=$order, fcMix=$fcMix")
+        val active=stateHolder.currentContentState
+        val scoped=active.source as? FileListSource.Filter
+        if(scoped?.sizeWindow!=null){
+            if(active.isRefreshing||active.isLongClickState||active.isCutState)return
+            // Only the presentation order changes. The query cursor and query order stay intact.
+            stateHolder.updateContentState{
+                copy(source=scoped.copy(order=order),localOrder=null,fcMix=fcMix)
+            }
+            _scrollToTopEvent.tryEmit(Unit)
+            return
+        }
         if (order.orderType.isLocalOnly) {
             applyLocalOrder(order, fcMix)
             return
@@ -861,7 +875,8 @@ class FileBrowserModule(
         if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(minimumMiB,maximumMiB))return
         val currentCid = stateHolder.currentContentState.currentCid
         val limit = UserSessionManager.requestLimitCount
-        if(recursive){recursiveFilter(currentCid,FileFilterState(type,minimumMiB,maximumMiB,true),order,fcMix);return}
+        val window=FileFilterState(type,minimumMiB,maximumMiB,recursive)
+        if(recursive||window.sizeBounded){recursiveFilter(currentCid,window,order,fcMix);return}
         stateHolder.setRefreshing(true)
 
         runCatching {
@@ -909,8 +924,9 @@ class FileBrowserModule(
         if(!filter.valid)return
         val before=stateHolder.currentContentState
         val account=UserSessionManager.uid
-        val queryOrder=if(filter.preferSmallFiles)OrderBean(github.zerorooot.nap511.data.model.OrderEnum.size,1)else order
-        val target=FileListSource.Filter(cid,filter.type,FileFilterPolicy.name(filter.type)+" · 含子文件夹",order,fcMix,stringProvider,true,queryOrder)
+        val queryOrder=filter.sizeQueryAscending?.let{OrderBean(github.zerorooot.nap511.data.model.OrderEnum.size,if(it)1 else 0)}?:order
+        val target=FileListSource.Filter(cid,filter.type,FileFilterPolicy.name(filter.type)+(if(filter.recursive)" · 含子文件夹" else ""),order,fcMix,stringProvider,filter.recursive,queryOrder,filter.takeIf{it.sizeBounded})
+        var finalSource=target
         pagingStateStore.reset(target.paginationKey)
         stateHolder.setRefreshing(true)
         try{
@@ -922,17 +938,24 @@ class FileBrowserModule(
                 rows=cursor.next(fileRepository)
                 count=rows.size+if(cursor.complete)0 else 1
             }else{
-                val page=fileRepository.recursiveFiles(cid,filter.type.takeIf{it in 1..6},queryOrder.type,queryOrder.asc,0,UserSessionManager.requestLimitCount,fcMix)
-                rows=formatFileBeanList(page.fileBeanList).distinctBy{it.uniqueId}
-                count=page.count
+                val limit=UserSessionManager.requestLimitCount
+                val page=if(filter.sizeBounded)github.zerorooot.nap511.y115.SizeFilterQuery.read(fileRepository,target,0,limit)
+                    else fileRepository.recursiveFiles(cid,filter.type.takeIf{it in 1..6},queryOrder.type,queryOrder.asc,0,limit,fcMix)
+                val formatted=formatFileBeanList(page.fileBeanList)
+                rows=formatted.distinctBy{it.uniqueId}
+                val decision=if(filter.sizeBounded)github.zerorooot.nap511.y115.SizeFilterQuery.decision(target,page,emptyList(),formatted)else null
+                if(decision!=null)finalSource=target.copy(sizeOrderVerified=decision.ordered)
+                val complete=decision?.reached==true||page.fileBeanList.isEmpty()||
+                    (page.count>0&&page.count<=page.fileBeanList.size)||(page.count<=0&&page.fileBeanList.size<limit)
+                count=if(complete)rows.size else maxOf(page.count,rows.size+1)
                 pagingStateStore.setOffset(target.paginationKey,page.fileBeanList.size)
-                if(page.fileBeanList.isEmpty()||(page.count>0&&page.count<=page.fileBeanList.size))pagingStateStore.markComplete(target.paginationKey)
+                if(complete)pagingStateStore.markComplete(target.paginationKey)
             }
             session.requireValid()
             if(!currentCoroutineContext().isActive||stateHolder.currentContentState.currentCid!=cid||stateHolder.currentContentState.source!=before.source)return
             folderCursor=cursor?.let{target to it}
             stateHolder.updateContentState{
-                copy(source=target,includeSubfolders=true,localFilterType=filter.type,minimumFileMiB=filter.minimum,maximumFileMiB=filter.maximum,
+                copy(source=finalSource,includeSubfolders=filter.recursive,localFilterType=filter.type,minimumFileMiB=filter.minimum,maximumFileMiB=filter.maximum,
                     fileBeanList=rows,totalCount=count,selectedFileIds=emptySet(),isLongClickState=false,fcMix=fcMix,
                     appBarTitle=target.appName)
             }
