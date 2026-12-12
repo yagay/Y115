@@ -937,12 +937,7 @@ fun FileScreen(
                         color=MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=5.dp))
                 }
-                if(contentState.sizeFilterActive){
-                    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
-                        TextButton(enabled=!contentState.isLongClickState&&!contentState.isCutState,onClick={fileViewModel.openSearchDialog()}){
-                            Text(github.zerorooot.nap511.y115.FolderSizeFilter.label(contentState.minimumFileMiB,contentState.maximumFileMiB))
-                        }
-                        github.zerorooot.nap511.y115.ActiveFileFilterBar(
+                github.zerorooot.nap511.y115.ActiveFileFilterBar(
                     state=contentState.fileFilter,count=fileBeanList.count{!contentState.sizeFilterActive||!it.isFolder},
                     hasMore=contentState.totalCount>contentState.fileBeanList.size,
                     enabled=!contentState.isLongClickState&&!contentState.isCutState,
