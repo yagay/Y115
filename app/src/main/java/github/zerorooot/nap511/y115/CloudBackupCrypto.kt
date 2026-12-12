@@ -61,6 +61,8 @@ internal object CloudBackupCrypto {
 internal class CloudBackupSecret(context:Context,private val account:String){
     private val dir=File(context.noBackupFilesDir,"ysuite_backup").apply{mkdirs()}
     private val file=File(dir,CloudBackupCrypto.digest(account.toByteArray())+".key")
+    private val atomic=android.util.AtomicFile(file)
+    fun generation():String=if(file.isFile)CloudBackupCrypto.digest(atomic.readFully()) else "missing"
     private fun key():SecretKey {
         val alias="ysuite_cloud_backup_v1"
         val ks=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
@@ -75,11 +77,15 @@ internal class CloudBackupSecret(context:Context,private val account:String){
         val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key())
         cipher.updateAAD(account.toByteArray())
         val plain=String(password).toByteArray(Charsets.UTF_8)
-        try{file.writeBytes(cipher.iv+cipher.doFinal(plain))}finally{plain.fill(0)}
+        try{
+            val encrypted=cipher.iv+cipher.doFinal(plain)
+            val out=atomic.startWrite()
+            try{out.write(encrypted);atomic.finishWrite(out)}catch(e:Exception){atomic.failWrite(out);throw e}
+        }finally{plain.fill(0)}
     }
     fun load():CharArray?=runCatching{
         if(!file.isFile)return null
-        val bytes=file.readBytes();require(bytes.size in 29..8192)
+        val bytes=atomic.readFully();require(bytes.size in 29..8192)
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,bytes.copyOfRange(0,12)))
         cipher.updateAAD(account.toByteArray())

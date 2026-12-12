@@ -73,7 +73,9 @@ internal class CloudBackupService(private val context:Context,private val repo:F
     suspend fun backup(name:String,force:Boolean=false,progress:suspend(String)->Unit):String=withContext(Dispatchers.IO){
         lock.withLock{
             guard();check(!TransferGuard.active(app,account)){"已有文件传输任务，请稍后重试"}
-            val password=checkNotNull(CloudBackupSecret(app,account).load()){"请先设置备份密码"}
+            val secret=CloudBackupSecret(app,account)
+            val password=checkNotNull(secret.load()){"请先设置备份密码"}
+            val generation=secret.generation()
             try{
                 progress("正在生成 $name 备份")
                 val plain=export(name);guard()
@@ -82,12 +84,12 @@ internal class CloudBackupService(private val context:Context,private val repo:F
                 val existing=list(cid)
                 val verifiedDigest=prefs.getString(k("digest:$name:$cid"),"")
                 val lastName=prefs.getString(k("name:$name:$cid"),"")
-                if(!force&&verifiedDigest==digest&&existing.any{it.name==lastName&&it.fileId.isNotBlank()&&
+                if(!force&&verifiedDigest==digest&&prefs.getString(k("key:$name:$cid"),"")==generation&&existing.any{it.name==lastName&&it.fileId.isNotBlank()&&
                         it.sha1.equals(prefs.getString(k("sha:$name:$cid"),""),true)})
                     return@withLock "内容未变化"
                 // Retain an encrypted pending payload for safe retries after ambiguous upload outcomes.
                 val pending=File(app.noBackupFilesDir,"ysuite_backup_pending").apply{mkdirs()}
-                val prefix=CloudBackupCrypto.digest("$account:$cid:$name:$digest".toByteArray())
+                val prefix=CloudBackupCrypto.digest("$account:$cid:$name:$digest:$generation".toByteArray())
                 val prior=pending.listFiles()?.firstOrNull{it.name.startsWith("$prefix-")&&it.name.endsWith(".ysb")}
                 val file=prior?:File(pending,"$prefix-${System.currentTimeMillis()}.ysb").also{
                     val tmp=File(pending,"$prefix.tmp")
@@ -111,6 +113,7 @@ internal class CloudBackupService(private val context:Context,private val repo:F
                 guard();progress("正在校验云端文件")
                 check(verification.exists(receipt)){"云端校验未完成，下次可继续"}
                 check(prefs.edit().putString(k("digest:$name:$cid"),digest).putString(k("name:$name:$cid"),filename)
+                    .putString(k("key:$name:$cid"),generation)
                     .putString(k("sha:$name:$cid"),fingerprint.sha1).putLong(k("last:$name"),System.currentTimeMillis()).commit())
                 file.delete()
                 "备份成功"

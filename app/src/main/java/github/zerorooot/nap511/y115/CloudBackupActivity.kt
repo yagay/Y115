@@ -111,7 +111,7 @@ class CloudBackupActivity:ComponentActivity(){
             HorizontalDivider()
             Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
                 Text("自动备份（有变化才上传）",Modifier.weight(1f))
-                Switch(auto,{auto=it;schedule()},enabled=ready&&!busy&&!editingPassword)
+                Switch(auto,{auto=it;schedule()},enabled=!busy&&(auto||ready&&!editingPassword))
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
                 Text("仅在非计费网络备份",Modifier.weight(1f))
@@ -131,7 +131,7 @@ class CloudBackupActivity:ComponentActivity(){
                         Text(prefs.getString("$account:status:$name","尚无自动备份结果").orEmpty(),style=MaterialTheme.typography.bodySmall)
                         if(name=="YJavDB")Text("请先在 YJavDB 设置中允许 Y115 备份与恢复。",style=MaterialTheme.typography.bodySmall)
                         Row{
-                            TextButton(enabled=ready&&!busy&&!editingPassword,onClick={runTask{service->note=service.backup(name,true,progress)}}){Text("立即备份")}
+                            TextButton(enabled=ready&&!busy&&!editingPassword,onClick={runTask{service->note=service.backup(name,false,progress)}}){Text("立即备份")}
                             TextButton(enabled=ready&&!busy&&!editingPassword,onClick={runTask{service->versions=service.versions(name);note=if(versions.isNullOrEmpty())"没有可恢复版本" else "请选择版本"}}){Text("恢复版本")}
                         }
                     }
@@ -140,7 +140,7 @@ class CloudBackupActivity:ComponentActivity(){
             Button(enabled=ready&&!busy&&!editingPassword,onClick={runTask{service->
                 val results=mutableListOf<String>()
                 for(name in CloudBackupService.APPS.filter{enabled[it]==true}){
-                    try{results.add("$name："+service.backup(name,true,progress))}
+                    try{results.add("$name："+service.backup(name,false,progress))}
                     catch(e:CancellationException){throw e}catch(_:Exception){results.add("$name：失败，请检查授权或网络")}
                 }
                 note=results.joinToString("；").ifBlank{"请至少选择一个应用"}

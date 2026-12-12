@@ -44,13 +44,19 @@ internal object Y115BackupData {
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         // Archive inert task history, not the executable queue or active retry state.
-        val tasks=JSONArray()
+        val archive=linkedMapOf<String,JSONObject>()
+        val previous=archive(context,account)
+        for(i in 0 until previous.length()){
+            val row=previous.optJSONObject(i)?:continue
+            row.optString("hash").takeIf{it.matches(hashPattern)}?.let{archive[it]=row}
+        }
         MagnetQueueDatabase.get(context).read(account,"active=0 AND refresh=0").filter{
             !it.active&&it.state in setOf(MagnetQueueState.LOCAL_EXISTING,MagnetQueueState.SKIPPED,MagnetQueueState.FAILED,MagnetQueueState.LOCAL)
         }.forEach{task->
-            if(task.hash.matches(hashPattern))tasks.put(JSONObject().put("hash",task.hash).put("title",task.title)
-                .put("state",task.state.name).put("detail",task.detail).put("completion",task.completionKnown))
+            if(task.hash.matches(hashPattern))archive[task.hash]=JSONObject().put("hash",task.hash).put("title",task.title)
+                .put("state",task.state.name).put("detail",task.detail).put("completion",task.completionKnown)
         }
+        val tasks=JSONArray(archive.toSortedMap().values.toList())
         val scope=JSONObject()
         val p=context.getSharedPreferences("y115_cloud_history_settings",0)
         scopeKeys.sorted().forEach{k->p.all[k+account]?.let{v->if(v is String||v is Boolean||v is Int)scope.put(k,v)}}
