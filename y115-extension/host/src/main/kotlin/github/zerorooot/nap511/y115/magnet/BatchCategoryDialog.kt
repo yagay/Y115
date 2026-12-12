@@ -53,7 +53,6 @@ internal fun BatchCategoryDialog(
             val job=CategoryJobs(context).submit(request,target.category)
             if(job==null){notice="所选目录已在后台队列中";return@TextButton}
             CategoryJobs.schedule(context,request.account)
-            MagnetFloatService.show(context)
             onFinished()
             onDismiss()
         }catch(e:Exception){notice=e.message?.take(180)?:"任务登记失败"}
@@ -68,7 +67,7 @@ fun CategoryBackgroundTasks(account:String){
     var detail by remember(account){mutableStateOf<String?>(null)}
     LaunchedEffect(account){while(true){jobs=store.list(account);delay(1000)}}
     Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-        Text("后台分类任务",style=MaterialTheme.typography.titleSmall)
+        Text("批量分类后台任务",style=MaterialTheme.typography.titleSmall)
         if(jobs.isEmpty())Text("暂无任务",style=MaterialTheme.typography.bodySmall)
         jobs.take(20).forEach{job->
             Text("批量重新分类 · "+when(job.state){"queued"->"等待";"running"->"处理中";"paused"->"暂停";"cancelled"->"已取消";else->"完成"})
