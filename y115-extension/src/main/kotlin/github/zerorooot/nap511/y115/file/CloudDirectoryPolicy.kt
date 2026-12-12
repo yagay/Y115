@@ -1,6 +1,5 @@
 package github.zerorooot.nap511.y115
 
-import github.zerorooot.nap511.ui.model.SettingUiState
 
 enum class CloudFolder { TEMP, PLAYED, SAVED, SEEDS }
 
@@ -24,4 +23,3 @@ data class CloudDirectoryLayout(
 object CloudDirectoryPolicy {
     fun validName(name:String)=name.isNotBlank()&&name==name.trim()&&name.length<=100&&name!="."&&name!=".."&&name.none{it in "/\\:*?\"<>|"||it.code<32}
 }
-fun SettingUiState.cloudLayout()=CloudDirectoryLayout(magnetRootName,magnetTempName,magnetPlayedName,magnetSavedName,magnetSeedsName,magnetManualSaveCid,magnetClassifyTemp)
