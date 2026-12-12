@@ -175,9 +175,10 @@ data class FileContentUiState(
     val visibleFileBeanList:List<FileBean>
         get(){
             val currentOnlySearch=source is FileListSource.Search&&!includeSubfolders
-            if(!filterActive&&!currentOnlySearch)return fileBeanList
+            val currentOnlySize=(source as? FileListSource.Filter)?.let{it.sizeWindow!=null&&!it.recursive}==true
+            if(!filterActive&&!currentOnlySearch&&!currentOnlySize)return fileBeanList
             val visible=fileBeanList.filter{
-                (!currentOnlySearch||it.parentId==currentCid)&&
+                (!(currentOnlySearch||currentOnlySize)||it.parentId==currentCid)&&
                     FileFilterPolicy.matches(fileFilter,it.isFolder,it.name,it.icoString,it.isVideo==1,it.size)
             }
             val filterSource=source as? FileListSource.Filter

@@ -126,7 +126,7 @@ interface FileApi {
         @Query("aid") aid:Int=1,
         @Query("format") format:String="json",
         @Query("record_open_time") recordOpenTime:Int=0,
-        @Query("custom_order") customOrder:Int=1
+        @Query("custom_order") customOrder:Int=2
     ):FilesBean
 
     // Server-side size range, in bytes. No change to remembered directory sorting.
@@ -141,8 +141,9 @@ interface FileApi {
         @Query("limit") limit:Int,
         @Query("min_size") minSize:Long?,
         @Query("max_size") maxSize:Long?,
-        @Query("custom_order") customOrder:Int=1,
+        @Query("custom_order") customOrder:Int=2,
         @Query("fc_mix") fcMix:Int=1,
+        @Query("is_q") filesOnly:Int=1,
         @Query("show_dir") showDir:Int=0,
         @Query("count_folders") countFolders:Int=0,
         @Query("aid") aid:Int=1,

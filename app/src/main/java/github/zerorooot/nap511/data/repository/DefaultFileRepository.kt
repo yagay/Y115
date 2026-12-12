@@ -329,7 +329,7 @@ class DefaultFileRepository @Inject constructor(
         val session=github.zerorooot.nap511.y115.SessionGuard.capture(UserSessionManager.uid)
         val result=github.zerorooot.nap511.y115.DirectoryRequestGuard.read(
             listOf("size-filter",UserSessionManager.uid,UserSessionManager.revision.value,cid,type,recursive,order,asc,offset,limit,minSize,maxSize)){
-            fileApi.sizeFilteredFiles(cid,type,if(recursive)0 else 1,order,asc,offset,limit,minSize,maxSize)
+            fileApi.sizeFilteredFiles(cid,type?:0,if(recursive)0 else 1,order,asc,offset,limit,minSize?:0L,maxSize?:0L)
         }
         session.requireValid()
         check(result.isSuccess&&github.zerorooot.nap511.y115.DirectoryScope.matches(cid,result.cid,result.path.lastOrNull()?.cid)){

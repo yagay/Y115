@@ -957,7 +957,8 @@ fun FileScreen(
                     loading=refreshing,onEdit=fileViewModel::openFileFilterDialog,
                     onChange={github.zerorooot.nap511.y115.FileFilterPreferences(context,settingUiState.uid).saveFilter(it);fileViewModel.setFileFilters(it);pendingStateScrollToIndex=0},
                     onLoadMore={fileViewModel.loadMoreFiles()},onStop=fileViewModel::stopFileScan,
-                    paused=scanPaused,showScope=contentState.source is FileListSource.Search
+                    paused=scanPaused,showScope=contentState.source is FileListSource.Search,
+                    sizeOrderUnverified=(contentState.source as? FileListSource.Filter)?.let{it.sizeWindow!=null&&!it.sizeOrderVerified}==true
                 )
             }
         )
