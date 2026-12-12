@@ -158,6 +158,7 @@ class DataStoreSettingsRepository @Inject constructor(
                 magnetLtxArchive = pref[booleanPreferencesKey(ConfigKeyUtil.Y115_LTX_ARCHIVE)] ?: default.magnetLtxArchive,
                 magnetLtxMinMb = (pref[intPreferencesKey(ConfigKeyUtil.Y115_LTX_MIN_MB)] ?: default.magnetLtxMinMb).coerceIn(0,1000000),
                 magnetLtxDir = pref[stringPreferencesKey(ConfigKeyUtil.Y115_LTX_DIR)] ?: default.magnetLtxDir,
+                magnetLtxConflict = github.zerorooot.nap511.y115.LtxConflictPolicy.normalize(pref[stringPreferencesKey(ConfigKeyUtil.Y115_LTX_CONFLICT)] ?: default.magnetLtxConflict),
                 magnetPlayedName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_PLAYED)] ?: default.magnetPlayedName,
                 magnetSavedName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_SAVED)] ?: default.magnetSavedName,
                 magnetSeedsName = pref[stringPreferencesKey(ConfigKeyUtil.Y115_DIR_SEEDS)] ?: default.magnetSeedsName,

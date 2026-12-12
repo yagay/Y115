@@ -70,6 +70,7 @@ data class SettingUiState(
     @SerializedName(ConfigKeyUtil.Y115_LTX_ARCHIVE) val magnetLtxArchive:Boolean=true,
     @SerializedName(ConfigKeyUtil.Y115_LTX_MIN_MB) val magnetLtxMinMb:Int=300,
     @SerializedName(ConfigKeyUtil.Y115_LTX_DIR) val magnetLtxDir:String="LTX",
+    @SerializedName(ConfigKeyUtil.Y115_LTX_CONFLICT) val magnetLtxConflict:String="智能去重并重命名",
     @SerializedName(ConfigKeyUtil.Y115_DIR_PLAYED) val magnetPlayedName:String="已播放",
     @SerializedName(ConfigKeyUtil.Y115_DIR_SAVED) val magnetSavedName:String="手动保存",
     @SerializedName(ConfigKeyUtil.Y115_DIR_SEEDS) val magnetSeedsName:String="种子文件",

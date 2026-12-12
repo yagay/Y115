@@ -508,20 +508,87 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             store.index.recordScan(current.account,current.hash,current.cid,result,classifiedEpoch)
         }
         val target=cloud.ltxArchive(current.account,layout).cid
+        // Bounded, exact-name cloud search: never list the entire shared archive.
+        val nameCache=mutableMapOf<String,List<FileBean>>()
+        suspend fun named(name:String):List<FileBean>{
+            val key=name.lowercase(java.util.Locale.ROOT)
+            nameCache[key]?.let{return it}
+            val found=mutableListOf<FileBean>()
+            var offset=0
+            repeat(3){
+                if(!allowMove())error("LTX 同名核实已暂停")
+                val response=repo.search(target,name,offset=offset,limit=100)
+                session.requireValid()
+                check(response.isSuccess&&response.count>=0){"LTX 同名核实失败"}
+                val rows=response.fileBeanList
+                found.addAll(rows.filter{it.name.equals(name,true)&&
+                    (if(it.fileId.isNotBlank())DirectoryScope.fileBelongs(target,it.parentId,it.categoryId)
+                    else DirectoryScope.childFolder(target,it.categoryId,it.parentId))})
+                offset+=rows.size
+                if(offset>=response.count){
+                    val exact=found.distinctBy{it.fileId.ifBlank{it.categoryId}}
+                    nameCache[key]=exact
+                    return exact
+                }
+                check(rows.isNotEmpty()){"LTX 同名查询分页不完整"}
+            }
+            error("LTX 同名查询超过安全页数")
+        }
         for(entry in selected){
             if(!allowMove()||PreviewUse.busy())return@withLock false
             session.requireValid()
             val f=entry.file
             // Keep provenance durable even if the response is lost or the process stops.
             check(store.index.tracked(current.account,"temp",current.hash).any{it.fileId==f.fileId&&it.pickCode==f.pickCode}){"LTX 视频关联尚未保存"}
+            val mode=LtxConflictPolicy.normalize(layout.ltxConflict)
+            val matches=named(f.name)
+            if(mode==LtxConflictPolicy.SMART&&matches.isNotEmpty()){
+                val sourceSha=f.sha1.ifBlank{repo.getFileInfo(f.fileId).sha1}
+                session.requireValid()
+                val duplicate=matches.firstOrNull{other->
+                    other.fileId.isNotBlank()&&other.pickCode.isNotBlank()&&
+                        LtxConflictPolicy.sameContent(sourceSha,other.sha1.ifBlank{repo.getFileInfo(other.fileId).sha1},f.size,other.size)
+                }
+                session.requireValid()
+                if(duplicate!=null){
+                    val info=repo.getFileInfo(duplicate.fileId)
+                    session.requireValid()
+                    check(info.pickCode==duplicate.pickCode&&info.paths.lastOrNull{it.fileId!=duplicate.fileId}?.fileId==target&&
+                        LtxConflictPolicy.sameContent(sourceSha,info.sha1,f.size,duplicate.size)){"LTX 重复视频位置或内容未核实"}
+                    store.index.recordMove(current.account,current.hash,current.cid,target,duplicate.fileId,duplicate.pickCode,"saved",true)
+                    UnifiedLog.event("magnet","ltx_duplicate_linked")
+                    continue
+                }
+            }
+            if(matches.isNotEmpty()&&mode==LtxConflictPolicy.SKIP){
+                UnifiedLog.event("magnet","ltx_name_conflict_skipped")
+                continue
+            }
+            var finalName=f.name
+            if(matches.isNotEmpty()){
+                var free:String?=null
+                for(attempt in 1..8){
+                    val candidate=LtxConflictPolicy.candidate(f.name,current.hash,mode,attempt)
+                    if(named(candidate).isEmpty()){free=candidate;break}
+                }
+                finalName=free?:error("LTX 同名冲突超过安全重命名次数")
+            }
+            if(!allowMove()||PreviewUse.busy())return@withLock false
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
                 session.requireValid()
+                if(finalName!=f.name){
+                    val renamed=repo.rename(RenameBean(f.fileId,finalName).toRequestBody())
+                    session.requireValid()
+                    check(renamed.state){"LTX 同名视频重命名失败"}
+                    UnifiedLog.event("magnet","ltx_conflict_renamed")
+                }
                 val moved=repo.move(mapOf("pid" to target,"fid[0]" to f.fileId))
                 session.requireValid()
                 check(moved.state){"LTX 视频移动失败"}
                 store.index.recordMove(current.account,current.hash,current.cid,target,f.fileId,f.pickCode,"saved",false)
                 github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
                 github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
+                nameCache.remove(finalName.lowercase(java.util.Locale.ROOT))
                 UnifiedLog.event("magnet","ltx_video_archived")
             }
         }

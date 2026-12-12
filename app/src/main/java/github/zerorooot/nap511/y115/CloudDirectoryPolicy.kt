@@ -7,7 +7,7 @@ enum class CloudFolder { TEMP, PLAYED, SAVED, SEEDS }
 data class CloudDirectoryLayout(
     val root:String="Y115", val temp:String="临时下载", val played:String="已播放",
     val saved:String="手动保存", val seeds:String="种子文件", val manualCid:String="",
-    val classifyTemp:Boolean=true, val archiveLtx:Boolean=true, val ltxMinMb:Int=300, val ltxDir:String="LTX"
+    val classifyTemp:Boolean=true, val archiveLtx:Boolean=true, val ltxMinMb:Int=300, val ltxDir:String="LTX", val ltxConflict:String=LtxConflictPolicy.SMART
 ) {
     fun name(folder:CloudFolder)=when(folder){
         CloudFolder.TEMP->temp; CloudFolder.PLAYED->played; CloudFolder.SAVED->saved; CloudFolder.SEEDS->seeds
@@ -24,4 +24,4 @@ data class CloudDirectoryLayout(
 object CloudDirectoryPolicy {
     fun validName(name:String)=name.isNotBlank()&&name==name.trim()&&name.length<=100&&name!="."&&name!=".."&&name.none{it in "/\\:*?\"<>|"||it.code<32}
 }
-fun SettingUiState.cloudLayout()=CloudDirectoryLayout(magnetRootName,magnetTempName,magnetPlayedName,magnetSavedName,magnetSeedsName,magnetManualSaveCid,magnetClassifyTemp,magnetLtxArchive,magnetLtxMinMb,magnetLtxDir)
+fun SettingUiState.cloudLayout()=CloudDirectoryLayout(magnetRootName,magnetTempName,magnetPlayedName,magnetSavedName,magnetSeedsName,magnetManualSaveCid,magnetClassifyTemp,magnetLtxArchive,magnetLtxMinMb,magnetLtxDir,magnetLtxConflict)

@@ -83,6 +83,7 @@ class ConfigKeyUtil {
         const val Y115_LTX_ARCHIVE = "y115LtxArchive"
         const val Y115_LTX_MIN_MB = "y115LtxMinMb"
         const val Y115_LTX_DIR = "y115LtxDir"
+        const val Y115_LTX_CONFLICT = "y115LtxConflict"
         const val Y115_DIR_PLAYED = "magnetPlayedName"
         const val Y115_DIR_SAVED = "magnetSavedName"
         const val Y115_DIR_SEEDS = "magnetSeedsName"
