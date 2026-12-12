@@ -111,6 +111,7 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
                 } finally {runtime.ready.value=true
                     github.zerorooot.nap511.y115.UnifiedLog.event("account",if(runtime.startupError.value)"startup_error" else "ready")
                     if(!runtime.startupError.value && UserSessionManager.uid.isNotBlank()) runCatching {
+                        github.zerorooot.nap511.y115.CategoryJobs.recover(this@NapApplication,UserSessionManager.uid)
                         github.zerorooot.nap511.y115.TempCategoryWorker.schedule(this@NapApplication)
                         if(github.zerorooot.nap511.y115.MaintenanceReads.minimal(UserSessionManager.uid)){
                             val wm=androidx.work.WorkManager.getInstance(this@NapApplication)
@@ -141,6 +142,7 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
                             settingsRepository.settingUiStateFlow.first{it.isLoaded&&it.uid==uid&&it.cookie==cookie}
                             if(UserSessionManager.uid==uid&&UserSessionManager.cookie==cookie){
                                 val queue=github.zerorooot.nap511.y115.MagnetParseQueue(this@NapApplication)
+                                github.zerorooot.nap511.y115.CategoryJobs.recover(this@NapApplication,uid)
                                 queue.recoverLegacyUnverified(uid)
                                 if(queue.hasPending(uid)||queue.hasWaitingLogin(uid)||queue.hasScheduledRetry(uid)||queue.hasRefresh(uid))
                                     github.zerorooot.nap511.y115.MagnetParseQueue.schedule(this@NapApplication,uid)

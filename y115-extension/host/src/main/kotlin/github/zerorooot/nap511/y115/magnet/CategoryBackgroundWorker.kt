@@ -11,6 +11,8 @@ import github.zerorooot.nap511.data.network.client.UserSessionManager
 import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
+import androidx.concurrent.futures.await
 import kotlinx.coroutines.withContext
 
 internal data class CategoryJobFolder(val cid:String,val name:String)
@@ -50,12 +52,24 @@ internal class CategoryJobs(private val context:Context){
     }
     companion object{
         private val lock=Any()
+        private fun workName(account:String)="y115-category-job-v2-"+account
         fun schedule(context:Context,account:String){
             if(account.isBlank())return
             val request=OneTimeWorkRequestBuilder<CategoryBackgroundWorker>()
-                .setInputData(workDataOf("account" to account))
+                .setInputData(workDataOf("account" to account,"version" to 2))
+                .setBackoffCriteria(BackoffPolicy.LINEAR,10,java.util.concurrent.TimeUnit.SECONDS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-            WorkManager.getInstance(context).enqueueUniqueWork("y115-category-job-"+account,ExistingWorkPolicy.APPEND_OR_REPLACE,request)
+            WorkManager.getInstance(context).enqueueUniqueWork(workName(account),ExistingWorkPolicy.APPEND_OR_REPLACE,request)
+        }
+        suspend fun recover(context:Context,account:String){
+            if(account.isBlank()||CategoryJobs(context).list(account).none{it.active})return
+            val wm=WorkManager.getInstance(context)
+            val existing=wm.getWorkInfosForUniqueWork(workName(account)).await()
+            if(existing.none{!it.state.isFinished})schedule(context,account)
+        }
+        suspend fun schedulerState(context:Context,account:String):String{
+            val works=WorkManager.getInstance(context).getWorkInfosForUniqueWork(workName(account)).await()
+            return when{works.any{it.state==WorkInfo.State.RUNNING}->"执行中";works.any{it.state==WorkInfo.State.ENQUEUED}->"等待系统调度或网络";works.any{it.state==WorkInfo.State.BLOCKED}->"等待前序任务";else->"未运行"}
         }
     }
 }
@@ -65,53 +79,87 @@ class CategoryBackgroundWorker @AssistedInject constructor(
     private val repo:FileRepository,private val settings:SettingsRepository
 ):CoroutineWorker(context,params){
     override suspend fun doWork():Result{
+        // Retire obsolete retry chains after upgrade; persisted jobs are recovered by the v2 scheduler.
+        if(inputData.getInt("version",0)!=2)return Result.success()
         val account=inputData.getString("account")?:return Result.success()
-        if(!AccountRuntime.awaitReady())return Result.retry()
-        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         val jobs=CategoryJobs(applicationContext)
-        val job=jobs.list(account).lastOrNull{it.active}?:return Result.success()
-        fun current()=jobs.list(account).firstOrNull{it.id==job.id}
-        fun pause(reason:String){jobs.update(account,job.id){if(it.active)it.copy(state="paused",notice=reason)else it}}
-        if(cfg.uid!=account||UserSessionManager.uid!=account){pause("账号变化，切回原账号后继续");return Result.success()}
-        if(cfg.cloudLayout()!=job.layout){pause("目录设置变化，请恢复原设置后继续");return Result.success()}
-        suspend fun safe():Boolean{
-            val state=settings.settingUiStateFlow.value
-            return current()?.state=="running"&&state.uid==account&&UserSessionManager.uid==account&&state.cloudLayout()==job.layout&&
-                !PreviewUse.busy()&&!TransferGuard.active(applicationContext,account)&&!MagnetParsePriority.active(account)&&!DirectoryRequestGuard.blocked()
+        fun next()=jobs.list(account).lastOrNull{it.active}
+        if(next()==null)return Result.success()
+        val ready=kotlinx.coroutines.withTimeoutOrNull(30000L){AccountRuntime.awaitReady()}==true
+        if(!ready){
+            next()?.let{j->jobs.update(account,j.id){if(it.active)it.copy(state="queued",notice="等待账号初始化")else it}}
+            return Result.retry()
         }
-        jobs.update(account,job.id){if(it.active)it.copy(state="running")else it}
-        return try{
-            withContext(MaintenanceBudget(account,false,24)+DirectoryBudget(24)){
-                val service=PreviewRepository(repo,PreviewStore(applicationContext)).apply{layout=job.layout}
-                for(folder in job.folders.filter{f->job.results.none{it.cid==f.cid}}.take(3)){
-                    if(!safe())break
-                    val resumed=current()?.currentCid==folder.cid
-                    jobs.update(account,job.id){it.copy(current=folder.name,currentCid=folder.cid)}
-                    try{
-                        val result=service.classifySelectedFolder(account,folder.cid,folder.name,job.category,
-                            expectedParent=if(resumed)null else job.parent,allowMove={safe()})
-                        jobs.update(account,job.id){it.copy(current="",currentCid="",results=(it.results+CategoryJobResult(folder.cid,folder.name,if(result.skipped!=null)"skipped" else "success",result.message)).distinctBy{r->r.cid})}
-                    }catch(e:CancellationException){throw e}
-                    catch(e:Exception){
-                        if(DirectoryRequestGuard.stop(e)||AccountLoginGate.isRejection(e)||!safe())throw e
-                        jobs.update(account,job.id){it.copy(current="",currentCid="",results=(it.results+CategoryJobResult(folder.cid,folder.name,"failed",e.message?.take(180)?:LogSafety.errorType(e))).distinctBy{r->r.cid})}
-                    }
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        val deadline=android.os.SystemClock.elapsedRealtime()+6*60*1000L
+        while(android.os.SystemClock.elapsedRealtime()<deadline){
+            val job=next()?:return Result.success()
+            fun current()=jobs.list(account).firstOrNull{it.id==job.id}
+            fun note(state:String,message:String){jobs.update(account,job.id){if(it.active)it.copy(state=state,notice=message)else it}}
+            if(cfg.uid!=account||UserSessionManager.uid!=account){note("paused","账号变化，切回原账号后继续");continue}
+            if(settings.settingUiStateFlow.value.cloudLayout()!=job.layout){note("paused","目录设置变化，请恢复原设置后继续");continue}
+            suspend fun blocker():String?{
+                val state=settings.settingUiStateFlow.value
+                return when{
+                    current()?.active!=true->"任务已暂停或取消"
+                    state.uid!=account||UserSessionManager.uid!=account||AccountRuntime.switching.get()->"账号已切换"
+                    state.cookie.isBlank()||UserSessionManager.cookie.isBlank()->"等待登录"
+                    state.cloudLayout()!=job.layout->"目录设置已变化"
+                    DirectoryRequestGuard.blocked()->"115接口限流，等待恢复"
+                    PreviewUse.busy()->"等待播放器或磁力详情关闭"
+                    TransferGuard.active(applicationContext,account)->"等待文件传输结束"
+                    else->null
                 }
             }
-            val after=current()
-            if(after?.state=="running"){
-                if(after.results.size>=after.folders.size)jobs.update(account,job.id){it.copy(state="done",current="",currentCid="")}
-                else if(!safe()){pause("操作条件变化，点击继续恢复");return Result.success()}
-                else {jobs.update(account,job.id){it.copy(state="queued")};return Result.retry()}
+            suspend fun safe()=current()?.state=="running"&&blocker()==null
+            val blocked=blocker()
+            if(blocked!=null){
+                if(current()?.active!=true)continue
+                if(blocked=="账号已切换"||blocked=="目录设置已变化"||blocked=="等待登录"){note("paused",blocked);continue}
+                note("queued",blocked)
+                UnifiedLog.event("magnet","category_background_wait")
+                return Result.retry()
             }
-            if(jobs.list(account).any{it.active})Result.retry()else Result.success()
-        }catch(e:CancellationException){throw e}
-        catch(e:Exception){
-            UnifiedLog.event("magnet","category_background_deferred",error=e)
-            if(DirectoryRequestGuard.stop(e)&&!DirectoryRequestGuard.blocked()){
-                jobs.update(account,job.id){if(it.active)it.copy(state="queued",notice="本轮请求额度用完，继续时恢复")else it}
-                Result.retry()
-            }else{pause("任务暂停："+(e.message?.take(120)?:LogSafety.errorType(e)));Result.success()}
+            note("running","正在核实目录")
+            val service=PreviewRepository(repo,PreviewStore(applicationContext)).apply{layout=job.layout}
+            val folder=current()?.let{j->j.folders.firstOrNull{f->j.results.none{it.cid==f.cid}}}
+            if(folder==null){
+                jobs.update(account,job.id){if(it.active)it.copy(state="done",current="",currentCid="",notice="分类完成")else it}
+                continue
+            }
+            val resumed=current()?.currentCid==folder.cid
+            jobs.update(account,job.id){if(it.active)it.copy(current=folder.name,currentCid=folder.cid,notice="正在核实目录并分类")else it}
+            try{
+                val result=withContext(MaintenanceBudget(account,false,24)+DirectoryBudget(24)){
+                    service.classifySelectedFolder(account,folder.cid,folder.name,job.category,
+                        expectedParent=if(resumed)null else job.parent,allowMove={safe()})
+                }
+                jobs.update(account,job.id){it.copy(current="",currentCid="",notice="",results=(it.results+CategoryJobResult(folder.cid,folder.name,if(result.skipped!=null)"skipped" else "success",result.message)).distinctBy{r->r.cid})}
+                UnifiedLog.event("magnet","category_background_processed")
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                UnifiedLog.event("magnet","category_background_deferred",error=e)
+                val reason=blocker()
+                if(current()?.active!=true)continue
+                if(reason!=null||DirectoryRequestGuard.stop(e)||AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred){
+                    if(AccountLoginGate.isRejection(e)||reason=="账号已切换"||reason=="目录设置已变化"||reason=="等待登录"){
+                        note("paused",reason?:"登录失效，登录后继续")
+                        continue
+                    }
+                    note("queued",reason?:e.message?.take(120)?:"等待请求预算恢复")
+                    return Result.retry()
+                }
+                jobs.update(account,job.id){it.copy(current="",currentCid="",notice="",results=(it.results+CategoryJobResult(folder.cid,folder.name,"failed",e.message?.take(180)?:LogSafety.errorType(e))).distinctBy{r->r.cid})}
+            }
+            if(current()?.let{it.active&&it.results.size>=it.folders.size}==true)
+                jobs.update(account,job.id){if(it.active)it.copy(state="done",current="",currentCid="",notice="分类完成")else it}
+            // Stay in the same work invocation for normal progress; no retry backoff between folders.
+            delay(750)
         }
+        if(next()!=null){
+            next()?.let{j->jobs.update(account,j.id){if(it.active)it.copy(state="queued",notice="本轮时间结束，继续下一轮")else it}}
+            CategoryJobs.schedule(applicationContext,account)
+        }
+        return Result.success()
     }
 }

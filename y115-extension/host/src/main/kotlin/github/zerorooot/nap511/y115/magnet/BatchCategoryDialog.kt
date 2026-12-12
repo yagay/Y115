@@ -65,10 +65,20 @@ fun CategoryBackgroundTasks(account:String){
     val store=remember(context){CategoryJobs(context)}
     var jobs by remember(account){mutableStateOf(store.list(account))}
     var detail by remember(account){mutableStateOf<String?>(null)}
-    LaunchedEffect(account){while(true){jobs=store.list(account);delay(1000)}}
+    var scheduler by remember(account){mutableStateOf("")}
+    LaunchedEffect(account){
+        runCatching{CategoryJobs.recover(context,account)}
+        while(true){
+            jobs=store.list(account)
+            if(jobs.any{it.active})scheduler=runCatching{CategoryJobs.schedulerState(context,account)}.getOrDefault("无法读取调度状态") else scheduler=""
+            delay(1500)
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text("批量分类后台任务",style=MaterialTheme.typography.titleSmall)
         if(jobs.isEmpty())Text("暂无任务",style=MaterialTheme.typography.bodySmall)
+        if(scheduler.isNotBlank())Text("后台调度：$scheduler",style=MaterialTheme.typography.bodySmall)
+        if(scheduler=="未运行"&&jobs.any{it.active})TextButton(onClick={CategoryJobs.schedule(context,account)}){Text("恢复后台分类")}
         jobs.take(20).forEach{job->
             Text("批量重新分类 · "+when(job.state){"queued"->"等待";"running"->"处理中";"paused"->"暂停";"cancelled"->"已取消";else->"完成"})
             LinearProgressIndicator(progress={job.results.size.toFloat()/job.folders.size.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
