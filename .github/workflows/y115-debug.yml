@@ -28,7 +28,26 @@ jobs:
       - run: chmod +x gradlew
       - name: Check extension source boundary
         run: python3 tools/check-module-layout.py
-      - run: ./gradlew :y115-api:testDebugUnitTest :y115-extension:testDebugUnitTest :app:assembleDebug -PABI_FILTERS=arm64-v8a
+      - name: Build and test modules (retry temporary repository errors)
+        shell: bash
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew :y115-api:testDebugUnitTest :y115-extension:testDebugUnitTest :app:assembleDebug -PABI_FILTERS=arm64-v8a --stacktrace 2>&1 | tee module-build.log; then
+              exit 0
+            fi
+            if ! grep -Eqi '429|Too Many Requests|502|503|504|Read timed out|Connection reset' module-build.log; then
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 20))
+          done
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Y115-module-build-diagnostics
+          path: module-build.log
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         if: always()
         with:

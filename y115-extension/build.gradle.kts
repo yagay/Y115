@@ -23,7 +23,13 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.converter.gson)
     implementation(libs.okhttp)
+    // Match the host runtime versions rather than resolving older transitive
+    // Android coroutine / serialization dependencies in library unit tests.
     implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }
