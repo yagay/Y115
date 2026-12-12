@@ -12,9 +12,11 @@ internal class CloudHistorySyncService(private val repo:FileRepository,private v
         onProgress:(String)->Unit={}):Int=cloudHistorySyncLock.withLock{
         val session=SessionGuard.capture(account)
         val index=store.index
+        val maintenance=kotlinx.coroutines.currentCoroutineContext()[MaintenanceBudget]
+        val incrementalPages=if(maintenance?.automatic==true)1 else 3
         var pagesRead=0
         val types=listOf(OfflineTaskType.CompletedList,OfflineTaskType.DownloadingList,OfflineTaskType.FailedList)
-        val counts=if(full)try{repo.getOfflineTaskCount().takeIf{it.state}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;null}else null
+        val counts=if(full)try{repo.getOfflineTaskCount().takeIf{it.state}}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred||DirectoryRequestGuard.stop(e))throw e;null}else null
         session.requireValid()
         val expected=counts?.totalCount
         val details=mutableListOf<String>()
@@ -109,7 +111,7 @@ internal class CloudHistorySyncService(private val repo:FileRepository,private v
                     UnifiedLog.event("magnet_index","cloud_history_page_${type.name}_p${page}_pages${response.pageCount}_rows${response.tasks.size}_count${response.count}_total${response.total}",code=unique.size)
                     if(full)index.setHistorySyncPage(account,type.name,if(done)0 else page+1)
                     onProgress("$label：第 $page / ${response.pageCount.coerceAtLeast(page)} 页 · 本次读取 ${unique.size} · 本地 ${index.cloudHistoryCount(account)}")
-                    if(done||!full&&page>=3){
+                    if(done||!full&&page>=incrementalPages){
                         details.add("$label：${unique.size}/${expectedType?:"未知"}"+if(startPage>1)"（续读）" else "")
                         break
                     }

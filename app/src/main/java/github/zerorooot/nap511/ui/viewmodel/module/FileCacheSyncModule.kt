@@ -105,18 +105,9 @@ class FileCacheSyncModule(
                         // 所以这里继续沿用不带 sort 的整页刷新路径。
                         navigator.refresh(currentCid, true)
                     } else {
-                        // 非当前展示目录：FileCacheManager 在 notifyRemoteRefresh 中已清空对应 cid 的缓存
-                        // 此时无需修改 UI 的 source，后台静默拉取/更新该 cid 缓存即可（或等切入时懒加载）
-                        // 关键修复点：把事件里携带的**目标目录排序快照**透传下去，
-                        // 让静默预拉使用「目标目录自己的 order / isAsc / fcMix」而不是当前展示目录的排序，
-                        // 从而修复解压完成后自动刷新跳序 / 不遵循 fcmix 的问题。
-                        // 快照为 null（冷目录）时由 onUpdateFileCache 实现方回退兜底，与修复前行为一致。
-                        XLog.d(
-                            "RemoteRefreshRequired: non-current cid=${event.cid}, " +
-                                    "currentCid=$currentCid, " +
-                                    "sort=${event.sort?.let { "order=${it.order}, isAsc=${it.isAsc}, fcMix=${it.fcMix}" } ?: "null"}"
-                        )
-                        onUpdateFileCache(event.cid, event.sort)
+                        // RemoteRefreshRequired already invalidated this directory. Do not
+                        // silently prefetch unrelated directories; navigation will lazily read it.
+                        github.zerorooot.nap511.y115.UnifiedLog.event("directory_guard","non_visible_refresh_deferred")
                     }
                 }
             }

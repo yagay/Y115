@@ -45,8 +45,8 @@ class TempCategoryWorker @AssistedInject constructor(
                 if(!safe())break
                 val key=account+"_"+item.key
                 // Persist before I/O, so interruption or process death cannot trigger a retry storm.
-                prefs.edit().putLong("next_"+key,System.currentTimeMillis()+MaintenanceReadPolicy.FAILURE_DELAY_MS)
-                    .putString("status_"+key,"待核实").commit()
+                check(prefs.edit().putLong("next_"+key,System.currentTimeMillis()+MaintenanceReadPolicy.FAILURE_DELAY_MS)
+                    .putString("status_"+key,"待核实").commit()){"无法保存清理检查状态"}
                 checked++
                 setProgress(workDataOf("checked" to checked,"pending" to candidates.size,"deleted" to deleted))
                 val moved=service.cleanupReplaced(item,allowDelete={safe()})

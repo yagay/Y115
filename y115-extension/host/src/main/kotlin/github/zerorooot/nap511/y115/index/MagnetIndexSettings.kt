@@ -49,12 +49,14 @@ fun MagnetIndexSettings(){
     var scopePaused by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_paused_"+account,false))}
     var scopeResult by remember(account){mutableStateOf<MagnetIndexProgress?>(null)}
     var scopeResultTime by remember(account){mutableLongStateOf(0L)}
-    var scopedAuto by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_auto_"+account,true))}
+    var scopedAuto by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_auto_"+account,false))}
+    var cleanupAuto by remember(account){mutableStateOf(TempCategoryWorker.enabled(context,account))}
+    var maintenanceLimit by remember(account){mutableIntStateOf(MaintenanceReads.limit(account))}
     var scopedRepair by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_repair_"+account,true))}
     var recursive by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_recursive_"+account,true))}
-    var minutes by remember(account){mutableStateOf(historyPrefs.getInt("scope_minutes_"+account,15).toString())}
-    var pages by remember(account){mutableStateOf(historyPrefs.getInt("scope_pages_"+account,20).toString())}
-    var delaySeconds by remember(account){mutableStateOf(historyPrefs.getInt("scope_delay_"+account,2).toString())}
+    var minutes by remember(account){mutableStateOf(historyPrefs.getInt("scope_minutes_"+account,60).coerceIn(60,1440).toString())}
+    var pages by remember(account){mutableStateOf(historyPrefs.getInt("scope_pages_"+account,8).coerceIn(1,24).toString())}
+    var delaySeconds by remember(account){mutableStateOf(historyPrefs.getInt("scope_delay_"+account,3).coerceIn(3,60).toString())}
     var pickerOpen by remember(account){mutableStateOf(false)}
     var advancedRoots by remember(account){mutableStateOf(false)}
     var folderNames by remember(account){mutableStateOf(runCatching{
@@ -79,9 +81,11 @@ fun MagnetIndexSettings(){
                 check(AccountRuntime.awaitReady()){"账号尚未准备好"}
                 val access=dagger.hilt.android.EntryPointAccessors.fromApplication(context.applicationContext,CategorySettingsAccess::class.java)
                 val service=PreviewRepository(access.categoryFileRepository(),PreviewStore(context))
-                val pages=service.syncCloudHistory(account,full,allowSync={
-                    UserSessionManager.uid==account&&!DirectoryRequestGuard.blocked()&&!TransferGuard.active(context,account)
-                },onProgress={cloudNote=it})
+                val pages=withContext(MaintenanceBudget(account,false,24)){
+                    service.syncCloudHistory(account,full,allowSync={
+                        UserSessionManager.uid==account&&!DirectoryRequestGuard.blocked()&&!TransferGuard.active(context,account)
+                    },onProgress={cloudNote=it})
+                }
                 cloudNote="本轮读取 $pages 页，具体覆盖情况见下方统计"
             }catch(e:CancellationException){cloudNote="已暂停，已保存的记录及完整同步进度保留";throw e}
             catch(e:Exception){cloudNote="同步中止，已保存进度："+LogSafety.errorType(e)}
@@ -92,6 +96,11 @@ fun MagnetIndexSettings(){
     val manager=remember(context){WorkManager.getInstance(context.applicationContext)}
     val manualFlow=remember(manager){manager.getWorkInfosForUniqueWorkFlow(MagnetIndexWorker.IMMEDIATE)}
     val periodicFlow=remember(manager){manager.getWorkInfosForUniqueWorkFlow(MagnetIndexWorker.PERIODIC)}
+    val cleanupFlow=remember(manager){manager.getWorkInfosForUniqueWorkFlow(TempCategoryWorker.MANUAL)}
+    val cleanupWork by cleanupFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    val cleanupActive=cleanupWork.firstOrNull{!it.state.isFinished}
+    val cleanupLast=cleanupWork.firstOrNull{it.state.isFinished}
+    val pendingCleanup=remember(account,cleanupWork){PreviewStore(context).activeRecords(account).count{it.oldCleanupKeys.orEmpty().isNotEmpty()}}
     val manual by manualFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val periodic by periodicFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val manualActive=manual.firstOrNull{!it.state.isFinished}
@@ -117,6 +126,35 @@ fun MagnetIndexSettings(){
         finally{submitting=false}
     }
     Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Text("请求保护与后台维护",style=MaterialTheme.typography.titleMedium)
+        Text("目录、离线历史和索引共用后台读取预算。自动维护每10分钟最多 $maintenanceLimit 次实际请求；达到预算即停止，不会自动重试。手动维护单次最多24次。",style=MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            listOf(4,8,12,16,24).forEach{n->
+                FilterChip(selected=maintenanceLimit==n,enabled=account.isNotBlank(),onClick={maintenanceLimit=n;MaintenanceReads.setLimit(account,n)},label={Text(n.toString())})
+            }
+        }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("后台核实并清理旧下载",Modifier.weight(1f))
+            Switch(cleanupAuto,{value->cleanupAuto=value;TempCategoryWorker.setEnabled(context,account,value)},enabled=account.isNotBlank())
+        }
+        Text("默认关闭。开启后最多每6小时核实一条旧任务；核实失败保留文件，6小时内不重复核实。待处理记录：$pendingCleanup",style=MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            TextButton(enabled=cleanupActive==null&&pendingCleanup>0&&account.isNotBlank(),onClick={
+                cleanupConfirmation.request("核实并清理旧下载？","本轮最多处理2条旧任务。仅在新旧文件及目录归属全部核实后，才将旧副本移入回收站；不确定的文件会保留。"){
+                    TempCategoryWorker.manual(context,account)
+                }
+            }){Text("手动核实并清理")}
+            if(cleanupActive!=null)TextButton(onClick={manager.cancelUniqueWork(TempCategoryWorker.MANUAL)}){Text("停止")}
+        }
+        if(cleanupActive!=null){
+            LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
+            Text("已核实 ${cleanupActive.progress.getInt("checked",0)} 条 · 已清理 ${cleanupActive.progress.getInt("deleted",0)} 个目录",style=MaterialTheme.typography.bodySmall)
+        }else cleanupLast?.let{
+            Text(if(it.state==WorkInfo.State.CANCELLED)"上次手动清理已取消，待核实记录保留"
+                else "上次核实 ${it.outputData.getInt("checked",0)} 条 · 清理 ${it.outputData.getInt("deleted",0)} 个 · 剩余 ${it.outputData.getInt("pending",pendingCleanup)} 条"+if(it.outputData.getBoolean("paused",false))" · 已暂停" else "",
+                style=MaterialTheme.typography.bodySmall)
+        }
+        HorizontalDivider()
         Text("云下载历史数据库",style=MaterialTheme.typography.titleMedium)
         Text("本地永久保存 · $cloudCount 个不同 Hash · $cloudRows 条任务快照 · LTX 索引 $cloudLtxCount 条")
         if(cloudSummary.isNotBlank())Text(cloudSummary,style=MaterialTheme.typography.bodySmall)
@@ -132,7 +170,7 @@ fun MagnetIndexSettings(){
                 CloudHistoryWorker.schedule(context,account,value)
             },enabled=account.isNotBlank())
         }
-        Text("普通云历史查询自动保存；删除云端任务不会删除本地记录。完整同步不扫描文件夹，增量每类最多3页。",style=MaterialTheme.typography.bodySmall)
+        Text("普通云历史查询自动保存；删除云端任务不会删除本地记录。完整同步分批保留断点，不扫描文件夹；手动增量每类最多3页，后台每类最多1页。",style=MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             TextButton(enabled=!cloudBusy&&account.isNotBlank(),onClick={startCloudSync(true)}){Text("完整同步 / 继续")}
             TextButton(enabled=!cloudBusy&&account.isNotBlank(),onClick={startCloudSync(false)}){Text("增量同步")}
@@ -230,7 +268,7 @@ fun MagnetIndexSettings(){
         Text("手动同步仅检查已选目录，不先读取云下载历史；每轮达到请求上限后保留断点。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("自动同步指定目录",Modifier.weight(1f))
-            Switch(scopedAuto,{scopedAuto=it;historyPrefs.edit().putBoolean("scope_auto_"+account,it).apply()},enabled=!busy)
+            Switch(scopedAuto,{scopedAuto=it;historyPrefs.edit().putBoolean("scope_auto_"+account,it).apply();MagnetIndexWorker.schedule(context)},enabled=!busy)
         }
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("自动修复磁力与 CID 关联",Modifier.weight(1f))
@@ -240,12 +278,12 @@ fun MagnetIndexSettings(){
             Text("包含子目录",Modifier.weight(1f))
             Switch(recursive,{recursive=it;historyPrefs.edit().putBoolean("scope_recursive_"+account,it).apply()},enabled=!busy)
         }
-        OutlinedTextField(minutes,{minutes=it},label={Text("同步间隔（15–1440分钟）")},enabled=!busy,singleLine=true)
-        OutlinedTextField(pages,{pages=it},label={Text("每轮目录请求上限（1–100）")},enabled=!busy,singleLine=true)
-        OutlinedTextField(delaySeconds,{delaySeconds=it},label={Text("目录请求间隔（2–60秒）")},enabled=!busy,singleLine=true)
+        OutlinedTextField(minutes,{minutes=it},label={Text("同步间隔（60–1440分钟）")},enabled=!busy,singleLine=true)
+        OutlinedTextField(pages,{pages=it},label={Text("每轮目录请求上限（1–24）")},enabled=!busy,singleLine=true)
+        OutlinedTextField(delaySeconds,{delaySeconds=it},label={Text("目录请求间隔（3–60秒）")},enabled=!busy,singleLine=true)
         TextButton(enabled=!busy&&account.isNotBlank(),onClick={
             val m=minutes.toIntOrNull();val p=pages.toIntOrNull();val d=delaySeconds.toIntOrNull()
-            if(m==null||m !in 15..1440||p==null||p !in 1..100||d==null||d !in 2..60)note="同步参数超出范围"
+            if(m==null||m !in 60..1440||p==null||p !in 1..24||d==null||d !in 3..60)note="同步参数超出范围"
             else {
                 historyPrefs.edit().putInt("scope_minutes_"+account,m).putInt("scope_pages_"+account,p).putInt("scope_delay_"+account,d).apply()
                 MagnetIndexWorker.schedule(context)
@@ -265,7 +303,7 @@ fun MagnetIndexSettings(){
             Switch(checked=enabled,onCheckedChange={value->
                 enabled=value;index.setEnabled(value)
                 scope.launch{
-                    if(value)enqueue() else withContext(Dispatchers.IO){MagnetIndexWorker.cancel(context)}
+                    if(value)withContext(Dispatchers.IO){MagnetIndexWorker.schedule(context)} else withContext(Dispatchers.IO){MagnetIndexWorker.cancel(context)}
                 }
             })
         }
