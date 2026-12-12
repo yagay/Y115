@@ -511,7 +511,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         session.requireValid()
         val last=page.path.lastOrNull()?:return@withLock false
         if(!page.isSuccess||last.cid!=current.cid||last.name!=current.name||
-            !DirectoryScope.matches(current.cid,page.cid,last.cid)||!current.name.startsWith("Y115-preview-"))return@withLock false
+            !DirectoryScope.matches(current.cid,page.cid,last.cid)||current.name.startsWith("Y115-batch-",true))return@withLock false
         val root=page.path.firstOrNull{it.pid=="0"&&it.name==layout.root}?:return@withLock false
         val temp=page.path.firstOrNull{it.pid==root.cid&&it.name==layout.temp}?:return@withLock false
         if(last.pid!=temp.cid&&page.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return@withLock false
@@ -519,7 +519,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         var journal=if(!layout.archiveLtx&&knownPositive)LtxArchiveJournal(emptyList(),positive=true,scanned=true)
             else resumeLtxScan(current,page,allowMove)
         if(!journal.scanned||!allowMove()||PreviewUse.busy())return@withLock false
-        val positive=knownPositive||journal.positive
+        val positive=knownPositive||journal.positive||page.path.any{it.cid==last.pid&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX}
         if(!positive){store.finishLtxArchive(current);return@withLock true}
         store.observeLtx(current)
         val categoryTarget=if(page.path.any{it.cid==last.pid&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX})last.pid
@@ -823,6 +823,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val selected=if(category!=null)category else {
             val manual=store.manualCategory(account,cid,match?.hash?:record?.hash)
             val alreadyLtx=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX}
+            if(alreadyLtx&&manual!=TempCategoryPolicy.OTHER&&layout.archiveLtx&&layout.classifyTemp){
+                if(record!=null)store.enqueueExistingLtx(record)
+                else UnifiedLog.event("magnet","ltx_existing_no_record")
+            }
             // Return before target resolution or move; no category directory is created for skipped items.
             val initialSkip=TempCategoryPolicy.automaticSkip(manual,alreadyLtx,true)
             if(initialSkip!=null)return@withLock FolderCategoryResult(skipped=initialSkip)
@@ -871,8 +875,43 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(category!=null&&category!=TempCategoryPolicy.UNKNOWN){
             store.setManualCategory(account,cid,match?.hash?:record?.hash,category)
         }
+        if(selected==TempCategoryPolicy.LTX&&layout.classifyTemp&&layout.archiveLtx){
+            if(record!=null)store.enqueueExistingLtx(record)
+            else UnifiedLog.event("magnet","ltx_existing_no_record")
+        }
         UnifiedLog.event("magnet","manual_category_done")
         FolderCategoryResult(category=selected,moved=actual!=target.cid)
+    }
+    /** Explicit local-first backfill; only list the configured temporary LTX category, never other roots. */
+    suspend fun queueExistingLtx(account:String,allowMove:suspend ()->Boolean={true},onProgress:(String)->Unit={}):String=submitLock.withLock{
+        check(layout.classifyTemp&&layout.archiveLtx&&allowMove()){"LTX 归档未启用或当前无法操作"}
+        val session=SessionGuard.capture(account)
+        val temp=existingManagedFolder(account,CloudFolder.TEMP)?:return@withLock "临时目录不存在或未核实"
+        val category=cloud.tempCategory(account,layout,TempCategoryPolicy.LTX).cid
+        session.requireValid()
+        val records=store.activeRecords(account).associateBy{it.cid}
+        var offset=0
+        var queued=0
+        var skipped=0
+        val seen=mutableSetOf<String>()
+        repeat(20){
+            if(!allowMove())return@withLock "已登记 $queued 个，跳过 $skipped 个；已暂停"
+            val page=repo.getFiles(cid=category,limit=200,offset=offset,fcMix=1)
+            session.requireValid()
+            check(page.isSuccess&&DirectoryScope.matches(category,page.cid,page.path.lastOrNull()?.cid)&&page.path.lastOrNull()?.pid==temp){"LTX 临时目录核实失败"}
+            val rows=page.fileBeanList
+            for(file in rows){
+                if(file.fileId.isNotBlank()) {skipped++;continue}
+                check(DirectoryScope.childFolder(category,file.categoryId,file.parentId)&&seen.add(file.categoryId)){"LTX 目录分页重复或归属异常"}
+                val record=records[file.categoryId]
+                if(record!=null&&record.name==file.name&&store.enqueueExistingLtx(record))queued++ else skipped++
+            }
+            offset+=rows.size
+            onProgress("已检查 $offset / ${page.count}；已登记 $queued；待核实或跳过 $skipped")
+            if(offset>=page.count)return@withLock "已登记 $queued 个归档任务；待核实或跳过 $skipped 个。后台按请求预算继续处理。"
+            check(rows.isNotEmpty()){"LTX 目录分页不完整"}
+        }
+        "已登记 $queued 个，跳过 $skipped 个；达到本轮扫描上限"
     }
     data class CategoryRepair(val cid:String,val name:String,val parent:String,val evidence:String,
         val target:String=TempCategoryPolicy.LTX,val key:String="",val hash:String="")

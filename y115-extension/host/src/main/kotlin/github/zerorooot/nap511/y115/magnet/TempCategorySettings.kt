@@ -125,6 +125,26 @@ fun TempCategorySettings(uiState:SettingUiState){
     }
     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text("旧任务不再后台自动扫描。可在临时目录的文件夹菜单直接分类。",style=MaterialTheme.typography.bodySmall)
+        Text("LTX 已有视频归档",style=MaterialTheme.typography.titleSmall)
+        Text("仅检查临时下载/LTX 的任务目录；有本地完成凭证和磁力关联才加入归档队列，不删除文件。",style=MaterialTheme.typography.bodySmall)
+        TextButton(enabled=enabled&&uiState.magnetLtxArchive&&!busy,onClick={
+            busy=true
+            job=scope.launch{
+                try{
+                    val access=EntryPointAccessors.fromApplication(context,CategorySettingsAccess::class.java)
+                    val service=PreviewRepository(access.categoryFileRepository(),store).apply{this.layout=layout}
+                    val result=kotlinx.coroutines.withContext(MaintenanceBudget(account,false,24)+DirectoryBudget(24)){
+                        service.queueExistingLtx(account,allowMove={
+                            val latest=access.categorySettingsRepository().settingUiStateFlow.value
+                            latest.uid==account&&latest.cloudLayout()==layout&&!PreviewUse.busy()&&!TransferGuard.active(context,account)&&!DirectoryRequestGuard.blocked()
+                        },onProgress={saveRepairResult(it)})
+                    }
+                    saveRepairResult(result)
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){saveRepairResult("归档登记暂停："+(e.message?.take(100)?:LogSafety.errorType(e)))}
+                finally{busy=false;job=null}
+            }
+        }){Text("整理已有 LTX 视频")}
         Text("精准历史分类修复",style=MaterialTheme.typography.titleSmall)
         Row(verticalAlignment=Alignment.CenterVertically){
             Checkbox(useLocal,{useLocal=it;prefs.edit().putBoolean("local_"+account,it).apply()},enabled=!busy)

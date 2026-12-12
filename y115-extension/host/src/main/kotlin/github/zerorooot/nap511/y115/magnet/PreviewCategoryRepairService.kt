@@ -190,7 +190,7 @@ internal class PreviewCategoryRepairService(
                         finish(entry,RepairReason.OUTSIDE_TEMP);continue
                     }
                     if(actual==target){
-                        store.categoryUpdate(record,target,true,record.magnetName,null)
+                        store.categoryUpdate(record,target,true,record.magnetName,null).also{if(layout.archiveLtx&&layout.classifyTemp)store.enqueueExistingLtx(it)}
                         finish(entry,RepairReason.ALREADY);continue
                     }
                     if(actual!=record.parent&&actual!=record.pendingCategoryParent){
@@ -216,7 +216,7 @@ internal class PreviewCategoryRepairService(
                     session.requireValid()
                     val last=after.path.lastOrNull()
                     val ok=after.isSuccess&&DirectoryScope.matches(record.cid,after.cid,last?.cid)&&last?.pid==target&&last?.name==record.name
-                    if(ok)store.categoryUpdate(record,target,true,record.magnetName,null)
+                    if(ok)store.categoryUpdate(record,target,true,record.magnetName,null).also{if(layout.archiveLtx&&layout.classifyTemp)store.enqueueExistingLtx(it)}
                     finish(group.first{it.cid==record.cid},if(ok)RepairReason.MOVED else RepairReason.MOVE_UNCONFIRMED)
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(parent)
                 }
@@ -377,7 +377,7 @@ internal class PreviewCategoryRepairService(
                             val matched=after.singleOrNull{it.fileId.isBlank()&&it.categoryId==item.cid&&it.name==item.name&&
                                 DirectoryScope.childFolder(target,it.categoryId,it.parentId)}
                             if(matched!=null){
-                                store.categoryUpdate(item,target,true,item.magnetName,null);moved++
+                                store.categoryUpdate(item,target,true,item.magnetName,null).also{if(layout.archiveLtx&&layout.classifyTemp)store.enqueueExistingLtx(it)};moved++
                             }
                             parents.remove(entry.parent)
                             github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
