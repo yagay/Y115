@@ -1,0 +1,52 @@
+package github.zerorooot.nap511.y115
+
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.Locale
+
+data class FileFilterState(val type:Int=0,val minimum:Int=0,val maximum:Int=0){
+    val valid get()=type in 0..7&&FolderSizeFilter.valid(minimum,maximum)&&(type!=7||minimum==0&&maximum==0)
+    val active get()=type!=0||minimum>0||maximum>0
+    fun label()=listOfNotNull(FileFilterPolicy.name(type).takeIf{type!=0},
+        FolderSizeFilter.label(minimum,maximum).takeIf{minimum>0||maximum>0}).joinToString(" · ").ifBlank{"不限"}
+}
+object FileFilterPolicy{
+    val types=listOf(0 to "全部",7 to "文件夹",4 to "视频",3 to "音频",2 to "图片",1 to "文档",6 to "软件",5 to "压缩")
+    val presets=listOf(FileFilterState(),FileFilterState(minimum=100),FileFilterState(minimum=500),
+        FileFilterState(minimum=1024),FileFilterState(minimum=1024,maximum=5120),FileFilterState(minimum=5120))
+    fun name(type:Int)=types.firstOrNull{it.first==type}?.second?:"全部"
+    private val images="gif jpg png jpeg bmp tif tiff svg pic heic dng webp avif".split(" ").toSet()
+    private val audio="mp3 wma wav midi flac ram ra mid aac m4a ape au ogg aif aiff snd voc mpa cda tta tak mpc opus dts awb m3u m3u8".split(" ").toSet()
+    private val docs="doc docx xls xlsx xlsm pdf ppt pptx wps dps et mdb reg txt rtf lrc sub srt ass ssa idx odt ods odp chm csv xml md json html htm log py js java kt c cpp h sh css epub mobi azw3".split(" ").toSet()
+    private val software="apk apks xapk exe msi deb rpm dmg pkg appx msix iso".split(" ").toSet()
+    private val archives="rar tar gz 7z zip part jar bz2 xz tgz zst".split(" ").toSet()
+    fun matches(state:FileFilterState,folder:Boolean,name:String,ico:String,video:Boolean,bytes:String):Boolean{
+        if(!state.valid)return false
+        if(folder)return state.type==0||state.type==7
+        if(state.type==7)return false
+        val ext=ico.ifBlank{name.substringAfterLast('.', "")}.lowercase(Locale.ROOT)
+        val fileExt=name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        fun inSet(values:Set<String>)=ext in values||fileExt in values
+        val matchesType=when(state.type){
+            0->true;1->inSet(docs);2->inSet(images);3->inSet(audio)&&!video
+            4->MagnetFilter.isVideo(name,video)||MagnetFilter.isVideo("x."+ext)
+            5->inSet(archives);6->inSet(software);else->false
+        }
+        return matchesType&&FolderSizeFilter.visible(false,bytes,state.minimum,state.maximum)
+    }
+    fun parseSize(text:String,gb:Boolean):Int?{
+        if(text.isBlank())return 0
+        if(!text.matches(Regex("[0-9]+(\\.[0-9]{0,10})?"))||text.length>24)return null
+        return runCatching{
+            val n=BigDecimal(text).multiply(if(gb)BigDecimal(1024)else BigDecimal.ONE)
+            if(n.signum()<0||n>BigDecimal(Int.MAX_VALUE))null
+            else n.setScale(0,RoundingMode.HALF_UP).intValueExact().takeIf{it>0||n.signum()==0}
+        }.getOrNull()
+    }
+    fun formatSize(mib:Int,gb:Boolean):String=if(mib==0)"" else if(gb)
+        BigDecimal(mib).divide(BigDecimal(1024)).stripTrailingZeros().toPlainString() else mib.toString()
+}
+data class FileSearchRecord(val keyword:String,val filter:FileFilterState)
+object FileHistoryPolicy{
+    fun <T> recent(existing:List<T>,entry:T,limit:Int):List<T> =(listOf(entry)+existing.filterNot{it==entry}).take(limit)
+}
