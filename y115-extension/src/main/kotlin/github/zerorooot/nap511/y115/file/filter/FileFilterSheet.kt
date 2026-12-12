@@ -1,0 +1,166 @@
+package github.zerorooot.nap511.y115
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+
+@OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
+@Composable
+fun FileFilterSheet(account:String,initial:FileFilterState,onDismiss:()->Unit,onApply:(FileFilterState)->Unit){
+    val context=LocalContext.current
+    val prefs=remember(account){FileFilterPreferences(context,account)}
+    var history by remember(account){mutableStateOf(prefs.filters())}
+    var type by remember(initial){mutableIntStateOf(initial.type)}
+    var gb by remember{mutableStateOf(false)}
+    var min by remember(initial){mutableStateOf(FileFilterPolicy.formatSize(initial.minimum,false))}
+    var max by remember(initial){mutableStateOf(FileFilterPolicy.formatSize(initial.maximum,false))}
+    var clearHistory by remember{mutableStateOf(false)}
+    val minimum=FileFilterPolicy.parseSize(min,gb)
+    val maximum=FileFilterPolicy.parseSize(max,gb)
+    val value=if(minimum!=null&&maximum!=null)FileFilterState(type,minimum,maximum)else null
+    fun load(v:FileFilterState){
+        type=v.type;min=FileFilterPolicy.formatSize(v.minimum,gb);max=FileFilterPolicy.formatSize(v.maximum,gb)
+    }
+    ModalBottomSheet(onDismissRequest=onDismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
+        Column(Modifier.fillMaxWidth().padding(horizontal=20.dp).heightIn(max=600.dp)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("筛选",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
+                TextButton(onClick={load(FileFilterState())}){Text("全部重置")}
+            }
+            Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("文件类型",style=MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    FileFilterPolicy.types.forEach{(id,label)->
+                        FilterChip(selected=type==id,onClick={type=id;if(id==7){min="";max=""}},label={Text(label)})
+                    }
+                }
+                if(type!=7){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Text("文件大小",style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
+                        listOf(false,true).forEach{unit->
+                            FilterChip(selected=gb==unit,enabled=minimum!=null&&maximum!=null,
+                                onClick={min=FileFilterPolicy.formatSize(minimum?:0,unit);max=FileFilterPolicy.formatSize(maximum?:0,unit);gb=unit},
+                                label={Text(if(unit)"GB" else "MB")})
+                            Spacer(Modifier.width(4.dp))
+                        }
+                    }
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        OutlinedTextField(min,{if(it.length<=24&&it.all{c->c.isDigit()||c=='.'})min=it},modifier=Modifier.weight(1f),
+                            label={Text("最小")},placeholder={Text("不限")},singleLine=true,isError=minimum==null,
+                            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+                        OutlinedTextField(max,{if(it.length<=24&&it.all{c->c.isDigit()||c=='.'})max=it},modifier=Modifier.weight(1f),
+                            label={Text("最大")},placeholder={Text("不限")},singleLine=true,isError=maximum==null||value?.valid==false,
+                            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+                    }
+                    Text("常用大小",style=MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        val labels=listOf("不限","≥100 MB","≥500 MB","≥1 GB","1–5 GB","≥5 GB")
+                        FileFilterPolicy.presets.forEachIndexed{i,v->
+                            FilterChip(selected=minimum==v.minimum&&maximum==v.maximum,onClick={load(v.copy(type=type))},label={Text(labels[i])})
+                        }
+                    }
+                    if(value?.valid!=true)Text("请输入有效范围，最大值不得小于最小值。",color=MaterialTheme.colorScheme.error)
+                }
+                if(history.isNotEmpty()){
+                    HorizontalDivider()
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Text("最近使用的筛选",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                        TextButton(onClick={clearHistory=true}){Text("清空")}
+                    }
+                    history.forEach{v->
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Text(v.label(),Modifier.weight(1f).clickable{load(v)}.padding(vertical=8.dp),style=MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick={prefs.removeFilter(v);history=prefs.filters()}){Text("删除")}
+                        }
+                    }
+                }
+                Text("筛选当前目录或搜索结果；数量仅代表已加载的匹配项目。大小以 1024 MB = 1 GB 换算。",style=MaterialTheme.typography.bodySmall)
+            }
+            Button(enabled=value?.valid==true,onClick={value?.let{prefs.saveFilter(it);onApply(it)}},modifier=Modifier.fillMaxWidth().padding(vertical=12.dp)){Text("应用筛选")}
+        }
+    }
+    if(clearHistory)AlertDialog(onDismissRequest={clearHistory=false},title={Text("清空筛选历史？")},
+        text={Text("不会删除网盘文件，也不会改变当前筛选。")},
+        confirmButton={TextButton(onClick={prefs.clearFilters();history=emptyList();clearHistory=false}){Text("清空")}},
+        dismissButton={TextButton(onClick={clearHistory=false}){Text("取消")}})
+}
+
+@Composable
+fun FileKeywordSearchDialog(account:String,initialKeyword:String,initialFilter:FileFilterState,
+    onDismiss:()->Unit,onSearch:(String,FileFilterState)->Unit){
+    val context=LocalContext.current
+    val prefs=remember(account){FileFilterPreferences(context,account)}
+    var history by remember(account){mutableStateOf(prefs.searches())}
+    var keyword by remember(initialKeyword){mutableStateOf(initialKeyword)}
+    var filter by remember(initialFilter){mutableStateOf(initialFilter)}
+    var clearHistory by remember{mutableStateOf(false)}
+    fun submit(){
+        val value=keyword.trim()
+        if(value.isBlank()||!filter.valid)return
+        prefs.saveSearch(FileSearchRecord(value,filter));onSearch(value,filter)
+    }
+    AlertDialog(onDismissRequest=onDismiss,title={Text("搜索文件")},text={
+        Column(Modifier.heightIn(max=460.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            OutlinedTextField(keyword,{keyword=it.take(512)},modifier=Modifier.fillMaxWidth(),label={Text("关键词")},
+                singleLine=true,trailingIcon={if(keyword.isNotEmpty())TextButton(onClick={keyword=""}){Text("清除")}},
+                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={submit()}))
+            if(filter.active)Row(verticalAlignment=Alignment.CenterVertically){
+                Text("筛选："+filter.label(),modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                TextButton(onClick={filter=FileFilterState()}){Text("清除条件")}
+            }
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Text("搜索历史",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                if(history.isNotEmpty())TextButton(onClick={clearHistory=true}){Text("清空")}
+            }
+            if(history.isEmpty())Text("暂无搜索记录",style=MaterialTheme.typography.bodySmall)
+            history.filter{keyword.isBlank()||it.keyword.contains(keyword,true)}.forEach{entry->
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f).clickable{keyword=entry.keyword;filter=entry.filter}.padding(vertical=8.dp)){
+                        Text(entry.keyword)
+                        Text(entry.filter.label(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick={prefs.removeSearch(entry);history=prefs.searches()}){Text("删除")}
+                }
+                HorizontalDivider()
+            }
+            Text("点击历史恢复关键词与原筛选条件，确认后在当前目录搜索。",style=MaterialTheme.typography.bodySmall)
+        }
+    },confirmButton={Button(enabled=keyword.isNotBlank()&&filter.valid,onClick={submit()}){Text("搜索")}},
+        dismissButton={TextButton(onClick=onDismiss){Text("取消")}})
+    if(clearHistory)AlertDialog(onDismissRequest={clearHistory=false},title={Text("清空搜索历史？")},
+        text={Text("仅删除当前账号的本地搜索记录。")},
+        confirmButton={TextButton(onClick={prefs.clearSearches();history=emptyList();clearHistory=false}){Text("清空")}},
+        dismissButton={TextButton(onClick={clearHistory=false}){Text("取消")}})
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ActiveFileFilterBar(state:FileFilterState,count:Int,hasMore:Boolean,enabled:Boolean,loading:Boolean,
+    onEdit:()->Unit,onChange:(FileFilterState)->Unit,onLoadMore:()->Unit){
+    if(!state.active)return
+    Column(Modifier.fillMaxWidth().padding(horizontal=12.dp)){
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            if(state.type!=0)InputChip(selected=true,enabled=enabled,onClick={onChange(state.copy(type=0))},
+                label={Text(FileFilterPolicy.name(state.type))},trailingIcon={Text("×")})
+            if(state.minimum>0||state.maximum>0)InputChip(selected=true,enabled=enabled,onClick={onChange(state.copy(minimum=0,maximum=0))},
+                label={Text(FolderSizeFilter.label(state.minimum,state.maximum))},trailingIcon={Text("×")})
+            TextButton(enabled=enabled,onClick=onEdit){Text("修改")}
+            TextButton(enabled=enabled,onClick={onChange(FileFilterState())}){Text("全部清除")}
+        }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("已加载匹配 $count 项"+if(hasMore)" · 尚有未加载结果" else "",modifier=Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
+            if(hasMore)TextButton(enabled=enabled&&!loading,onClick=onLoadMore){Text("加载更多")}
+        }
+    }
+}
