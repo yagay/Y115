@@ -425,6 +425,7 @@ fun FileScreen(
     var categoryFolder by remember(settingUiState.uid) { mutableStateOf<FileBean?>(null) }
     var categoryBusy by remember(settingUiState.uid) { mutableStateOf(false) }
     var categoryMessage by remember(settingUiState.uid) { mutableStateOf("") }
+    var batchCategory by remember(settingUiState.uid) { mutableStateOf<github.zerorooot.nap511.y115.BatchCategoryRequest?>(null) }
     fun canClassify(bean:FileBean):Boolean {
         val cfg=fileViewModel.settingUiStateFlow.value
         val state=fileViewModel.contentState.value
@@ -435,7 +436,7 @@ fun FileScreen(
             (state.currentCid==temp.cid||path.any{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})
     }
     fun openCategoryChooser(bean:FileBean){
-        if(categoryBusy||!canClassify(bean))return
+        if(categoryBusy||batchCategory!=null||!canClassify(bean))return
         categoryMessage=""
         categoryFolder=bean
     }
@@ -536,6 +537,39 @@ fun FileScreen(
             }},confirmButton={TextButton(enabled=!magnetInfoBusy,onClick={magnetInfoFile=null}){Text("关闭")}})
     }
 
+    fun openBatchCategory(){
+        if(categoryBusy||batchCategory!=null)return
+        val cfg=fileViewModel.settingUiStateFlow.value
+        val state=fileViewModel.contentState.value
+        val folders=state.fileBeanList.filter{it.uniqueId in state.selectedFileIds&&canClassify(it)}
+            .distinctBy{it.categoryId}
+        if(folders.isEmpty()){
+            toastProvider.showToast("请选择临时目录下的独立任务文件夹")
+            return
+        }
+        batchCategory=github.zerorooot.nap511.y115.BatchCategoryRequest(
+            cfg.uid,state.currentCid,cfg.cloudLayout(),folders,state.selectedCount-folders.size)
+    }
+    batchCategory?.let{request->
+        github.zerorooot.nap511.y115.BatchCategoryDialog(
+            request=request,repository=fileViewModel.fileRepository,
+            stillCurrent={
+                val cfg=fileViewModel.settingUiStateFlow.value
+                val state=fileViewModel.contentState.value
+                cfg.uid==request.account&&cfg.cloudLayout()==request.layout&&
+                    state.source is FileListSource.Folder&&state.currentCid==request.parentCid
+            },
+            onDismiss={batchCategory=null},
+            onFinished={
+                if(fileViewModel.settingUiStateFlow.value.uid==request.account&&
+                    fileViewModel.contentState.value.currentCid==request.parentCid){
+                    fileViewModel.clearSelection()
+                    refresh(true)
+                }
+            }
+        )
+    }
+
     fun myAppBarOnClick(action: AppBarAction) {
         when (action) {
             TopBarAction.BACK -> {
@@ -592,6 +626,8 @@ fun FileScreen(
             TopBarAction.UNZIP_ALL -> {
                 fileViewModel.openUnzipAllFileDialog()
             }
+
+            TopBarAction.BATCH_CLASSIFY -> openBatchCategory()
 
             TopBarAction.BATCH_DOWNLOAD -> {
                 val state=fileViewModel.contentState.value
@@ -799,7 +835,8 @@ fun FileScreen(
         currentCid = contentState.currentCid,
         isQueryState = contentState.isQueryState,
         isAllSelected = contentState.isAllSelected,
-        selectedCount = contentState.selectedCount
+        selectedCount = contentState.selectedCount,
+        canBatchClassify = contentState.fileBeanList.any{it.uniqueId in contentState.selectedFileIds&&canClassify(it)}
     )
 
     val scaffoldActions = FileScaffoldActions(

@@ -203,7 +203,8 @@ data class FileScaffoldState(
     val nestedScrollConnection: NestedScrollConnection,
     val isQueryState: Boolean = false,
     val isAllSelected: Boolean = false,
-    val selectedCount: Int = 0
+    val selectedCount: Int = 0,
+    val canBatchClassify: Boolean = false
 )
 
 /**

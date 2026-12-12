@@ -524,7 +524,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return store.reverseMagnets(account,id,isFolder,pickCode)
     }
     /** Explicit single-folder operation. No history lookup or sibling directory traversal. */
-    suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,allowMove:suspend ()->Boolean={true}):String=submitLock.withLock{
+    suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,expectedParent:String?=null,allowMove:suspend ()->Boolean={true}):String=submitLock.withLock{
         require(DirectoryScope.validId(cid)&&cid!="0"&&name !in TempCategoryPolicy.categories)
         val session=SessionGuard.capture(account)
         layout.validate()
@@ -536,6 +536,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val ancestors=page.path
         val temp=ancestors.firstOrNull{it.name==layout.temp&&ancestors.any{root->root.cid==it.pid&&root.name==layout.root&&root.pid=="0"}}?:error("不在Y115临时目录")
         val actual=last.pid
+        check(expectedParent==null||actual==expectedParent){"文件夹已移动，请刷新列表后重选"}
         check(actual==temp.cid||ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){"仅支持临时目录下的任务文件夹"}
         val record=store.activeRecords(account).firstOrNull{it.cid==cid&&it.name==name}
         check(!name.startsWith("Y115-batch-",true)&&store.batchReceipts(account).none{it.root==cid}){"旧共用批次目录不支持整体分类，文件保留原位"}

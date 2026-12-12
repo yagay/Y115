@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.ContentCut
@@ -110,6 +111,7 @@ enum class TopBarAction(
     UNZIP_ALL("解压文件", Icons.Outlined.FolderZip, shortLabel = "解压"),
     BATCH_RENAME("重新命名", Icons.Outlined.Edit, shortLabel = "命名"),
     BATCH_DOWNLOAD("批量下载", Icons.Outlined.ArrowDownward, shortLabel = "下载"),
+    BATCH_CLASSIFY("批量重新分类", Icons.Outlined.AutoFixHigh, shortLabel = "分类"),
     TOGGLE_SELECT_ALL("全选/取消全选", Icons.Outlined.SelectAll, shortLabel = "全选"),
 
     CLEAR_ALL_RECYCLE("清空所有文件", Icons.Outlined.DeleteForever)
@@ -164,7 +166,8 @@ private val landscapeActions = listOf(
     TopBarAction.DELETE,
     TopBarAction.TOP,
     TopBarAction.STAR,
-    TopBarAction.UNZIP_ALL
+    TopBarAction.UNZIP_ALL,
+    TopBarAction.BATCH_CLASSIFY
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -174,7 +177,8 @@ fun AppTopBarMultiple(
     isAllSelected: Boolean = false,
     selectedCount: Int = 0,
     onClick: (AppBarAction) -> Unit,
-    scrollBehavior: TopAppBarScrollBehavior? = null
+    scrollBehavior: TopAppBarScrollBehavior? = null,
+    canBatchClassify: Boolean = false
 ) {
     val listOf = remember {
         mutableListOf(
@@ -203,7 +207,7 @@ fun AppTopBarMultiple(
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState())
                 ) {
-                    landscapeActions.forEach { action ->
+                    landscapeActions.filter { it != TopBarAction.BATCH_CLASSIFY || canBatchClassify }.forEach { action ->
                         val isToggle = action == TopBarAction.TOGGLE_SELECT_ALL
                         val actionIcon = if (isToggle && isAllSelected) {
                             Icons.Default.Deselect

@@ -94,6 +94,7 @@ fun FileScaffold(
                             isLandscape = state.isLandscape,
                             isAllSelected = state.isAllSelected,
                             selectedCount = state.selectedCount,
+                            canBatchClassify = state.canBatchClassify,
                             onClick = actions.onAppBarClick
                         )
 
@@ -129,6 +130,7 @@ fun FileScaffold(
                     when (mode) {
                         BottomBarMode.Multiple -> FileMultiSelectBottomBar(
                             selectedCount = state.selectedCount,
+                            canBatchClassify = state.canBatchClassify,
                             onActionClick = { actions.onAppBarClick(it) }
                         )
 

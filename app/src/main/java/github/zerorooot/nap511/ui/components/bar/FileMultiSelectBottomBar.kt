@@ -45,7 +45,8 @@ import androidx.compose.ui.unit.dp
 fun FileMultiSelectBottomBar(
     selectedCount: Int,
     onActionClick: (TopBarAction) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    canBatchClassify: Boolean = false
 ) {
     val isEnabled = selectedCount > 0
 
@@ -62,7 +63,7 @@ fun FileMultiSelectBottomBar(
         TopBarAction.STAR,
         TopBarAction.UNZIP_ALL,
         TopBarAction.BATCH_DOWNLOAD,
-    )
+    ) + if (canBatchClassify) listOf(TopBarAction.BATCH_CLASSIFY) else emptyList()
 
     var overflowMenuExpanded by remember { mutableStateOf(false) }
 
