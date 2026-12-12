@@ -445,12 +445,63 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         UnifiedLog.event("magnet",if(redownload)"redownload_submitted" else "managed_download_submitted")
         return accepted
     }
-    /** Extract qualifying videos only from newly submitted, completed, owned tasks. */
+    /** One durable, page-bounded scan of the completed task; never scan the archive root. */
+    private suspend fun resumeLtxScan(item:PreviewRecord,initial:FilesBean,allowMove:suspend ()->Boolean):LtxArchiveJournal{
+        var state=store.ltxJournal(item)?:LtxArchiveJournal(listOf(LtxScanCursor(item.cid)))
+        if(state.scanned)return state
+        val session=SessionGuard.capture(item.account)
+        repeat(6){
+            if(state.queue.isEmpty()||!allowMove())return state
+            val cursor=state.queue.first()
+            val epoch=MagnetIndex.epoch()
+            val page=if(cursor.cid==item.cid&&cursor.offset==0)initial else
+                repo.getFiles(cid=cursor.cid,limit=200,offset=cursor.offset,fcMix=1)
+            session.requireValid()
+            check(page.isSuccess&&DirectoryScope.matches(cursor.cid,page.cid,page.path.lastOrNull()?.cid)&&epoch==MagnetIndex.epoch()){"LTX 目录响应或位置已变化"}
+            check(page.path.any{it.cid==item.cid}){"LTX 子目录不属于当前任务"}
+            val rows=page.fileBeanList
+            val keys=rows.map{it.fileId.ifBlank{it.categoryId}}
+            check(keys.all{DirectoryScope.validId(it)&&it!="0"}&&keys.distinct().size==keys.size&&keys.none{it in state.seenIds}){"LTX 分页重复或无效"}
+            val children=mutableListOf<LtxScanCursor>()
+            val videos=mutableListOf<PreviewEntry>()
+            var positive=state.positive
+            for(file in rows){
+                val path=if(cursor.prefix.isBlank())file.name else cursor.prefix+"/"+file.name
+                if(path.contains("LTX",true))positive=true
+                if(file.fileId.isBlank()){
+                    check(DirectoryScope.childFolder(cursor.cid,file.categoryId,file.parentId)&&file.categoryId!=item.cid&&file.categoryId !in state.visited){"LTX 子目录无效"}
+                    children.add(LtxScanCursor(file.categoryId,path))
+                }else{
+                    check(DirectoryScope.fileBelongs(cursor.cid,file.parentId,file.categoryId)){"LTX 文件归属异常"}
+                    if(MagnetFilter.isVideo(file.name,file.isVideo==1))videos.add(PreviewEntry(file,cursor.cid,path))
+                }
+            }
+            val nextOffset=cursor.offset+rows.size
+            check(page.count>=0&&nextOffset<=page.count&&(rows.isNotEmpty()||nextOffset==page.count)){"LTX 分页不完整"}
+            val remaining=state.queue.drop(1)+children
+            val queue=if(nextOffset<page.count)listOf(cursor.copy(offset=nextOffset))+remaining else remaining
+            val visited=if(nextOffset>=page.count)state.visited+cursor.cid else state.visited
+            check(visited.size+queue.size<=200&&state.seenIds.size+keys.size<=5000){"LTX 任务超过安全扫描上限，保留待处理"}
+            state=state.copy(queue=queue,visited=visited,seenIds=state.seenIds+keys,files=state.files+videos,
+                positive=positive,scanned=queue.isEmpty())
+            store.saveLtxJournal(item,state)
+            if(state.scanned)return state
+        }
+        return state
+    }
+
+    /** Classify first; then archive bounded batches with persistent per-file progress. */
     suspend fun archiveCompletedLtx(item:PreviewRecord,allowMove:suspend ()->Boolean={true}):Boolean=submitLock.withLock{
         val current=store.latest(item)?:return@withLock false
         if(!store.ltxArchivePending(current))return@withLock true
-        if(!layout.classifyTemp)return@withLock false
-        if(!current.submitted||!current.completedProof||current.superseded||!allowMove()||PreviewUse.busy())return@withLock false
+        if(!layout.classifyTemp||!current.submitted||!current.completedProof||current.superseded||!allowMove()||PreviewUse.busy())return@withLock false
+        val manual=store.manualCategory(current.account,current.cid,current.hash)
+        val resolved=store.index.resolvedLtx(current.account,current.hash)
+        val knownPositive=manual==TempCategoryPolicy.LTX||resolved==true||
+            HistoryCategoryPolicy.positive(current,null,store.index.hasLtx(current.account,current.hash))
+        if(manual==TempCategoryPolicy.OTHER||(resolved==false&&!knownPositive)){
+            store.finishLtxArchive(current);return@withLock true
+        }
         val session=SessionGuard.capture(current.account)
         val page=repo.getFiles(cid=current.cid,limit=200,fcMix=1)
         session.requireValid()
@@ -460,27 +511,22 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val root=page.path.firstOrNull{it.pid=="0"&&it.name==layout.root}?:return@withLock false
         val temp=page.path.firstOrNull{it.pid==root.cid&&it.name==layout.temp}?:return@withLock false
         if(last.pid!=temp.cid&&page.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return@withLock false
-        val epoch=MagnetIndex.epoch()
-        val result=scanDirectory(current.account,current.cid,last.pid,null)
-        if(result.truncated||!allowMove()||PreviewUse.busy()||epoch!=MagnetIndex.epoch())return@withLock false
-        val positive=store.index.resolvedLtx(current.account,current.hash)==true||
-            HistoryCategoryPolicy.positive(current,null,store.index.hasLtx(current.account,current.hash))||
-            result.files.any{it.path.contains("LTX",true)}
+        val resumed=store.ltxJournal(current)!=null
+        var journal=if(!layout.archiveLtx&&knownPositive)LtxArchiveJournal(emptyList(),positive=true,scanned=true)
+            else resumeLtxScan(current,page,allowMove)
+        if(!journal.scanned||!allowMove()||PreviewUse.busy())return@withLock false
+        val positive=knownPositive||journal.positive
         if(!positive){store.finishLtxArchive(current);return@withLock true}
-        // Respect an explicit manual classification, not an earlier automatic Other classification.
-        if(store.manualCategory(current.account,current.cid,current.hash)==TempCategoryPolicy.OTHER){
-            store.finishLtxArchive(current);return@withLock true
-        }
         store.observeLtx(current)
-        val categoryTarget=cloud.tempCategory(current.account,layout,TempCategoryPolicy.LTX).cid
+        val categoryTarget=if(page.path.any{it.cid==last.pid&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX})last.pid
+            else cloud.tempCategory(current.account,layout,TempCategoryPolicy.LTX).cid
         session.requireValid()
-        if(!allowMove()||PreviewUse.busy()||epoch!=MagnetIndex.epoch())return@withLock false
-        // Classify the entire task directory first, including tasks with no large videos.
+        if(!allowMove()||PreviewUse.busy())return@withLock false
         if(last.pid!=categoryTarget){
             store.categoryUpdate(current,last.pid,false,current.magnetName,categoryTarget)
             val verified=kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
                 session.requireValid()
-                val moved=repo.move(mapOf("pid" to categoryTarget,"fid[0]" to current.cid))
+                val moved=DirectoryRequestGuard.auxiliary{repo.move(mapOf("pid" to categoryTarget,"fid[0]" to current.cid))}
                 session.requireValid()
                 if(!moved.state)UnifiedLog.event("magnet","ltx_category_move_response_unconfirmed")
                 val checkPage=repo.getFiles(cid=current.cid,limit=1,fcMix=1)
@@ -492,106 +538,153 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     store.categoryUpdate(current,categoryTarget,true,current.magnetName,null)
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(last.pid)
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(categoryTarget)
-                    UnifiedLog.event("magnet","ltx_category_moved")
                 }
                 ok
             }
             if(!verified)return@withLock false
         }else store.categoryUpdate(current,categoryTarget,true,current.magnetName,null)
-        // A directory move preserves descendant IDs. Refresh the epoch after our own mutation.
-        val classifiedEpoch=MagnetIndex.epoch()
         if(!layout.archiveLtx){store.finishLtxArchive(current);return@withLock true}
-        val selected=result.files.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1,layout.ltxMinMb)&&
-            DirectoryScope.validId(it.file.fileId)&&it.file.fileId!="0"&&it.file.pickCode.isNotBlank()}
+        val selected=journal.files.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1,layout.ltxMinMb)&&
+            DirectoryScope.validId(it.file.fileId)&&it.file.fileId!="0"&&it.file.pickCode.isNotBlank()&&it.file.fileId !in journal.done}
         if(selected.isEmpty()){store.finishLtxArchive(current);return@withLock true}
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
-            store.index.recordScan(current.account,current.hash,current.cid,result,classifiedEpoch)
-        }
         val target=cloud.ltxArchive(current.account,layout).cid
-        // Bounded, exact-name cloud search: never list the entire shared archive.
-        val nameCache=mutableMapOf<String,List<FileBean>>()
+        session.requireValid()
+        val original=store.index.tracked(current.account,"temp",current.hash).associateBy{it.fileId}
+        val infoCache=mutableMapOf<String,FileInfo>()
+        suspend fun info(id:String):FileInfo{
+            infoCache[id]?.let{return it}
+            val value=DirectoryRequestGuard.auxiliary{repo.getFileInfo(id)}
+            session.requireValid()
+            infoCache[id]=value
+            return value
+        }
+        fun parentOf(value:FileInfo,id:String)=value.paths.lastOrNull{it.fileId!=id}?.fileId.orEmpty()
+        fun complete(id:String){
+            journal=journal.copy(done=journal.done+id,sent=journal.sent-id)
+            store.saveLtxJournal(current,journal)
+        }
+        val names=mutableMapOf<String,List<FileBean>>()
+        val reserved=mutableSetOf<String>()
+        fun key(name:String)=name.lowercase(java.util.Locale.ROOT)
         suspend fun named(name:String):List<FileBean>{
-            val key=name.lowercase(java.util.Locale.ROOT)
-            nameCache[key]?.let{return it}
+            val k=key(name)
+            names[k]?.let{return it}
+            store.index.cachedLtxName(current.account,target,name)?.let{names[k]=it;return it}
             val found=mutableListOf<FileBean>()
             var offset=0
+            val seen=mutableSetOf<String>()
             repeat(3){
-                if(!allowMove())error("LTX 同名核实已暂停")
-                val response=repo.search(target,name,offset=offset,limit=100)
+                check(allowMove()){"LTX 同名核实暂停"}
+                val response=DirectoryRequestGuard.auxiliary{repo.search(target,name,offset=offset,limit=100)}
                 session.requireValid()
                 check(response.isSuccess&&response.count>=0){"LTX 同名核实失败"}
                 val rows=response.fileBeanList
-                found.addAll(rows.filter{it.name.equals(name,true)&&
-                    (if(it.fileId.isNotBlank())DirectoryScope.fileBelongs(target,it.parentId,it.categoryId)
-                    else DirectoryScope.childFolder(target,it.categoryId,it.parentId))})
+                check(rows.all{seen.add(it.fileId.ifBlank{it.categoryId})}){"LTX 同名分页重复"}
+                for(file in rows.filter{it.name.equals(name,true)}){
+                    val belongs=if(file.fileId.isNotBlank())DirectoryScope.fileBelongs(target,file.parentId,file.categoryId)&&
+                        (file.parentId==target||file.categoryId==target) else file.parentId==target&&DirectoryScope.childFolder(target,file.categoryId,file.parentId)
+                    if(belongs)found.add(file)
+                    else check(file.parentId.isNotBlank()||file.categoryId.isNotBlank()){"LTX 同名结果归属不明确"}
+                }
                 offset+=rows.size
                 if(offset>=response.count){
                     val exact=found.distinctBy{it.fileId.ifBlank{it.categoryId}}
-                    nameCache[key]=exact
+                    names[k]=exact;store.index.cacheLtxName(current.account,target,name,exact)
                     return exact
                 }
-                check(rows.isNotEmpty()){"LTX 同名查询分页不完整"}
+                check(rows.isNotEmpty()){"LTX 同名分页不完整"}
             }
             error("LTX 同名查询超过安全页数")
         }
-        for(entry in selected){
+        val batch=mutableListOf<Pair<PreviewEntry,String>>()
+        val mode=LtxConflictPolicy.normalize(layout.ltxConflict)
+        for(entry in selected.take(10)){
             if(!allowMove()||PreviewUse.busy())return@withLock false
             session.requireValid()
-            val f=entry.file
-            // Keep provenance durable even if the response is lost or the process stops.
-            check(store.index.tracked(current.account,"temp",current.hash).any{it.fileId==f.fileId&&it.pickCode==f.pickCode}){"LTX 视频关联尚未保存"}
-            val mode=LtxConflictPolicy.normalize(layout.ltxConflict)
-            val matches=named(f.name)
-            if(mode==LtxConflictPolicy.SMART&&matches.isNotEmpty()){
-                val sourceSha=f.sha1.ifBlank{repo.getFileInfo(f.fileId).sha1}
-                session.requireValid()
-                val duplicate=matches.firstOrNull{other->
-                    other.fileId.isNotBlank()&&other.pickCode.isNotBlank()&&
-                        LtxConflictPolicy.sameContent(sourceSha,other.sha1.ifBlank{repo.getFileInfo(other.fileId).sha1},f.size,other.size)
+            var file=entry.file
+            if(resumed||file.fileId in journal.sent){
+                val live=info(file.fileId)
+                check(live.pickCode==file.pickCode&&live.fileName.isNotBlank()){"LTX 源文件身份待核实"}
+                val parent=parentOf(live,file.fileId)
+                if(parent==target){
+                    store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",true)
+                    store.index.cacheLtxName(current.account,target,live.fileName,listOf(file.copy(name=live.fileName,parentId=target,categoryId=target)))
+                    complete(file.fileId);continue
                 }
-                session.requireValid()
-                if(duplicate!=null){
-                    val info=repo.getFileInfo(duplicate.fileId)
-                    session.requireValid()
-                    check(info.pickCode==duplicate.pickCode&&info.paths.lastOrNull{it.fileId!=duplicate.fileId}?.fileId==target&&
-                        LtxConflictPolicy.sameContent(sourceSha,info.sha1,f.size,duplicate.size)){"LTX 重复视频位置或内容未核实"}
-                    store.index.recordMove(current.account,current.hash,current.cid,target,duplicate.fileId,duplicate.pickCode,"saved",true)
-                    UnifiedLog.event("magnet","ltx_duplicate_linked")
-                    continue
+                check(parent==entry.parent&&live.paths.any{it.fileId==current.cid}){"LTX 源文件位置变化，保留待处理"}
+                file=file.copy(name=live.fileName,sha1=live.sha1.ifBlank{file.sha1},size=live.size.ifBlank{file.size})
+            }
+            val known=original[file.fileId]
+            if(known==null||known.pickCode!=file.pickCode){
+                store.index.recordScan(current.account,current.hash,current.cid,PreviewScan(listOf(PreviewEntry(file,entry.parent,entry.path)),true),MagnetIndex.epoch())
+            }
+            check(store.index.tracked(current.account,"temp",current.hash).any{it.fileId==file.fileId&&it.pickCode==file.pickCode}){"LTX 文件关联尚未保存"}
+            val matches=named(file.name)
+            if(mode==LtxConflictPolicy.SMART){
+                val sameSize=matches.filter{it.fileId.isNotBlank()&&it.pickCode.isNotBlank()&&it.size.toLongOrNull()==file.size.toLongOrNull()}
+                if(sameSize.isNotEmpty()){
+                    val sourceSha=file.sha1.ifBlank{info(file.fileId).sha1}
+                    val duplicate=sameSize.firstOrNull{other->
+                        LtxConflictPolicy.sameContent(sourceSha,other.sha1.ifBlank{info(other.fileId).sha1},file.size,other.size)
+                    }
+                    if(duplicate!=null){
+                        val live=info(duplicate.fileId)
+                        if(live.pickCode==duplicate.pickCode&&parentOf(live,duplicate.fileId)==target&&
+                            LtxConflictPolicy.sameContent(sourceSha,live.sha1,file.size,live.size)){
+                            store.index.recordMove(current.account,current.hash,current.cid,target,duplicate.fileId,duplicate.pickCode,"saved",true)
+                            complete(file.fileId)
+                            UnifiedLog.event("magnet","ltx_duplicate_linked")
+                            continue
+                        }
+                    }
                 }
             }
-            if(matches.isNotEmpty()&&mode==LtxConflictPolicy.SKIP){
-                UnifiedLog.event("magnet","ltx_name_conflict_skipped")
-                continue
-            }
-            var finalName=f.name
-            if(matches.isNotEmpty()){
+            val conflict=matches.isNotEmpty()||key(file.name) in reserved
+            if(conflict&&mode==LtxConflictPolicy.SKIP){complete(file.fileId);UnifiedLog.event("magnet","ltx_name_conflict_skipped");continue}
+            var finalName=file.name
+            if(conflict){
                 var free:String?=null
                 for(attempt in 1..8){
-                    val candidate=LtxConflictPolicy.candidate(f.name,current.hash,mode,attempt)
-                    if(named(candidate).isEmpty()){free=candidate;break}
+                    val candidate=LtxConflictPolicy.candidate(file.name,current.hash,mode,attempt)
+                    if(key(candidate) !in reserved&&named(candidate).isEmpty()){free=candidate;break}
                 }
                 finalName=free?:error("LTX 同名冲突超过安全重命名次数")
+            }
+            reserved.add(key(finalName))
+            batch.add(PreviewEntry(file,entry.parent,entry.path) to finalName)
+        }
+        if(batch.isNotEmpty()){
+            if(!allowMove()||PreviewUse.busy())return@withLock false
+            val ids=batch.map{it.first.file.fileId}
+            journal=journal.copy(sent=journal.sent+ids)
+            store.saveLtxJournal(current,journal)
+            for((entry,name) in batch){
+                if(!allowMove()||PreviewUse.busy())return@withLock false
+                session.requireValid()
+                if(name!=entry.file.name){
+                    val renamed=DirectoryRequestGuard.auxiliary{repo.rename(RenameBean(entry.file.fileId,name).toRequestBody())}
+                    session.requireValid();check(renamed.state){"LTX 视频重命名失败"}
+                }
             }
             if(!allowMove()||PreviewUse.busy())return@withLock false
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
                 session.requireValid()
-                if(finalName!=f.name){
-                    val renamed=repo.rename(RenameBean(f.fileId,finalName).toRequestBody())
-                    session.requireValid()
-                    check(renamed.state){"LTX 同名视频重命名失败"}
-                    UnifiedLog.event("magnet","ltx_conflict_renamed")
+                val body=mutableMapOf("pid" to target)
+                ids.forEachIndexed{index,id->body["fid[$index]"]=id}
+                val moved=DirectoryRequestGuard.auxiliary{repo.move(body)}
+                session.requireValid();check(moved.state){"LTX 批量移动结果待核实"}
+                for((entry,name) in batch){
+                    val file=entry.file
+                    store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",false)
+                    store.index.cacheLtxName(current.account,target,name,listOf(file.copy(name=name,parentId=target,categoryId=target)))
+                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
+                    complete(file.fileId)
                 }
-                val moved=repo.move(mapOf("pid" to target,"fid[0]" to f.fileId))
-                session.requireValid()
-                check(moved.state){"LTX 视频移动失败"}
-                store.index.recordMove(current.account,current.hash,current.cid,target,f.fileId,f.pickCode,"saved",false)
-                github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
                 github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
-                nameCache.remove(finalName.lowercase(java.util.Locale.ROOT))
-                UnifiedLog.event("magnet","ltx_video_archived")
+                UnifiedLog.event("magnet","ltx_batch_archived",code=ids.size)
             }
         }
+        if(selected.any{it.file.fileId !in journal.done})return@withLock false
         store.finishLtxArchive(current)
         true
     }
@@ -818,91 +911,30 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val session=SessionGuard.capture(account)
         val known=store.activeRecords(account).filter{it.hash==hash}.map{it.cid}.toSet()
         val tracked=store.index.tracked(account,"played",hash)+store.index.tracked(account,"saved",hash)+
-            store.index.tracked(account,"temp",hash).filter{it.source !in known}
-        val entries=mutableListOf<PreviewEntry>()
-        for((folder,expected) in tracked.groupBy{it.folder}){
-            val epoch=MagnetIndex.epoch()
-            val actual=try{(if(strict)directEntries(session,folder) else readBatch?.folder(folder){directEntries(session,folder)}?:directEntries(session,folder)).filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)}}
-                catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
-                    UnifiedLog.event("magnet","indexed_folder_unconfirmed",error=e)
-                    if(strict){
-                        val checkPage=repo.getFiles(cid=folder,limit=1,fcMix=1)
-                        session.requireValid()
-                        if(!MagnetRoutePolicy.confirmedMissing(checkPage.state,checkPage.errNo,checkPage.error))throw e
-                    }
-                    continue
-                }
-            session.requireValid()
-            for((location,rows) in expected.groupBy{it.location}){
-                updateIndex{store.index.verifyMoved(account,folder,location,rows,actual,epoch)}
-            }
-            val byId=actual.associateBy{it.fileId}
-            expected.forEach{row->
-                val file=byId[row.fileId]
-                if(file!=null&&file.pickCode==row.pickCode&&MagnetFilter.isVideo(file.name,file.isVideo==1))
-                    entries.add(PreviewEntry(file,folder,file.name))
-            }
-        }
-        // Only search recovery roots for identities not already verified in their tracked folders.
-        val missing=tracked.any{row->entries.none{it.file.fileId==row.fileId&&it.file.pickCode==row.pickCode}}
-        val recordKeys=store.records(account).filter{it.hash==hash}.map{it.key}.toSet()
-        val pendingMissing=recordKeys.isNotEmpty()&&store.pendingPlayed(account).any{row->
-            row.recordKey in recordKeys&&entries.none{it.file.fileId==row.fileId&&it.file.pickCode==row.pickCode}
-        }
-        if(missing||pendingMissing)entries.addAll(recoverMovedFiles(account,hash,strict))
-        session.requireValid()
-        return entries.distinctBy{it.file.fileId}.sortedBy{it.path}
-    }
-
-    /** Recover previously observed file identities after moves, including legacy archive folders.
-     * A name or file SHA1 is never treated as a torrent hash.
-     */
-    private suspend fun recoverMovedFiles(account:String,hash:String,strict:Boolean):List<PreviewEntry>{
-        val session=SessionGuard.capture(account)
+            store.index.tracked(account,"temp",hash).filter{it.source !in known||it.folder!=it.source}
         val records=store.records(account).filter{it.hash==hash}.associateBy{it.key}
-        val evidence=mutableMapOf<Pair<String,String>,String>()
-        for(location in listOf("temp","played","saved")){
-            store.index.tracked(account,location,hash).forEach{row->evidence[row.fileId to row.pickCode]=row.source}
+        val pending=store.pendingPlayed(account).mapNotNull{p->
+            records[p.recordKey]?.let{MagnetIndex.IndexedFile(hash,it.cid,it.cid,p.fileId,p.pickCode,"played")}
         }
-        store.pendingPlayed(account).forEach{pending->
-            records[pending.recordKey]?.let{record->evidence[pending.fileId to pending.pickCode]=record.cid}
-        }
-        if(evidence.isEmpty())return emptyList()
-        val found=mutableListOf<PreviewEntry>()
-        val folders=linkedMapOf<String,String>()
-        suspend fun resolve(location:String,action:suspend ()->String?){
-            try{action()?.let{if(it!="0"&&DirectoryScope.validId(it))folders[it]=location}}
-            catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;UnifiedLog.event("magnet","archive_discovery_unconfirmed",error=e);if(strict)throw e}
-        }
-        resolve("played"){existingManagedFolder(account,CloudFolder.PLAYED,allowShared=!strict)}
-        resolve("saved"){existingManagedFolder(account,CloudFolder.SAVED,allowShared=!strict)}
-        listOfNotNull(store.playedRoot(account),store.legacyPlayedRoot(account)).distinctBy{it.cid}.forEach{root->
-            resolve("played"){
-                val parent=root.parent?:"0"
-                val rows=if(!strict)readBatch?.folder(parent){directEntries(session,parent)}else null
-                val valid=if(rows==null)containsFolder(session,parent,root.cid,root.name)else rows.any{
-                    it.fileId.isBlank()&&it.categoryId==root.cid&&it.name==root.name&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)
+        val entries=mutableListOf<PreviewEntry>()
+        for(row in (tracked+pending).distinctBy{it.fileId to it.pickCode}){
+            try{
+                val epoch=MagnetIndex.epoch()
+                val exact=IndexedFileResolver.resolve(repo,session,row.fileId,row.pickCode)?:continue
+                val entry=exact.entry
+                if(epoch!=MagnetIndex.epoch())continue
+                updateIndex{
+                    if(row in tracked)store.index.repairLocatedFile(account,row,entry.parent,entry.file,epoch)
+                    else store.index.recordMove(account,hash,row.source,entry.parent,row.fileId,row.pickCode,row.location,true)
                 }
-                root.cid.takeIf{valid}
+                entries.add(entry)
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){
+                if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred||DirectoryRequestGuard.stop(e)||strict)throw e
+                UnifiedLog.event("magnet","indexed_identity_unconfirmed",error=e)
             }
         }
-        resolve("saved"){layout.manualCid.ifBlank{null}}
-        for((folder,location) in folders){
-            try{
-                val files=if(strict)directEntries(session,folder) else readBatch?.folder(folder){directEntries(session,folder)}?:directEntries(session,folder)
-                session.requireValid()
-                files.filter{DirectoryScope.fileBelongs(folder,it.parentId,it.categoryId)&&MagnetFilter.isVideo(it.name,it.isVideo==1)}.forEach{file->
-                    val source=evidence[file.fileId to file.pickCode]?:return@forEach
-                    updateIndex{store.index.recordMove(account,hash,source,folder,file.fileId,file.pickCode,location,true)}
-                    found.add(PreviewEntry(file,folder,file.name))
-                }
-            }catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;UnifiedLog.event("magnet","archive_recovery_unconfirmed",error=e);if(strict)throw e}
-        }
-        if(found.isNotEmpty())UnifiedLog.event("magnet","archive_identity_recovered",code=found.size)
-        return found
+        return entries.distinctBy{it.file.fileId}.sortedBy{it.path}
     }
 
     /** Recover only unambiguous task-to-folder mappings inside the configured temp root. */

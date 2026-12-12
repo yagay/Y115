@@ -118,25 +118,28 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                     listOf("played","saved","temp").flatMap{store.index.tracked(account,it,hash)}
                 }
             }
-            for((cid,rows) in tracked.groupBy{it.folder})read(cid,expected=rows)
             if(tracked.isNotEmpty()){
-                // Repair only the missing exact identities, using file metadata and a scoped
-                // directory read; never scan unrelated roots or infer by filename.
-                val missing=tracked.filter{(it.fileId to it.pickCode) !in matchedIdentity}.distinctBy{it.fileId to it.pickCode}.take(12)
-                val recovered=linkedMapOf<String,MutableList<MagnetIndex.IndexedFile>>()
-                for(row in missing){
+                val exactRows=tracked.distinctBy{it.fileId to it.pickCode}
+                if(exactRows.size>24)limited=true
+                for(row in exactRows.take(24)){
                     try{
-                        val info=repo.getFileInfo(row.fileId)
-                        session.requireValid()
-                        if(info.pickCode.isBlank()||info.pickCode!=row.pickCode)continue
-                        val parents=info.paths.map{it.fileId}.filter{DirectoryScope.validId(it)&&it!="0"&&it!=row.fileId}.takeLast(1)
-                        for(cid in parents)recovered.getOrPut(cid){mutableListOf()}.add(row)
-                    }catch(e:CancellationException){throw e}catch(e:Exception){
-                        if(DirectoryRequestGuard.stop(e)||AccountLoginGate.isRejection(e))throw e
-                        unverified++
-                    }
+                        val epoch=MagnetIndex.epoch()
+                        val exact=IndexedFileResolver.resolve(repo,session,row.fileId,row.pickCode)
+                        if(exact==null||epoch!=MagnetIndex.epoch()){unverified++;continue}
+                        val entry=exact.entry
+                        val cid=entry.parent
+                        val names=exact.paths.filter{it.fileId!="0"}.map{it.fileName}
+                        if(names.isEmpty()||names.any{it.isBlank()}){unverified++;continue}
+                        store.index.repairLocatedFile(account,row,cid,entry.file,epoch)
+                        val old=locations[cid]
+                        val files=(old?.files.orEmpty()+entry.file.name).distinct()
+                        if(files.size>5)limited=true
+                        locations[cid]=MagnetDownloadLocation(cid,"/"+names.joinToString("/"),"已核实关联文件",files.take(5),true)
+                        val ids=directoryEvidence[cid]?.directFileIds.orEmpty()+row.fileId
+                        directoryEvidence[cid]=MagnetDirectoryEvidence(exact.paths.map{it.fileId},ids,emptySet(),false,true)
+                    }catch(e:CancellationException){throw e}
+                    catch(e:Exception){if(DirectoryRequestGuard.stop(e)||AccountLoginGate.isRejection(e))throw e;unverified++}
                 }
-                for((cid,rows) in recovered)read(cid,expected=rows)
             }
             if(tracked.isEmpty())for(record in store.records(account).filter{it.hash.equals(hash,true)})read(record.cid,record=record)
             val roots=store.batchReceipts(account).map{it.root}.toSet()

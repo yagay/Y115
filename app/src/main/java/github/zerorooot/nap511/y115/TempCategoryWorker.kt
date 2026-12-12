@@ -27,7 +27,7 @@ class TempCategoryWorker @AssistedInject constructor(
         val store=PreviewStore(applicationContext)
         val records=store.records(account)
         val hasCleanup=records.any{!it.superseded&&it.oldCleanupKeys.orEmpty().isNotEmpty()}
-        val pending=if(state.cloudLayout().classifyTemp)records.filter{!it.superseded&&it.completedProof&&store.ltxArchivePending(it)} else emptyList()
+        val pending=if(state.cloudLayout().classifyTemp)records.filter{!it.superseded&&it.completedProof&&store.ltxArchivePending(it)}.sortedBy{store.ltxArchiveAttempt(it)} else emptyList()
         if(!hasCleanup&&pending.isEmpty())return Result.success()
         suspend fun safe():Boolean{
             val current=settings.settingUiStateFlow.value
@@ -40,13 +40,14 @@ class TempCategoryWorker @AssistedInject constructor(
             var remaining=false
             for(record in pending.take(3)){
                 if(!safe()){remaining=true;break}
+                store.markLtxArchiveAttempt(record)
                 if(!service.archiveCompletedLtx(record,allowMove={safe()}))remaining=true
             }
             if(hasCleanup)service.cleanupReplacedForAccount(account,allowDelete={safe()})
             if((remaining||pending.size>3)&&runAttemptCount<3)return@withContext Result.retry()
             Result.success()
         }}catch(e:CancellationException){throw e}
-        catch(e:Exception){UnifiedLog.event("magnet","temp_category_worker_failed",error=e);if(DirectoryRequestGuard.stop(e))Result.success() else if(runAttemptCount<3)Result.retry()else Result.success()}
+        catch(e:Exception){UnifiedLog.event("magnet","temp_category_worker_failed",error=e);if(DirectoryRequestGuard.blocked())Result.success() else if(runAttemptCount<3)Result.retry()else Result.success()}
     }
     companion object{
         private const val PERIODIC="y115-temp-category-periodic"

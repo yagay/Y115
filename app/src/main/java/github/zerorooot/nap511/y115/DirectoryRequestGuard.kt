@@ -57,6 +57,23 @@ internal object DirectoryRequestGuard {
         }
         UnifiedLog.event("directory_guard","cooldown",code=http.code(),elapsed=duration)
     }
+    /** Count auxiliary archive searches and metadata against the same paced budget. */
+    suspend fun <T> auxiliary(load:suspend ()->T):T{
+        checkReady()
+        val budget=currentCoroutineContext()[DirectoryBudget]
+        try{
+            if(budget==null)return load()
+            return background.withLock{
+                backgroundSlots.withPermit{
+                    backgroundStart.withLock{
+                        while(foreground.get()>0){checkReady();delay(200)}
+                        checkReady();budget.take();delay(250);checkReady()
+                    }
+                    load()
+                }
+            }
+        }catch(e:Throwable){observe(e);throw e}
+    }
     suspend fun read(key:List<Any?>,load:suspend ()->FilesBean):FilesBean{
         checkReady()
         val budget=currentCoroutineContext()[DirectoryBudget]

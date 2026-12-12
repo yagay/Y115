@@ -493,7 +493,7 @@ class DefaultFileRepository @Inject constructor(
     }
 
     override suspend fun rename(renameBean: RequestBody): BaseReturnMessage {
-        return executeWithRetry { fileApi.rename(renameBean) }
+        return executeWithRetry { fileApi.rename(renameBean) }.also { if(it.state) github.zerorooot.nap511.y115.MagnetIndex.invalidateArchiveNames(UserSessionManager.uid) }
     }
 
     override suspend fun unzipFile(
