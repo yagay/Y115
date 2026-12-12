@@ -20,11 +20,32 @@ import javax.crypto.spec.SecretKeySpec
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
-/** Portable password-encrypted envelope. Account and app are authenticated as associated data. */
+/** Portable compressed envelopes; encrypted mode authenticates account and app. Plain mode checks scope and integrity, not authenticity. */
 internal object CloudBackupCrypto {
     const val MAX_PLAIN=48*1024*1024
     const val MAX_ENCRYPTED=MAX_PLAIN+1024*1024
     private val magic="YSB1".toByteArray(Charsets.US_ASCII)
+    private val plainMagic="YSB0".toByteArray(Charsets.US_ASCII)
+    const val PLAIN_EXTENSION="ysbp"
+    const val ENCRYPTED_EXTENSION="ysb"
+    fun isEncryptedFile(name:String)=name.endsWith("."+ENCRYPTED_EXTENSION)
+    fun isBackupFile(name:String)=name.matches(Regex("backup_[0-9]{10,16}_[0-9a-f]{16}\\.(ysb|ysbp)"))
+    private fun checksum(bytes:ByteArray,account:String,app:String):ByteArray{
+        val md=MessageDigest.getInstance("SHA-256")
+        md.update("YSB0|$account|$app|".toByteArray(Charsets.UTF_8))
+        return md.digest(bytes)
+    }
+    fun packPlain(plain:ByteArray,account:String,app:String):ByteArray{
+        require(plain.size in 1..MAX_PLAIN)
+        val zipped=ByteArrayOutputStream().also{out->GZIPOutputStream(out).use{it.write(plain)}}.toByteArray()
+        return (plainMagic+checksum(plain,account,app)+zipped).also{require(it.size<=MAX_ENCRYPTED)}
+    }
+    fun unpackPlain(blob:ByteArray,account:String,app:String):ByteArray{
+        require(blob.size in 37..MAX_ENCRYPTED&&blob.copyOfRange(0,4).contentEquals(plainMagic))
+        val plain=readBounded(GZIPInputStream(ByteArrayInputStream(blob,36,blob.size-36)),MAX_PLAIN)
+        require(plain.isNotEmpty()&&MessageDigest.isEqual(blob.copyOfRange(4,36),checksum(plain,account,app))){"备份校验失败或账号不匹配"}
+        return plain
+    }
     private val rng=SecureRandom()
     fun digest(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it.toInt() and 255)}
     fun readBounded(input:InputStream,max:Int):ByteArray=input.use{source->
@@ -59,10 +80,17 @@ internal object CloudBackupCrypto {
 
 /** Remember the passphrase only on this installation, encrypted by Android Keystore. */
 internal class CloudBackupSecret(context:Context,private val account:String){
+    private val contextPrefs=context.applicationContext.getSharedPreferences("ysuite_cloud_backup",0)
     private val dir=File(context.noBackupFilesDir,"ysuite_backup").apply{mkdirs()}
     private val file=File(dir,CloudBackupCrypto.digest(account.toByteArray())+".key")
     private val atomic=android.util.AtomicFile(file)
     fun generation():String=if(file.isFile)CloudBackupCrypto.digest(atomic.readFully()) else "missing"
+    fun encryptionEnabled():Boolean{
+        val prefs=contextPrefs
+        // Preserve existing encrypted schedules, even if the old key is unavailable.
+        // Only a new account starts in ordinary mode.
+        return prefs.getBoolean("$account:encrypted",file.isFile||prefs.getBoolean("$account:auto",false))
+    }
     private fun key():SecretKey {
         val alias="ysuite_cloud_backup_v1"
         val ks=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}

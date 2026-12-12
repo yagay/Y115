@@ -23,7 +23,9 @@ internal class CloudBackupService(private val context:Context,private val repo:F
     private fun guard(){session.requireValid();DirectoryRequestGuard.checkReady()}
     private fun bridge(path:String)=Uri.parse("content://com.yagay.yjavdb.backup/$path")
     private val folderName="YSuite-Backup"
-    data class Version(val app:String,val file:FileBean)
+    data class Version(val app:String,val file:FileBean){
+        val encrypted get()=CloudBackupCrypto.isEncryptedFile(file.name)
+    }
     private suspend fun list(cid:String):List<FileBean>{
         require(DirectoryScope.validId(cid))
         val result=mutableListOf<FileBean>();val seen=mutableSetOf<String>();var offset=0
@@ -74,11 +76,17 @@ internal class CloudBackupService(private val context:Context,private val repo:F
         lock.withLock{
             guard();check(!TransferGuard.active(app,account)){"已有文件传输任务，请稍后重试"}
             val secret=CloudBackupSecret(app,account)
-            val password=checkNotNull(secret.load()){"请先设置备份密码"}
-            val generation=secret.generation()
+            val encrypted=secret.encryptionEnabled()
+            val password=if(encrypted)checkNotNull(secret.load()){"请先设置备份密码"} else null
+            val generation=if(encrypted)secret.generation() else "plain-v1"
+            val extension=if(encrypted)CloudBackupCrypto.ENCRYPTED_EXTENSION else CloudBackupCrypto.PLAIN_EXTENSION
+            fun checkMode(){
+                guard()
+                check(secret.encryptionEnabled()==encrypted&&(!encrypted||secret.generation()==generation)){"备份模式或密码已变更，请重试"}
+            }
             try{
                 progress("正在生成 $name 备份")
-                val plain=export(name);guard()
+                val plain=export(name);checkMode()
                 val digest=CloudBackupCrypto.digest(plain)
                 val cid=checkNotNull(destination(name,true))
                 val existing=list(cid)
@@ -87,61 +95,66 @@ internal class CloudBackupService(private val context:Context,private val repo:F
                 if(!force&&verifiedDigest==digest&&prefs.getString(k("key:$name:$cid"),"")==generation&&existing.any{it.name==lastName&&it.fileId.isNotBlank()&&
                         it.sha1.equals(prefs.getString(k("sha:$name:$cid"),""),true)})
                     return@withLock "内容未变化"
-                // Retain an encrypted pending payload for safe retries after ambiguous upload outcomes.
+                // Keep the mode-specific pending payload in the private no-backup directory for safe retries.
                 val pending=File(app.noBackupFilesDir,"ysuite_backup_pending").apply{mkdirs()}
                 val prefix=CloudBackupCrypto.digest("$account:$cid:$name:$digest:$generation".toByteArray())
-                val prior=pending.listFiles()?.firstOrNull{it.name.startsWith("$prefix-")&&it.name.endsWith(".ysb")}
-                val file=prior?:File(pending,"$prefix-${System.currentTimeMillis()}.ysb").also{
+                val prior=pending.listFiles()?.firstOrNull{it.name.startsWith("$prefix-")&&it.name.endsWith(".$extension")}
+                val file=prior?:File(pending,"$prefix-${System.currentTimeMillis()}.$extension").also{
                     val tmp=File(pending,"$prefix.tmp")
-                    tmp.writeBytes(CloudBackupCrypto.encrypt(plain,password,account,name))
-                    check(tmp.renameTo(it))
+                    try{
+                        tmp.writeBytes(if(encrypted)CloudBackupCrypto.encrypt(plain,checkNotNull(password),account,name)
+                            else CloudBackupCrypto.packPlain(plain,account,name))
+                        check(tmp.renameTo(it))
+                    }finally{tmp.delete()}
                 }
                 val stamp=file.nameWithoutExtension.substringAfterLast('-')
-                val filename="backup_${stamp}_${digest.take(16)}.ysb"
+                val filename="backup_${stamp}_${digest.take(16)}.$extension"
                 val fingerprint=UploadFingerprint.read(file.inputStream(),file.length())
                 val receipt=UploadReceipt(account,cid,filename,fingerprint)
                 val verification=UploadVerification(app,repo)
                 progress("正在上传 $name")
                 if(!verification.exists(receipt)){
-                    guard()
+                    checkMode()
                     try{
                         val result=repo.uploadStream(file.length(),cid,filename,"application/octet-stream",{VerifiedUploadSource(file.inputStream(),fingerprint)}){_,_->}
                         if(!result.state&&!verification.tryExists(receipt))error("网盘未确认上传")
                     }catch(e:CancellationException){throw e}
                     catch(e:Exception){if(!verification.tryExists(receipt))throw e}
                 }
-                guard();progress("正在校验云端文件")
+                checkMode();progress("正在校验云端文件")
                 check(verification.exists(receipt)){"云端校验未完成，下次可继续"}
                 check(prefs.edit().putString(k("digest:$name:$cid"),digest).putString(k("name:$name:$cid"),filename)
                     .putString(k("key:$name:$cid"),generation)
                     .putString(k("sha:$name:$cid"),fingerprint.sha1).putLong(k("last:$name"),System.currentTimeMillis()).commit())
                 file.delete()
                 "备份成功"
-            }finally{password.fill('\u0000')}
+            }finally{password?.fill('\u0000')}
         }
     }
     suspend fun versions(name:String):List<Version> = withContext(Dispatchers.IO){
         lock.withLock{
             val cid=destination(name,false)?:return@withLock emptyList()
-            list(cid).filter{it.fileId.isNotBlank()&&it.pickCode.isNotBlank()&&it.name.matches(Regex("backup_[0-9]{10,16}_[0-9a-f]{16}\\.ysb"))}
+            list(cid).filter{it.fileId.isNotBlank()&&it.pickCode.isNotBlank()&&CloudBackupCrypto.isBackupFile(it.name)}
                 .sortedByDescending{it.name.substringAfter("backup_").substringBefore('_').toLongOrNull()?:0L}
                 .map{Version(name,it)}
         }
     }
-    suspend fun restore(version:Version,progress:suspend(String)->Unit):Int=withContext(Dispatchers.IO){
+    suspend fun restore(version:Version,progress:suspend(String)->Unit,restorePassword:CharArray?=null):Int=withContext(Dispatchers.IO){
         lock.withLock{
-            val password=checkNotNull(CloudBackupSecret(app,account).load()){"请先设置备份密码"}
+            val password=if(version.encrypted)restorePassword?.copyOf()
+                ?:checkNotNull(CloudBackupSecret(app,account).load()){"请输入此备份的原密码"} else null
             try{
                 val cid=checkNotNull(destination(version.app,false))
                 val file=checkNotNull(list(cid).firstOrNull{it.fileId==version.file.fileId&&it.pickCode==version.file.pickCode&&it.name==version.file.name})
-                guard();progress("正在下载加密备份")
+                guard();progress(if(version.encrypted)"正在下载加密备份" else "正在下载普通备份")
                 val expected=file.size.toLongOrNull()?:error("备份大小未知")
                 require(expected in 1..CloudBackupCrypto.MAX_ENCRYPTED.toLong())
                 val blob=CloudBackupCrypto.readBounded(checkNotNull(repo.getDownloadInputStream(file.pickCode,file.fileId)),CloudBackupCrypto.MAX_ENCRYPTED)
                 guard()
                 check(blob.size.toLong()==expected&&UploadFingerprint.read(ByteArrayInputStream(blob),expected).sha1.equals(file.sha1,true)){"下载校验失败"}
-                progress("正在解密并合并数据")
-                val plain=CloudBackupCrypto.decrypt(blob,password,account,version.app)
+                progress(if(version.encrypted)"正在解密并合并数据" else "正在解压并合并数据")
+                val plain=if(version.encrypted)CloudBackupCrypto.decrypt(blob,checkNotNull(password),account,version.app)
+                    else CloudBackupCrypto.unpackPlain(blob,account,version.app)
                 guard()
                 when(version.app){
                     "Y115"->Y115BackupData.restore(app,account,session,plain)
@@ -156,7 +169,7 @@ internal class CloudBackupService(private val context:Context,private val repo:F
                     }
                     else->error("未知应用")
                 }
-            }finally{password.fill('\u0000')}
+            }finally{password?.fill('\u0000')}
         }
     }
     companion object{

@@ -56,9 +56,11 @@ class CloudBackupActivity:ComponentActivity(){
         val secret=remember(account){CloudBackupSecret(applicationContext,account)}
         val scope=rememberCoroutineScope()
         var ready by remember{mutableStateOf(secret.exists())}
+        var encrypted by remember{mutableStateOf(secret.encryptionEnabled())}
+        var disableConfirm by remember{mutableStateOf(false)}
         var password by remember{mutableStateOf("")}
         var confirmPassword by remember{mutableStateOf("")}
-        var editingPassword by remember{mutableStateOf(!ready)}
+        var editingPassword by remember{mutableStateOf(encrypted&&!ready)}
         var auto by remember{mutableStateOf(prefs.getBoolean("$account:auto",false))}
         var wifi by remember{mutableStateOf(prefs.getBoolean("$account:wifi",false))}
         var interval by remember{mutableStateOf(prefs.getInt("$account:interval",30).toString())}
@@ -70,11 +72,13 @@ class CloudBackupActivity:ComponentActivity(){
         var note by remember{mutableStateOf("")}
         var versions by remember{mutableStateOf<List<CloudBackupService.Version>?>(null)}
         var restore by remember{mutableStateOf<CloudBackupService.Version?>(null)}
+        var restorePassword by remember{mutableStateOf("")}
+        val canBackup=!busy&&(!encrypted||ready&&!editingPassword)
         var archive by remember{mutableStateOf(false)}
         val archiveRows=remember(archive){if(archive)Y115BackupData.archive(applicationContext,account) else org.json.JSONArray()}
         fun schedule(){
             check(UserSessionManager.uid==account)
-            prefs.edit().putBoolean("$account:auto",auto).putBoolean("$account:wifi",wifi)
+            prefs.edit().putBoolean("$account:encrypted",encrypted).putBoolean("$account:auto",auto).putBoolean("$account:wifi",wifi)
                 .putInt("$account:interval",interval.toIntOrNull()?.coerceIn(15,1440)?:30)
                 .putString("$account:parent",parent).apply()
             CloudBackupWorker.schedule(applicationContext,account)
@@ -91,14 +95,25 @@ class CloudBackupActivity:ComponentActivity(){
         }
         val progress:suspend(String)->Unit={stage->withContext(Dispatchers.Main){note=stage}}
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-            Text("当前115账号 · 独立加密备份",style=MaterialTheme.typography.titleMedium)
+            Text("当前115账号 · "+if(encrypted)"加密备份" else "普通备份",style=MaterialTheme.typography.titleMedium)
             Text("备份目录："+(if(parent=="0")"网盘根目录" else "CID $parent")+"/YSuite-Backup/{Y115,YJavDB}")
             Row{
                 TextButton(enabled=!busy&&!auto,onClick={picker=true}){Text("选择上级文件夹")}
                 TextButton(enabled=!busy&&!auto,onClick={parent="0";schedule()}){Text("使用网盘根目录")}
             }
-            Text("密码至少12位；换手机恢复时需要原密码。忘记密码无法解密。请独立保存密码。")
-            if(editingPassword){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text("备份加密")
+                    Text(if(encrypted)"新备份使用AES-256-GCM" else "普通压缩备份，无需密码",style=MaterialTheme.typography.bodySmall)
+                }
+                Switch(encrypted,{value->
+                    if(value){encrypted=true;editingPassword=!ready;schedule()}
+                    else disableConfirm=true
+                },enabled=!busy&&!auto)
+            }
+            if(!encrypted)Text("普通备份未加密，有权访问网盘文件的人可以读取其中的历史与索引。",style=MaterialTheme.typography.bodySmall)
+            if(encrypted)Text("密码至少12位；换手机恢复时需要原密码。忘记密码无法解密。请独立保存密码。")
+            if(encrypted&&editingPassword){
                 OutlinedTextField(password,{password=it},label={Text("备份密码")},visualTransformation=PasswordVisualTransformation(),singleLine=true)
                 OutlinedTextField(confirmPassword,{confirmPassword=it},label={Text("确认密码")},visualTransformation=PasswordVisualTransformation(),singleLine=true)
                 Button(enabled=!busy&&!auto&&password.length in 12..256&&password==confirmPassword,onClick={
@@ -107,11 +122,11 @@ class CloudBackupActivity:ComponentActivity(){
                     catch(e:Exception){note="无法保存备份密码"}
                     finally{chars.fill('\u0000');password="";confirmPassword=""}
                 }){Text("保存密码")}
-            }else TextButton(enabled=!busy&&!auto,onClick={editingPassword=true}){Text("输入或更换备份密码")}
+            }else if(encrypted)TextButton(enabled=!busy&&!auto,onClick={editingPassword=true}){Text("输入或更换备份密码")}
             HorizontalDivider()
             Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
                 Text("自动备份（有变化才上传）",Modifier.weight(1f))
-                Switch(auto,{auto=it;schedule()},enabled=!busy&&(auto||ready&&!editingPassword))
+                Switch(auto,{auto=it;schedule()},enabled=!busy&&(auto||canBackup))
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
                 Text("仅在非计费网络备份",Modifier.weight(1f))
@@ -131,13 +146,13 @@ class CloudBackupActivity:ComponentActivity(){
                         Text(prefs.getString("$account:status:$name","尚无自动备份结果").orEmpty(),style=MaterialTheme.typography.bodySmall)
                         if(name=="YJavDB")Text("请先在 YJavDB 设置中允许 Y115 备份与恢复。",style=MaterialTheme.typography.bodySmall)
                         Row{
-                            TextButton(enabled=ready&&!busy&&!editingPassword,onClick={runTask{service->note=service.backup(name,false,progress)}}){Text("立即备份")}
-                            TextButton(enabled=ready&&!busy&&!editingPassword,onClick={runTask{service->versions=service.versions(name);note=if(versions.isNullOrEmpty())"没有可恢复版本" else "请选择版本"}}){Text("恢复版本")}
+                            TextButton(enabled=canBackup,onClick={runTask{service->note=service.backup(name,false,progress)}}){Text("立即备份")}
+                            TextButton(enabled=!busy,onClick={runTask{service->versions=service.versions(name);note=if(versions.isNullOrEmpty())"没有可恢复版本" else "请选择版本"}}){Text("恢复版本")}
                         }
                     }
                 }
             }
-            Button(enabled=ready&&!busy&&!editingPassword,onClick={runTask{service->
+            Button(enabled=canBackup,onClick={runTask{service->
                 val results=mutableListOf<String>()
                 for(name in CloudBackupService.APPS.filter{enabled[it]==true}){
                     try{results.add("$name："+service.backup(name,false,progress))}
@@ -150,19 +165,38 @@ class CloudBackupActivity:ComponentActivity(){
             TextButton(onClick={archive=true},enabled=!busy){Text("查看已恢复的任务历史归档")}
             Text("历史版本全部保留，不自动删除网盘文件。恢复只合并数据，不会重新提交磁力任务；恢复的CID需要重新核实。",style=MaterialTheme.typography.bodySmall)
         }
+        if(disableConfirm)AlertDialog(onDismissRequest={disableConfirm=false},title={Text("关闭新备份加密？")},
+            text={Text("之后的备份无需密码，但可被有权访问网盘文件的人读取。已有加密备份不会被修改，仍需要原密码恢复。")},
+            confirmButton={TextButton(onClick={encrypted=false;editingPassword=false;password="";confirmPassword="";disableConfirm=false;schedule()}){Text("关闭加密")}},
+            dismissButton={TextButton(onClick={disableConfirm=false}){Text("取消")}})
         if(picker)ScopedRootPicker(account,emptyMap(),onDismiss={picker=false},onSave={chosen->chosen.keys.singleOrNull()?.let{parent=it;schedule()};picker=false},single=true)
         versions?.let{items->
             AlertDialog(onDismissRequest={versions=null},title={Text("选择备份版本")},text={
                 Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){
                     if(items.isEmpty())Text("尚无备份")
-                    items.forEach{v->TextButton(onClick={versions=null;restore=v}){Text(v.file.name)}}
+                    items.forEach{v->TextButton(onClick={versions=null;restorePassword="";restore=v}){
+                        Column{Text(if(v.encrypted)"加密备份 · 需要密码" else "普通备份 · 无需密码")
+                            Text(v.file.name,style=MaterialTheme.typography.bodySmall)}
+                    }}
                 }
             },confirmButton={TextButton(onClick={versions=null}){Text("关闭")}})
         }
-        restore?.let{v->AlertDialog(onDismissRequest={restore=null},title={Text("确认合并恢复 "+v.app+"？")},
-            text={Text("保留本地已有记录并合并备份。不会覆盖整个数据库，也不会重新提交旧任务。")},
-            confirmButton={TextButton(onClick={restore=null;runTask{service->note="恢复完成 · 合并处理 "+service.restore(v,progress)+" 条记录"}}){Text("确认恢复")}},
-            dismissButton={TextButton(onClick={restore=null}){Text("取消")}})}
+        restore?.let{v->AlertDialog(onDismissRequest={restore=null;restorePassword=""},title={Text("确认合并恢复 "+v.app+"？")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("保留本地已有记录并合并备份。不会覆盖整个数据库，也不会重新提交旧任务。")
+                if(v.encrypted){
+                    OutlinedTextField(restorePassword,{restorePassword=it.take(256)},label={Text(if(ready)"原密码（留空使用已保存密码）" else "请输入原备份密码")},
+                        visualTransformation=PasswordVisualTransformation(),singleLine=true)
+                    Text("仅用于此次恢复，不改变当前备份加密设置。",style=MaterialTheme.typography.bodySmall)
+                }else Text("普通备份，无需密码。")
+            }},
+            confirmButton={TextButton(enabled=!busy&&(!v.encrypted||restorePassword.length in 12..256||ready&&restorePassword.isEmpty()),onClick={
+                val chars=if(v.encrypted&&restorePassword.isNotEmpty())restorePassword.toCharArray() else null
+                restore=null;restorePassword=""
+                runTask{service->try{note="恢复完成 · 合并处理 "+service.restore(v,progress,chars)+" 条记录"}
+                    finally{chars?.fill('\u0000')}}
+            }){Text("确认恢复")}},
+            dismissButton={TextButton(onClick={restore=null;restorePassword=""}){Text("取消")}})}
         if(archive)AlertDialog(onDismissRequest={archive=false},title={Text("任务历史归档")},text={
             Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){
                 if(archiveRows.length()==0)Text("暂无已恢复归档")
