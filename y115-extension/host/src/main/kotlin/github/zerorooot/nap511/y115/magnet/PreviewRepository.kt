@@ -1098,7 +1098,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if(task!=null)return PreviewTaskState(task,OfflineTaskType.CompletedList)
             }
         }
-        val shared=readBatch.takeIf{allowShared}
+        val shared=if(allowShared)readBatch?:MagnetReadBatch.shared(repo,record.account)else null
         val sign = if(shared==null)repo.getOfflineSign().sign else ""
         if (shared==null&&sign.isBlank()) return null
         for (type in types) {
@@ -1123,7 +1123,15 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val latest=store.latest(record)?:record
         if (!latest.submitted) return false
         if(latest.completedProof)return true
-        val state = taskState(latest,listOf(OfflineTaskType.CompletedList),20)
+        // Exact durable completion evidence already fetched by normal history browsing.
+        val cached=store.index.cloudHistory(latest.account,hash=latest.hash,completedOnly=true).any{
+            it.task.status==2&&(it.task.wpPathId==latest.cid||it.task.fileId==latest.cid)
+        }
+        if(cached){store.markCompleted(latest);return true}
+        val maintenance=kotlinx.coroutines.currentCoroutineContext()[MaintenanceBudget]
+        // Background maintenance never scans remote history for an individual old task.
+        if(maintenance?.automatic==true)return false
+        val state = taskState(latest,listOf(OfflineTaskType.CompletedList),if(maintenance!=null)2 else 3,allowShared=true)
         return state?.task?.status == 2
     }
     /** Explicit retry cleanup: only after the new task is complete and has a real readable file list.

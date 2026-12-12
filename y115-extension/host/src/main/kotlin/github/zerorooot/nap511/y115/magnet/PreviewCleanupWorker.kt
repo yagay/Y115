@@ -19,24 +19,34 @@ class PreviewCleanupWorker @AssistedInject constructor(
     private val repo: FileRepository, private val settings: SettingsRepository
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        if(!AccountRuntime.awaitReady()) return Result.retry()
+        if(!AccountRuntime.awaitReady()) return Result.success()
         if (PreviewUse.busy()) return Result.success()
         val state = settings.settingUiStateFlow.first { it.isLoaded }
         if (state.uid.isBlank() || state.cookie.isBlank()) return Result.success()
         if (UserSessionManager.uid != state.uid) delay(1500)
-        if (UserSessionManager.uid != state.uid) return Result.retry()
+        if (UserSessionManager.uid != state.uid) return Result.success()
         if (TransferGuard.active(applicationContext,state.uid)) return Result.success()
         val store = PreviewStore(applicationContext)
         if(!state.magnetAutoEmptyCleanup)return Result.success()
         val service = PreviewRepository(repo, store).apply{layout=state.cloudLayout()}
-        for (item in store.records(state.uid)) {
+        val prefs=applicationContext.getSharedPreferences("y115_cleanup_maintenance",0)
+        val now=System.currentTimeMillis()
+        return kotlinx.coroutines.withContext(MaintenanceBudget(state.uid,true,8)+DirectoryBudget(8)){
+        for (item in store.records(state.uid).filter{it.submitted&&it.completedProof}
+            .filter{MaintenanceReadPolicy.due(now,prefs.getLong("empty_"+state.uid+"_"+it.key,0L))}
+            .sortedBy{prefs.getLong("empty_"+state.uid+"_"+it.key,0L)}.take(2)) {
             val current=settings.settingUiStateFlow.value
             if (PreviewUse.busy() || UserSessionManager.uid != state.uid || !current.magnetAutoEmptyCleanup || TransferGuard.active(applicationContext,state.uid)) break
             try {
+                prefs.edit().putLong("empty_"+state.uid+"_"+item.key,now+24*60*60*1000L).commit()
                 service.cleanupEmpty(item)
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { return Result.retry() }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                UnifiedLog.event("magnet","empty_cleanup_paused",error=e)
+                return@withContext Result.success()
+            }
         }
-        return Result.success()
+        Result.success()
+        }
     }
     companion object {
         fun schedule(context: Context) {

@@ -19,8 +19,9 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
     private val session=SessionGuard.capture(account)
     private val recursive=prefs.getBoolean(key("recursive"),true)
     private val repair=prefs.getBoolean(key("repair"),true)
-    private val limit=prefs.getInt(key("pages"),20).coerceIn(1,100)
-    private val interval=prefs.getInt(key("delay"),2).coerceIn(2,60)*1000L
+    private val configuredLimit=prefs.getInt(key("pages"),8).coerceIn(1,24)
+    private val limit:Int get()=if(manualRun)configuredLimit else minOf(configuredLimit,8)
+    private val interval=prefs.getInt(key("delay"),3).coerceIn(3,60)*1000L
     private val signature=config+"|"+recursive
     private var manualRun=false
     private suspend fun ready(){

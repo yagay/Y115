@@ -24,12 +24,14 @@ class CloudHistoryWorker @AssistedInject constructor(
             UserSessionManager.uid==account&&!DirectoryRequestGuard.blocked()&&!MagnetParsePriority.active(account)&&!TransferGuard.active(applicationContext,account)
         if(!AccountRuntime.awaitReady()||!allowed())return@withContext Result.success()
         try{
-            PreviewRepository(repo,PreviewStore(applicationContext)).syncCloudHistory(account,false,allowSync={allowed()})
+            withContext(MaintenanceBudget(account,true,6)){
+                PreviewRepository(repo,PreviewStore(applicationContext)).syncCloudHistory(account,false,allowSync={allowed()})
+            }
             Result.success()
         }catch(e:CancellationException){throw e}
         catch(e:Exception){
             UnifiedLog.event("magnet_index","cloud_history_sync_failed",error=e)
-            if(runAttemptCount<2&&allowed())Result.retry() else Result.success()
+            Result.success()
         }
     }
     companion object{

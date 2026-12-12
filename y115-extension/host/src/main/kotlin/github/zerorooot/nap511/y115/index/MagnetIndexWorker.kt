@@ -58,30 +58,46 @@ class MagnetIndexWorker @AssistedInject constructor(
             if(account.isBlank()||UserSessionManager.uid!=account||state.cookie.isBlank()){
                 return@withContext finish(MagnetIndexProgress(action+"失败",reason="请先登录115账号"),true)
             }
-            if(!manualRebuild&&!historyOnly&&!scopeOnly&&!latestHistory&&MagnetParsePriority.active(account)){
-                UnifiedLog.event("magnet_index","deferred_for_magnet_parse")
-                return@withContext Result.retry()
+            if(automatic){
+                if(!scopePrefs.getBoolean("scope_auto_"+account,false)||scopePrefs.getBoolean("scope_paused_"+account,false)||
+                    scopePrefs.getString("scope_"+account,"").isNullOrBlank()||MagnetParsePriority.active(account)||
+                    DirectoryRequestGuard.blocked()||PreviewUse.busy()||TransferGuard.active(applicationContext,account)||
+                    System.currentTimeMillis()<scopePrefs.getLong("scope_retry_after_"+account,0L))return@withContext Result.success()
+                // A failed automatic run cannot restart on every launch or short WorkManager retry.
+                scopePrefs.edit().putLong("scope_retry_after_"+account,System.currentTimeMillis()+MaintenanceReadPolicy.FAILURE_DELAY_MS).apply()
             }
             val service=PreviewRepository(repo,PreviewStore(applicationContext),if(automatic)MagnetReadBatch.shared(repo,account) else null).apply{layout=state.cloudLayout()}
             index.markAttempted(account)
             val rootConfig=applicationContext.getSharedPreferences("y115_cloud_history_settings",0)
                 .getString("scope_"+account,"").orEmpty()
             val scoped=rootConfig.isNotBlank()
+            if(automatic){
+                publish(MagnetIndexProgress("正在准备指定目录同步",scoped=true))
+                val outcome=withContext(MaintenanceBudget(account,true,8)){
+                    ScopedMagnetSync(applicationContext,repo,index,account,rootConfig).run(false){publish(it)}
+                }
+                scopePrefs.edit().remove("scope_retry_after_"+account).apply()
+                return@withContext finish(outcome.copy(verified=index.verifiedCount(account)))
+            }
             if(scopeOnly){
                 if(!scoped)return@withContext finish(MagnetIndexProgress("请先选择同步目录",scoped=true),true)
                 publish(MagnetIndexProgress("正在准备指定目录同步",scoped=true))
-                val outcome=ScopedMagnetSync(applicationContext,repo,index,account,rootConfig).run(true){publish(it)}
+                val outcome=withContext(MaintenanceBudget(account,false,24)){
+                    ScopedMagnetSync(applicationContext,repo,index,account,rootConfig).run(true){publish(it)}
+                }
                 return@withContext finish(outcome.copy(verified=index.verifiedCount(account)))
             }
             val historyBudget=IndexScanPolicy.historyBudget(manualRebuild||historyOnly,state.magnetHistoryPages)
             index.migrateCompletedPreviews(account)
-            val report=withContext(DirectoryBudget(if(manualRebuild)100 else 24)){
+            val report=withContext(MaintenanceBudget(account,false,24)+DirectoryBudget(24)){
                 service.syncMagnetHistory(account,if(historyOnly)historyBudget else 1,
                     incremental=false){publish(it)}
             }
-            if(scoped&&!historyOnly&&!latestHistory&&!scopePrefs.getBoolean("scope_paused_"+account,false)&&(manualRebuild||inputData.getBoolean("scope_manual",false)||scopePrefs.getBoolean("scope_auto_"+account,true))){
+            if(scoped&&!historyOnly&&!latestHistory&&!scopePrefs.getBoolean("scope_paused_"+account,false)&&(manualRebuild||inputData.getBoolean("scope_manual",false)||scopePrefs.getBoolean("scope_auto_"+account,false))){
                 publish(MagnetIndexProgress("正在准备指定目录同步",scoped=true))
-                val outcome=ScopedMagnetSync(applicationContext,repo,index,account,rootConfig).run(manualRebuild){publish(it)}
+                val outcome=withContext(MaintenanceBudget(account,false,24)){
+                    ScopedMagnetSync(applicationContext,repo,index,account,rootConfig).run(manualRebuild){publish(it)}
+                }
                 return@withContext finish(outcome.copy(verified=index.verifiedCount(account)))
             }
             if(report.complete)index.markRebuilt(account)
@@ -93,7 +109,7 @@ class MagnetIndexWorker @AssistedInject constructor(
         }catch(e:CancellationException){throw e}
         catch(e:MagnetPriorityDeferred){
             UnifiedLog.event("magnet_index","yielded_to_magnet_parse")
-            Result.retry()
+            Result.success()
         }
         catch(e:ScopedSyncPaused){
             finish(latest.copy(stage="目录同步已暂停",scoped=true,reason="已保存断点，点击继续同步"))
@@ -116,9 +132,14 @@ class MagnetIndexWorker @AssistedInject constructor(
         fun schedule(context:Context,immediate:Boolean=false,manualRebuild:Boolean=false,historyOnly:Boolean=false,scopeOnly:Boolean=false,latestHistory:Boolean=false):Operation?{
             if(!MagnetIndex.get(context).enabled())return null
             val manager=WorkManager.getInstance(context)
-            val minutes=context.getSharedPreferences("y115_cloud_history_settings",0).getInt("scope_minutes_"+UserSessionManager.uid,15).coerceIn(15,1440).toLong()
-            manager.enqueueUniquePeriodicWork(PERIODIC,ExistingPeriodicWorkPolicy.UPDATE,PeriodicWorkRequestBuilder<MagnetIndexWorker>(minutes,TimeUnit.MINUTES).setInitialDelay(minutes,TimeUnit.MINUTES).setConstraints(constraints()).build())
-            return if(immediate)manager.enqueueUniqueWork(IMMEDIATE,ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<MagnetIndexWorker>().setInputData(workDataOf("manual_rebuild" to manualRebuild,"history_only" to historyOnly,"scope_manual" to manualRebuild,"scope_only" to scopeOnly,"latest_history" to latestHistory)).setConstraints(constraints()).build()) else null
+            val account=UserSessionManager.uid
+            val prefs=context.getSharedPreferences("y115_cloud_history_settings",0)
+            val optedIn=account.isNotBlank()&&prefs.getBoolean("scope_auto_"+account,false)&&!prefs.getString("scope_"+account,"").isNullOrBlank()
+            val minutes=prefs.getInt("scope_minutes_"+account,60).coerceIn(60,1440).toLong()
+            if(optedIn)manager.enqueueUniquePeriodicWork(PERIODIC,ExistingPeriodicWorkPolicy.UPDATE,PeriodicWorkRequestBuilder<MagnetIndexWorker>(minutes,TimeUnit.MINUTES).setInitialDelay(minutes,TimeUnit.MINUTES).setConstraints(constraints()).build())
+            else manager.cancelUniqueWork(PERIODIC)
+            val explicit=manualRebuild||historyOnly||scopeOnly||latestHistory
+            return if(immediate&&explicit)manager.enqueueUniqueWork(IMMEDIATE,ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<MagnetIndexWorker>().setInputData(workDataOf("manual_rebuild" to manualRebuild,"history_only" to historyOnly,"scope_manual" to manualRebuild,"scope_only" to scopeOnly,"latest_history" to latestHistory)).setConstraints(constraints()).build()) else null
         }
         fun cancelRebuild(context:Context)=WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE)
         fun cancel(context:Context){
