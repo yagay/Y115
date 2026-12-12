@@ -1,11 +1,11 @@
 package github.zerorooot.nap511.y115
 
-internal enum class PlaybackArchiveDecision {
+enum class PlaybackArchiveDecision {
     CONFIRMED, LOADING, FILE_MISMATCH, SOURCE_MISMATCH, NOT_PLAYING, NO_PROGRESS, NO_VIDEO_TRACK
 }
 
 /** Archive eligibility is based on current playback evidence, not selection or preloading. */
-internal object PlaybackArchivePolicy {
+object PlaybackArchivePolicy {
     fun evaluate(playing:Boolean,position:Long,video:Boolean,loading:Boolean,identity:Boolean,source:Boolean):PlaybackArchiveDecision =
         when {
             loading -> PlaybackArchiveDecision.LOADING

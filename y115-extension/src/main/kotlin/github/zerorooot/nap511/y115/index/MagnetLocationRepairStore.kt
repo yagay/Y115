@@ -4,7 +4,7 @@ import android.content.Context
 
 /** User-confirmed directory hints are separate from automatically verified provenance.
  * Never export a manual hint as proof of a downloaded file. */
-internal class MagnetLocationRepairStore(context:Context,private val account:String){
+class MagnetLocationRepairStore(context:Context,private val account:String){
     private val prefs=context.applicationContext.getSharedPreferences("y115_location_repair_v1",0)
     private fun key(kind:String,hash:String):String{
         require(account.isNotBlank()&&hash.matches(Regex("[0-9a-f]{40}")))

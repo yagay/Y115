@@ -1,7 +1,7 @@
 package github.zerorooot.nap511.y115
 
 /** Monotonic-time watchdog. Never treats pause, suppression or episode transition as a stall. */
-internal class PlaybackStallMonitor {
+class PlaybackStallMonitor {
     enum class Mode{IDLE,BUFFERING,PLAYING}
     enum class Fault{BUFFER_TIMEOUT,POSITION_STALLED,FRAMES_STALLED}
     private var mode=Mode.IDLE

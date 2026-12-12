@@ -21,7 +21,7 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 /** Portable compressed envelopes; encrypted mode authenticates account and app. Plain mode checks scope and integrity, not authenticity. */
-internal object CloudBackupCrypto {
+object CloudBackupCrypto {
     const val MAX_PLAIN=48*1024*1024
     const val MAX_ENCRYPTED=MAX_PLAIN+1024*1024
     private val magic="YSB1".toByteArray(Charsets.US_ASCII)
@@ -79,7 +79,7 @@ internal object CloudBackupCrypto {
 }
 
 /** Remember the passphrase only on this installation, encrypted by Android Keystore. */
-internal class CloudBackupSecret(context:Context,private val account:String){
+class CloudBackupSecret(context:Context,private val account:String){
     private val contextPrefs=context.applicationContext.getSharedPreferences("ysuite_cloud_backup",0)
     private val dir=File(context.noBackupFilesDir,"ysuite_backup").apply{mkdirs()}
     private val file=File(dir,CloudBackupCrypto.digest(account.toByteArray())+".key")

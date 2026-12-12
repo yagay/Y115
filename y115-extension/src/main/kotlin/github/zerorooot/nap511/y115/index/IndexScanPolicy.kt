@@ -1,7 +1,7 @@
 package github.zerorooot.nap511.y115
 
 /** Routine verification never performs an unbounded historical discovery. */
-internal object IndexScanPolicy {
+object IndexScanPolicy {
     const val DEFAULT_PARALLELISM=4
     const val MAX_PARALLELISM=10
     fun parallelism(value:Int)=value.coerceIn(1,MAX_PARALLELISM)
