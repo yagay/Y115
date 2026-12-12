@@ -4,6 +4,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.google.gson.Gson
+import androidx.datastore.preferences.core.edit
+import github.zerorooot.nap511.data.repository.settingDataStore
+import github.zerorooot.nap511.util.ConfigKeyUtil
+import kotlinx.coroutines.flow.first
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,7 +30,36 @@ internal object Y115BackupData {
     private val scopeKeys=setOf("scope_","scope_names_","scope_recursive_","scope_repair_","scope_auto_","scope_minutes_","scope_pages_","scope_delay_","scope_paused_")
     private val hashPattern=Regex("[0-9a-f]{40}")
     private val safeLocations=setOf("saved","played","temp","downloaded")
-    fun export(context:Context,account:String,session:SessionGuard):ByteArray {
+    // Restore harmless UI/player preferences only; never restore destructive automation,
+    // credentials, external service URLs/tokens or pending downloads.
+    private val boolSettings=setOf(ConfigKeyUtil.AUTO_ROTATE,ConfigKeyUtil.HIDE_LOADING_VIEW,ConfigKeyUtil.EARLY_LOADING,
+        ConfigKeyUtil.SAVE_REQUEST_CACHE,ConfigKeyUtil.IMAGE_HD_PREVIEW,ConfigKeyUtil.POSITION_AFTER_AT,
+        ConfigKeyUtil.FORCE_LOAD_CACHE,ConfigKeyUtil.VIDEO_LINK_MODE,ConfigKeyUtil.AUTO_JUMP_RETRY,
+        ConfigKeyUtil.Y115_HOLD_SPEED,ConfigKeyUtil.DYNAMIC_COLOR,ConfigKeyUtil.EXPANDED_SCREEN,ConfigKeyUtil.GRID_SCREEN,
+        ConfigKeyUtil.AUTOMATIC_SUBTITLE,ConfigKeyUtil.SHUFFLE_RANDOM_QUEUE,ConfigKeyUtil.KEEP_FOLDERS_ON_TOP,
+        ConfigKeyUtil.SKIP_PINNED_OR_STARRED_DELETE,ConfigKeyUtil.HIDE_BATTERY_BANNER)
+    private val intSettings=setOf(ConfigKeyUtil.Y115_SEEK_SECONDS,ConfigKeyUtil.Y115_CONTROL_HIDE,
+        ConfigKeyUtil.Y115_MAGNET_HISTORY_PAGES,ConfigKeyUtil.Y115_REDOWNLOAD_HISTORY_PAGES)
+    private val stringSettings=setOf(ConfigKeyUtil.THEME_MODE,ConfigKeyUtil.FLOATING_ACTION_BUTTON_POSITION,
+        ConfigKeyUtil.GRID_CELL_MIN_SIZE,ConfigKeyUtil.VIDEO_REPEAT_MODE)
+    private suspend fun exportSettings(context:Context):JSONObject{
+        val p=context.settingDataStore.data.first()
+        val obj=JSONObject()
+        boolSettings.sorted().forEach{k->p[booleanPreferencesKey(k)]?.let{obj.put(k,it)}}
+        intSettings.sorted().forEach{k->p[intPreferencesKey(k)]?.let{obj.put(k,it)}}
+        stringSettings.sorted().forEach{k->p[stringPreferencesKey(k)]?.let{obj.put(k,it)}}
+        return obj
+    }
+    private suspend fun restoreSettings(context:Context,account:String,session:SessionGuard,obj:JSONObject){
+        context.settingDataStore.edit{p->
+            session.requireValid()
+            check(p[stringPreferencesKey(ConfigKeyUtil.UID)]==account)
+            boolSettings.forEach{k->val key=booleanPreferencesKey(k);val value=obj.opt(k);if(p[key]==null&&value is Boolean)p[key]=value}
+            intSettings.forEach{k->val key=intPreferencesKey(k);val value=obj.opt(k);if(p[key]==null&&value is Int&&value in 0..10000)p[key]=value}
+            stringSettings.forEach{k->val key=stringPreferencesKey(k);val value=obj.opt(k);if(p[key]==null&&value is String&&value.length<=128)p[key]=value}
+        }
+    }
+    suspend fun export(context:Context,account:String,session:SessionGuard):ByteArray {
         val db=MagnetIndex.get(context).writableDatabase
         val data=JSONObject()
         db.beginTransaction()
@@ -35,7 +71,13 @@ internal object Y115BackupData {
                     while(c.moveToNext()){
                         check(rows.length()<500000)
                         val row=JSONArray()
-                        t.columns.forEachIndexed{i,_->row.put(if(c.isNull(i))JSONObject.NULL else c.getString(i))}
+                        t.columns.forEachIndexed{i,column->
+                            val value=if(c.isNull(i))JSONObject.NULL else if(t.name=="cloud_history"&&column=="payload"){
+                                val task=Gson().fromJson(c.getString(i),github.zerorooot.nap511.data.model.OfflineTask::class.java)
+                                Gson().toJson(task.copy(url=""))
+                            }else c.getString(i)
+                            row.put(value)
+                        }
                         rows.put(row)
                     }
                 }
@@ -66,12 +108,13 @@ internal object Y115BackupData {
             if(key.startsWith(prefix)&&key.removePrefix(prefix).matches(hashPattern)&&value is String&&DirectoryScope.validId(value)&&value!="0")
                 manual.put(key.removePrefix(prefix),value)
         }
+        val settings=exportSettings(context)
         session.requireValid()
         return JSONObject().put("format",1).put("app","Y115").put("account",account).put("tables",data)
-            .put("taskArchive",tasks).put("scope",scope).put("manual",manual).toString().toByteArray(Charsets.UTF_8)
+            .put("taskArchive",tasks).put("scope",scope).put("manual",manual).put("settings",settings).toString().toByteArray(Charsets.UTF_8)
             .also{require(it.size<=CloudBackupCrypto.MAX_PLAIN)}
     }
-    fun restore(context:Context,account:String,session:SessionGuard,bytes:ByteArray):Int {
+    suspend fun restore(context:Context,account:String,session:SessionGuard,bytes:ByteArray):Int {
         require(bytes.size in 1..CloudBackupCrypto.MAX_PLAIN)
         val root=JSONObject(bytes.toString(Charsets.UTF_8))
         require(root.getInt("format")==1&&root.getString("app")=="Y115"&&root.getString("account")==account)
@@ -106,6 +149,7 @@ internal object Y115BackupData {
                     if(t.name=="cloud_history"){
                         val payload=Gson().fromJson(v.getAsString("payload"),github.zerorooot.nap511.data.model.OfflineTask::class.java)
                         require(payload.infoHash.equals(v.getAsString("hash"),true))
+                        v.put("payload",Gson().toJson(payload.copy(url="")))
                     }
                     if(t.name=="resolved_magnet_metadata")require(v.getAsLong("ltx") in 0L..1L)
                     val inserted=db.insertWithOnConflict(t.name,null,v,SQLiteDatabase.CONFLICT_IGNORE)
@@ -150,6 +194,8 @@ internal object Y115BackupData {
             }
         }
         check(archivePrefs.edit().putString(account,JSONArray(merged.values.toList()).toString()).commit())
+        restoreSettings(context,account,session,root.optJSONObject("settings")?:JSONObject())
+        session.requireValid()
         context.contentResolver.notifyChange(MagnetIndex.URI,null)
         return count
     }
