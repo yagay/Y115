@@ -33,6 +33,7 @@ internal object DirectoryRequestGuard {
     @Volatile private var until=0L
     @Volatile private var prefs:android.content.SharedPreferences?=null
     fun initialize(context:Context){
+        MaintenanceReads.initialize(context)
         prefs=context.applicationContext.getSharedPreferences("directory_request_guard",0)
         until=prefs?.getLong("until",0L)?.coerceAtMost(System.currentTimeMillis()+24*60*60*1000L)?:0L
     }
@@ -47,7 +48,7 @@ internal object DirectoryRequestGuard {
     fun stop(error:Throwable):Boolean=generateSequence(error){it.cause}.take(8).any{
         it is DirectoryScanStopped || it is HttpException && cooldownMillis(it.code())>0
     }
-    private fun observe(e:Throwable){
+    fun observe(e:Throwable){
         val http=generateSequence(e){it.cause}.take(8).filterIsInstance<HttpException>().firstOrNull()?:return
         val duration=cooldownMillis(http.code(),http.response()?.headers()?.get("Retry-After"))
         if(duration<=0)return
@@ -68,7 +69,7 @@ internal object DirectoryRequestGuard {
         try{
             val result=if(budget==null){
                 foreground.incrementAndGet()
-                try{checkReady();load()}finally{foreground.decrementAndGet()}
+                try{checkReady();MaintenanceReads.read(load)}finally{foreground.decrementAndGet()}
             }else{
                 suspend fun pacedLoad():FilesBean=backgroundSlots.withPermit{
                     // Pace starts globally, not the entire network round trip.
@@ -79,7 +80,7 @@ internal object DirectoryRequestGuard {
                         delay(250)
                         checkReady()
                     }
-                    load()
+                    MaintenanceReads.read(load)
                 }
                 // Only explicitly opted-in magnet parsing can overlap background directory reads.
                 if(budget.parallelReads)pacedLoad() else background.withLock{pacedLoad()}

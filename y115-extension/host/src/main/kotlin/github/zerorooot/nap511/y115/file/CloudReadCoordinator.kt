@@ -13,17 +13,19 @@ import retrofit2.HttpException
  * No response caching here: even a fresh pre-submit check goes to the server. */
 internal class CloudReadDeferred:java.io.IOException("115离线查询暂时限流，稍后恢复")
 internal object CloudReadCoordinator {
-    private val slots=Semaphore(3)
+    private val slots=Semaphore(1)
     private val starts=Mutex()
     private val lock=Any()
     private var lastStart=0L
     private var blockedUntil=0L
     private fun now()=SystemClock.elapsedRealtime()
     private fun checkReady(){
+        DirectoryRequestGuard.checkReady()
         if(synchronized(lock){blockedUntil>now()})throw CloudReadDeferred()
     }
     private fun observe(error:Throwable){
         val http=generateSequence(error){it.cause}.take(8).filterIsInstance<HttpException>().firstOrNull()?:return
+        DirectoryRequestGuard.observe(error)
         val duration=DirectoryRequestGuard.cooldownMillis(http.code(),http.response()?.headers()?.get("Retry-After"))
         if(duration<=0)return
         synchronized(lock){blockedUntil=maxOf(blockedUntil,now()+duration)}
@@ -42,7 +44,7 @@ internal object CloudReadCoordinator {
                 session.requireValid()
                 lastStart=now()
             }
-            try{call().also{session.requireValid()}}
+            try{MaintenanceReads.read{call().also{session.requireValid()}}}
             catch(e:CancellationException){throw e}
             catch(e:Exception){observe(e);throw e}
         }
