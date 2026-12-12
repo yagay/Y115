@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.StarOutline
@@ -100,6 +101,7 @@ enum class TopBarAction(
     BACK("返回", Icons.AutoMirrored.Rounded.ArrowBack),
     DRAWER_MENU("抽屉菜单", Icons.Rounded.Menu),
     SEARCH("搜索", Icons.Rounded.Search),
+    FILE_FILTER("筛选", Icons.Outlined.FilterList),
     TOP("文件置顶", Icons.Outlined.PushPin, shortLabel = "置顶"),
     STAR("文件标星", Icons.Outlined.StarOutline, shortLabel = "标星"),
     STAR_FILE_SCREEN("星标文件", Icons.Outlined.StarOutline),
@@ -149,6 +151,8 @@ fun AppTopBarNormal(
             ) {
                 onClick.invoke(TopBarAction.SEARCH)
             }
+            TopAppBarActionButton(imageVector=TopBarAction.FILE_FILTER.icon,description="筛选"){onClick(TopBarAction.FILE_FILTER)}
+            TopAppBarActionButton(imageVector=Icons.Outlined.SwapVert,description="排序"){onClick(MenuItemAction.FILE_SORT)}
             FileAppTopBarDropdownMenu(onClick = { itemValue, _ ->
                 onClick.invoke(itemValue)
             })

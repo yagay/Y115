@@ -4,6 +4,7 @@ sealed interface FileDialogState {
     data object None : FileDialogState
     data object CreateFolder : FileDialogState
     data object Search : FileDialogState
+    data object FileFilter : FileDialogState
     data object RenameFile : FileDialogState
     data object FileInfo : FileDialogState
     data object FileOrder : FileDialogState

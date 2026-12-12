@@ -20,7 +20,8 @@ import github.zerorooot.nap511.ui.dialog.DiscardVideosDialog
 import github.zerorooot.nap511.ui.dialog.FileInfoDialog
 import github.zerorooot.nap511.ui.dialog.FileOrderDialog
 import github.zerorooot.nap511.ui.dialog.RenameFileDialog
-import github.zerorooot.nap511.ui.dialog.CombinedFileSearchDialog
+import github.zerorooot.nap511.y115.FileKeywordSearchDialog
+import github.zerorooot.nap511.y115.FileFilterSheet
 import github.zerorooot.nap511.ui.dialog.UnzipAllFile
 import github.zerorooot.nap511.ui.dialog.UnzipDialog
 import github.zerorooot.nap511.ui.dialog.UnzipPassword
@@ -111,21 +112,26 @@ fun CreateDialogs(
 
         is FileDialogState.Search -> {
             val state by fileViewModel.contentState.collectAsStateWithLifecycle()
-            CombinedFileSearchDialog(
-                initialType=(state.source as? FileListSource.Filter)?.filterType?:0,
-                initialMinimumMiB=state.minimumFileMiB,
-                initialMaximumMiB=state.maximumFileMiB,
+            FileKeywordSearchDialog(
+                account=settingUiState.uid,
                 initialKeyword=(state.source as? FileListSource.Search)?.keyword.orEmpty(),
+                initialFilter=state.fileFilter,
                 onDismiss=fileViewModel::closeSearchDialog,
-                onSearch={keyword,minimum,maximum->
-                    fileViewModel.search(keyword,minimum,maximum)
-                    fileViewModel.closeSearchDialog()
-                },
-                onApply={type,name,minimum,maximum->
-                    fileViewModel.applyFileFilters(type,name,minimum,maximum)
+                onSearch={keyword,filter->
+                    fileViewModel.search(keyword,filter.minimum,filter.maximum,filter.type)
                     fileViewModel.closeSearchDialog()
                 }
             )
+        }
+
+        is FileDialogState.FileFilter -> {
+            val state by fileViewModel.contentState.collectAsStateWithLifecycle()
+            FileFilterSheet(account=settingUiState.uid,initial=state.fileFilter,
+                onDismiss=fileViewModel::closeDialog,
+                onApply={filter->
+                    fileViewModel.setFileFilters(filter)
+                    fileViewModel.closeDialog()
+                })
         }
 
         is FileDialogState.CreateSelectTorrentFile -> {

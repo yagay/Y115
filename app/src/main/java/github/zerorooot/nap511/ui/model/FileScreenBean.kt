@@ -19,6 +19,8 @@ import github.zerorooot.nap511.data.model.ZipBeanList
 import github.zerorooot.nap511.data.model.uniqueId
 import github.zerorooot.nap511.platform.AppStringProvider
 import github.zerorooot.nap511.ui.components.common.AppBarAction
+import github.zerorooot.nap511.y115.FileFilterState
+import github.zerorooot.nap511.y115.FileFilterPolicy
 
 /**
  * 列表数据源模型：定义当前文件列表展示的数据来源及上下文
@@ -149,6 +151,7 @@ data class FileContentUiState(
     val totalCount: Int = 0,
     val minimumFileMiB:Int=0,
     val maximumFileMiB:Int=0,
+    val localFilterType:Int=0,
 ) {
     // 兼容现有引用点
     val isQueryState: Boolean
@@ -157,15 +160,17 @@ data class FileContentUiState(
     val selectedCount: Int
         get() = selectedFileIds.size
 
-    val sizeFilterActive:Boolean
-        get()=(source is FileListSource.Folder||source is FileListSource.Filter||source is FileListSource.Search)&&(minimumFileMiB>0||maximumFileMiB>0)
+    val fileFilter:FileFilterState
+        get()=FileFilterState(localFilterType,minimumFileMiB,maximumFileMiB)
+    val filterActive:Boolean get()=fileFilter.active
+    val sizeFilterActive:Boolean get()=minimumFileMiB>0||maximumFileMiB>0
     val visibleFileBeanList:List<FileBean>
-        get()=if(!sizeFilterActive)fileBeanList else fileBeanList.filter{
-            github.zerorooot.nap511.y115.FolderSizeFilter.visible(it.isFolder,it.size,minimumFileMiB,maximumFileMiB)
+        get()=if(!filterActive)fileBeanList else fileBeanList.filter{
+            FileFilterPolicy.matches(fileFilter,it.isFolder,it.name,it.icoString,it.isVideo==1,it.size)
         }
-    // Do not implicitly select directories when a file-size condition is active.
+    // Size-only filters retain directory navigation, but never implicitly bulk-select folders.
     val bulkSelectableFiles:List<FileBean>
-        get()=if(sizeFilterActive)visibleFileBeanList.filterNot{it.isFolder}else fileBeanList
+        get()=visibleFileBeanList.filter{!sizeFilterActive||!it.isFolder}
     val isAllSelected: Boolean
         get() = bulkSelectableFiles.let{it.isNotEmpty()&&it.all{file->file.uniqueId in selectedFileIds}}
 }

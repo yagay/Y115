@@ -760,8 +760,8 @@ class FileBrowserModule(
         }
     }
 
-    suspend fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB) {
-        if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(minimumMiB,maximumMiB))return
+    suspend fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB,localType:Int=stateHolder.currentContentState.localFilterType) {
+        if(!github.zerorooot.nap511.y115.FileFilterState(localType,minimumMiB,maximumMiB).valid)return
         val currentCid = stateHolder.currentContentState.currentCid
         val targetSource = FileListSource.Search(currentCid, searchKey, stringProvider)
         val limit = UserSessionManager.requestLimitCount
@@ -778,6 +778,7 @@ class FileBrowserModule(
             stateHolder.updateContentState {
                 copy(
                     source = targetSource,
+                    localFilterType=localType,
                     minimumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(minimumMiB),
                     maximumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(maximumMiB),
                     selectedFileIds=emptySet(),

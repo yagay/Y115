@@ -120,7 +120,7 @@ fun FileScreen(
     var pendingStateScrollToIndex by remember { mutableIntStateOf(-1) }
     val contentState by fileViewModel.contentState.collectAsStateWithLifecycle()
     val companionReturn = github.zerorooot.nap511.y115.LocalCompanionFolderReturn.current
-    val fileBeanList = remember(contentState.fileBeanList,contentState.sizeFilterActive,contentState.minimumFileMiB,contentState.maximumFileMiB){contentState.visibleFileBeanList}
+    val fileBeanList = remember(contentState.fileBeanList,contentState.fileFilter){contentState.visibleFileBeanList}
     val refreshing = contentState.isRefreshing
     // Direct children only. The unfiltered paging total includes folders and files.
     val countSource=contentState.source as? FileListSource.Folder
@@ -261,14 +261,16 @@ fun FileScreen(
     // 采用标准 Compose snapshotFlow 惯用法监听当前视图滚动触底状态并触发加载更多
     var previousMinimum by rememberSaveable{mutableIntStateOf(contentState.minimumFileMiB)}
     var previousMaximum by rememberSaveable{mutableIntStateOf(contentState.maximumFileMiB)}
-    LaunchedEffect(contentState.minimumFileMiB,contentState.maximumFileMiB){
-        if(previousMinimum!=contentState.minimumFileMiB||previousMaximum!=contentState.maximumFileMiB){
+    var previousType by rememberSaveable{mutableIntStateOf(contentState.localFilterType)}
+    LaunchedEffect(contentState.minimumFileMiB,contentState.maximumFileMiB,contentState.localFilterType){
+        if(previousMinimum!=contentState.minimumFileMiB||previousMaximum!=contentState.maximumFileMiB||previousType!=contentState.localFilterType){
             pendingStateScrollToIndex=0
             previousMinimum=contentState.minimumFileMiB
             previousMaximum=contentState.maximumFileMiB
+            previousType=contentState.localFilterType
         }
     }
-    LaunchedEffect(currentScrollState,fileBeanList.size,contentState.minimumFileMiB,contentState.maximumFileMiB,contentState.source.paginationKey) {
+    LaunchedEffect(currentScrollState,fileBeanList.size,contentState.fileFilter,contentState.source.paginationKey) {
         snapshotFlow { currentScrollState.isNearBottom }
             .distinctUntilChanged()
             .collect { isNearBottom ->
@@ -276,6 +278,24 @@ fun FileScreen(
                     fileViewModel.loadMoreFiles()
                 }
             }
+    }
+
+    // When filtering leaves no matching files, read at most three extra pages.
+    // Stop on unchanged data, navigation, account change or any interrupted request.
+    LaunchedEffect(settingUiState.uid,contentState.source.paginationKey,contentState.fileFilter){
+        val initial=fileViewModel.contentState.value
+        if(!initial.filterActive)return@LaunchedEffect
+        repeat(3){
+            val before=fileViewModel.contentState.value
+            if(before.source!=initial.source||before.fileFilter!=initial.fileFilter||
+                before.isLongClickState||before.isCutState||before.isRefreshing||before.isLoadingFolder||
+                before.totalCount<=before.fileBeanList.size||
+                before.visibleFileBeanList.any{!before.sizeFilterActive||!it.isFolder})return@LaunchedEffect
+            fileViewModel.loadMoreFiles().join()
+            val after=fileViewModel.contentState.value
+            if(after.fileBeanList.size<=before.fileBeanList.size)return@LaunchedEffect
+            kotlinx.coroutines.delay(350)
+        }
     }
 
     LaunchedEffect(fileViewModel) {
@@ -579,6 +599,8 @@ fun FileScreen(
                 }
                 onBack()
             }
+
+            TopBarAction.FILE_FILTER -> fileViewModel.openFileFilterDialog()
 
             TopBarAction.SEARCH -> {
                 if (!contentState.isQueryState) {
@@ -912,13 +934,14 @@ fun FileScreen(
                         TextButton(enabled=!contentState.isLongClickState&&!contentState.isCutState,onClick={fileViewModel.openSearchDialog()}){
                             Text(github.zerorooot.nap511.y115.FolderSizeFilter.label(contentState.minimumFileMiB,contentState.maximumFileMiB))
                         }
-                        if(contentState.sizeFilterActive){
-                            Text("${fileBeanList.count{!it.isFolder}} 个文件",style=MaterialTheme.typography.labelMedium,modifier=Modifier.weight(1f))
-                            if(contentState.totalCount>contentState.fileBeanList.size)TextButton(enabled=!refreshing&&!contentState.isLongClickState,onClick={fileViewModel.loadMoreFiles()}){Text("加载更多")}
-                            TextButton(enabled=!contentState.isLongClickState&&!contentState.isCutState,onClick={fileViewModel.setFileSizeRange(0,0);pendingStateScrollToIndex=0}){Text("清除")}
-                        }
-                    }
-                }
+                        github.zerorooot.nap511.y115.ActiveFileFilterBar(
+                    state=contentState.fileFilter,count=fileBeanList.count{!contentState.sizeFilterActive||!it.isFolder},
+                    hasMore=contentState.totalCount>contentState.fileBeanList.size,
+                    enabled=!contentState.isLongClickState&&!contentState.isCutState,
+                    loading=refreshing,onEdit=fileViewModel::openFileFilterDialog,
+                    onChange={fileViewModel.setFileFilters(it);pendingStateScrollToIndex=0},
+                    onLoadMore={fileViewModel.loadMoreFiles()}
+                )
             }
         )
     }

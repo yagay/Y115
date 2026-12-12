@@ -27,6 +27,8 @@ import github.zerorooot.nap511.platform.FileNavigator
 import github.zerorooot.nap511.platform.ToastProvider
 import github.zerorooot.nap511.platform.parseDeepLink
 import github.zerorooot.nap511.ui.model.FileContentUiState
+import github.zerorooot.nap511.ui.model.FileDialogState
+import github.zerorooot.nap511.y115.FileFilterState
 import github.zerorooot.nap511.ui.model.FileDialogUiState
 import github.zerorooot.nap511.ui.model.FileListSource
 import github.zerorooot.nap511.ui.model.SettingUiState
@@ -139,12 +141,13 @@ class FileViewModel @Inject constructor(
     val visibleFileBeanList:List<FileBean> get()=contentState.value.visibleFileBeanList
     fun setMinimumFileMiB(value:Int) = setFileSizeRange(value,stateHolder.currentContentState.maximumFileMiB)
     fun setFileSizeRange(minimum:Int,maximum:Int){
-        val min=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(minimum)
-        val max=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(maximum)
-        if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(min,max))return
+        setFileFilters(stateHolder.currentContentState.fileFilter.copy(minimum=minimum.coerceAtLeast(0),maximum=maximum.coerceAtLeast(0)))
+    }
+    fun setFileFilters(filter:FileFilterState){
+        if(!filter.valid)return
         stateHolder.updateContentState{
-            if(isLongClickState||isCutState)this
-            else copy(minimumFileMiB=min,maximumFileMiB=max,selectedFileIds=emptySet())
+            if(isLongClickState||isCutState||fileFilter==filter)this
+            else copy(localFilterType=filter.type,minimumFileMiB=filter.minimum,maximumFileMiB=filter.maximum,selectedFileIds=emptySet())
         }
     }
     val selectedFiles: List<FileBean>
@@ -388,14 +391,15 @@ class FileViewModel @Inject constructor(
         }else filterFile(type,name,minimumMiB=minimumMiB,maximumMiB=maximumMiB)
     }
 
-    fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB) {
-        if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(minimumMiB,maximumMiB))return
+    fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB,localType:Int=stateHolder.currentContentState.localFilterType) {
+        if(!FileFilterState(localType,minimumMiB,maximumMiB).valid||searchKey.isBlank())return
+        if(stateHolder.currentContentState.isLongClickState||stateHolder.currentContentState.isCutState)return
         getFilesJob?.cancel()
         queryJob?.cancel()
         if (stateHolder.currentContentState.isLoadingFolder) {
             stateHolder.updateContentState { copy(isLoadingFolder = false) }
         }
-        queryJob = viewModelScope.launch { browserModule.search(searchKey,minimumMiB,maximumMiB) }
+        queryJob = viewModelScope.launch { browserModule.search(searchKey,minimumMiB,maximumMiB,localType) }
     }
 
     fun filterFile(type: Int, name: String, order: OrderBean = orderBean,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB) {
@@ -524,6 +528,10 @@ class FileViewModel @Inject constructor(
         mutatorModule.openDiscardVideosDialog(discardList, targetCid)
 
     fun openSearchDialog() = browserModule.openSearchDialog()
+    fun openFileFilterDialog(){
+        val state=stateHolder.currentContentState
+        if(!state.isLongClickState&&!state.isCutState)stateHolder.updateDialogState{copy(activeDialog=FileDialogState.FileFilter)}
+    }
     fun openFileOrderDialog() = browserModule.openFileOrderDialog()
     fun openAria2Dialog() = mediaModule.openAria2Dialog()
     fun openUnzipAllFileDialog() = mediaModule.openUnzipAllFileDialog()
