@@ -125,7 +125,6 @@ fun TempCategorySettings(uiState:SettingUiState){
     }
     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text("旧任务不再后台自动扫描。可在临时目录的文件夹菜单直接分类。",style=MaterialTheme.typography.bodySmall)
-        CategoryBackgroundPanel(account)
         CategoryBackgroundTasks(account)
         Text("LTX 已有视频归档",style=MaterialTheme.typography.titleSmall)
         Text("仅检查临时下载/LTX 的任务目录；有本地完成凭证和磁力关联才加入归档队列，不删除文件。",style=MaterialTheme.typography.bodySmall)
