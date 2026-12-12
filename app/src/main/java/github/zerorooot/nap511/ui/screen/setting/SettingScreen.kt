@@ -68,6 +68,7 @@ import github.zerorooot.nap511.ui.components.bar.BaseTopAppBar
 import github.zerorooot.nap511.ui.components.bar.TopAppBarActionButton
 import github.zerorooot.nap511.ui.components.item.accountSecurityPreferenceItems
 import github.zerorooot.nap511.ui.components.item.downloadAria2PreferenceItems
+import github.zerorooot.nap511.ui.components.item.y115PreferenceItems
 import github.zerorooot.nap511.ui.components.item.expandedScreenPreferenceItems
 import github.zerorooot.nap511.ui.components.item.fileCachePreferenceItems
 import github.zerorooot.nap511.ui.components.item.maintenanceBackupPreferenceItems
@@ -101,7 +102,7 @@ data class SettingCategoryData(
 
 val SETTING_CATEGORIES = listOf(
     SettingCategoryData("账号与安全", "多账号、登录验证、安全操作密钥", Icons.Default.AccountCircle),
-    SettingCategoryData("下载与Aria2", "离线目录、磁力过滤、115索引联动、本地传输、Aria2", Icons.Default.CloudDownload),
+    SettingCategoryData("下载与Aria2", "离线目录、Aria2、离线任务", Icons.Default.CloudDownload),
     SettingCategoryData("播放与媒体", "原画播放、手势、倍速、自动隐藏", Icons.Default.PlayCircle),
     SettingCategoryData("大屏与扩展", "自适应网格总开关、单列最小宽度", Icons.Default.AspectRatio),
     SettingCategoryData("文件与缓存", "搜索模式、缓存清理、自动刷新", Icons.Default.Folder),
@@ -110,7 +111,8 @@ val SETTING_CATEGORIES = listOf(
         "维护与备份",
         "重置设置、导出与导入配置",
         Icons.Default.SettingsBackupRestore
-    )
+    ),
+    SettingCategoryData("Y115 专属设置", "磁力、LTX归档、索引联动、传输、播放器手势", Icons.Default.Folder)
 )
 
 /**
@@ -504,8 +506,6 @@ private fun CategoryDetailPane(
                         uiState = uiState,
                         actions = actions
                     )
-                    item { github.zerorooot.nap511.y115.CloudBackupEntry() }
-                    item { github.zerorooot.nap511.y115.MagnetIndexSettings() }
                 }
 
                 2 -> {
@@ -543,6 +543,7 @@ private fun CategoryDetailPane(
                     )
                 }
 
+                7 -> y115PreferenceItems(uiState,actions)
                 6 -> {
                     // --- 7. 维护与备份 ---
                     maintenanceBackupPreferenceItems(

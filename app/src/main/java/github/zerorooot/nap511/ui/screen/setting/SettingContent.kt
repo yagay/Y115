@@ -26,6 +26,7 @@ import github.zerorooot.nap511.ui.model.SettingUiState
 import github.zerorooot.nap511.ui.components.bar.TopAppBarActionButton
 import github.zerorooot.nap511.ui.components.item.accountSecurityPreferenceItems
 import github.zerorooot.nap511.ui.components.item.downloadAria2PreferenceItems
+import github.zerorooot.nap511.ui.components.item.y115PreferenceItems
 import github.zerorooot.nap511.ui.components.item.expandedScreenPreferenceItems
 import github.zerorooot.nap511.ui.components.item.fileCachePreferenceItems
 import github.zerorooot.nap511.ui.components.item.maintenanceBackupPreferenceItems
@@ -106,7 +107,7 @@ fun SettingContent(
                     uiState = uiState,
                     actions = actions
                 )
-                    item { github.zerorooot.nap511.y115.MagnetIndexSettings() }
+                y115PreferenceItems(uiState,actions)
 
                 // --- 3. 播放与媒体 ---
                 mediaPlaybackPreferenceItems(
