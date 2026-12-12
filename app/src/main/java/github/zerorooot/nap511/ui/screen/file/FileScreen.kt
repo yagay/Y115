@@ -285,6 +285,14 @@ fun FileScreen(
     LaunchedEffect(settingUiState.uid,contentState.source.paginationKey,contentState.fileFilter){
         val initial=fileViewModel.contentState.value
         if(!initial.filterActive)return@LaunchedEffect
+        // The source may change while its first page is still being committed.
+        // Wait briefly for that request to finish, without resetting the three-page budget.
+        var waits=0
+        while(fileViewModel.contentState.value.let{it.isRefreshing||it.isLoadingFolder}&&waits++<40){
+            kotlinx.coroutines.delay(250)
+            val latest=fileViewModel.contentState.value
+            if(latest.source!=initial.source||latest.fileFilter!=initial.fileFilter)return@LaunchedEffect
+        }
         repeat(3){
             val before=fileViewModel.contentState.value
             if(before.source!=initial.source||before.fileFilter!=initial.fileFilter||
@@ -620,7 +628,7 @@ fun FileScreen(
                 fileViewModel.starMultiple()
             }
 
-            TopBarAction.STAR_FILE_SCREEN -> {
+            TopBarAction.STAR_FILE_SCREEN, MenuItemAction.STAR_FILE_SCREEN -> {
                 if (!contentState.isQueryState) {
                     fileViewModel.setListLocation(
                         contentState.source.paginationKey,

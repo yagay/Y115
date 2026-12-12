@@ -21,10 +21,10 @@ fun FileFilterSheet(account:String,initial:FileFilterState,onDismiss:()->Unit,on
     val context=LocalContext.current
     val prefs=remember(account){FileFilterPreferences(context,account)}
     var history by remember(account){mutableStateOf(prefs.filters())}
-    var type by remember(initial){mutableIntStateOf(initial.type)}
+    var type by remember(account,initial){mutableIntStateOf(initial.type)}
     var gb by remember{mutableStateOf(false)}
-    var min by remember(initial){mutableStateOf(FileFilterPolicy.formatSize(initial.minimum,false))}
-    var max by remember(initial){mutableStateOf(FileFilterPolicy.formatSize(initial.maximum,false))}
+    var min by remember(account,initial){mutableStateOf(FileFilterPolicy.formatSize(initial.minimum,false))}
+    var max by remember(account,initial){mutableStateOf(FileFilterPolicy.formatSize(initial.maximum,false))}
     var clearHistory by remember{mutableStateOf(false)}
     val minimum=FileFilterPolicy.parseSize(min,gb)
     val maximum=FileFilterPolicy.parseSize(max,gb)
@@ -102,8 +102,8 @@ fun FileKeywordSearchDialog(account:String,initialKeyword:String,initialFilter:F
     val context=LocalContext.current
     val prefs=remember(account){FileFilterPreferences(context,account)}
     var history by remember(account){mutableStateOf(prefs.searches())}
-    var keyword by remember(initialKeyword){mutableStateOf(initialKeyword)}
-    var filter by remember(initialFilter){mutableStateOf(initialFilter)}
+    var keyword by remember(account,initialKeyword){mutableStateOf(initialKeyword)}
+    var filter by remember(account,initialFilter){mutableStateOf(initialFilter)}
     var clearHistory by remember{mutableStateOf(false)}
     fun submit(){
         val value=keyword.trim()
@@ -124,7 +124,7 @@ fun FileKeywordSearchDialog(account:String,initialKeyword:String,initialFilter:F
                 if(history.isNotEmpty())TextButton(onClick={clearHistory=true}){Text("清空")}
             }
             if(history.isEmpty())Text("暂无搜索记录",style=MaterialTheme.typography.bodySmall)
-            history.filter{keyword.isBlank()||it.keyword.contains(keyword,true)}.forEach{entry->
+            history.sortedByDescending{keyword.isNotBlank()&&it.keyword.contains(keyword,true)}.forEach{entry->
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f).clickable{keyword=entry.keyword;filter=entry.filter}.padding(vertical=8.dp)){
                         Text(entry.keyword)

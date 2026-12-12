@@ -140,12 +140,6 @@ fun AppTopBarNormal(
         },
         actions = {
             TopAppBarActionButton(
-                imageVector = Icons.Default.StarOutline,
-                description = "Star"
-            ) {
-                onClick.invoke(TopBarAction.STAR_FILE_SCREEN)
-            }
-            TopAppBarActionButton(
                 imageVector = Icons.Rounded.Search,
                 description = "Search"
             ) {

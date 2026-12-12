@@ -22,6 +22,9 @@ import github.zerorooot.nap511.ui.dialog.FileOrderDialog
 import github.zerorooot.nap511.ui.dialog.RenameFileDialog
 import github.zerorooot.nap511.y115.FileKeywordSearchDialog
 import github.zerorooot.nap511.y115.FileFilterSheet
+import github.zerorooot.nap511.y115.FileFilterPreferences
+import github.zerorooot.nap511.y115.FileSearchRecord
+import androidx.compose.ui.platform.LocalContext
 import github.zerorooot.nap511.ui.dialog.UnzipAllFile
 import github.zerorooot.nap511.ui.dialog.UnzipDialog
 import github.zerorooot.nap511.ui.dialog.UnzipPassword
@@ -126,10 +129,18 @@ fun CreateDialogs(
 
         is FileDialogState.FileFilter -> {
             val state by fileViewModel.contentState.collectAsStateWithLifecycle()
-            FileFilterSheet(account=settingUiState.uid,initial=state.fileFilter,
+            val context=LocalContext.current
+            val account=settingUiState.uid
+            FileFilterSheet(account=account,initial=state.fileFilter,
                 onDismiss=fileViewModel::closeDialog,
                 onApply={filter->
-                    fileViewModel.setFileFilters(filter)
+                    val latest=fileViewModel.contentState.value
+                    if(fileViewModel.settingUiStateFlow.value.uid==account&&!latest.isLongClickState&&!latest.isCutState){
+                        fileViewModel.setFileFilters(filter)
+                        (latest.source as? FileListSource.Search)?.let{source->
+                            FileFilterPreferences(context,account).saveSearch(FileSearchRecord(source.keyword,filter))
+                        }
+                    }
                     fileViewModel.closeDialog()
                 })
         }

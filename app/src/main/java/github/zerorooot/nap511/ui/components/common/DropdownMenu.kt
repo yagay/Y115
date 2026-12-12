@@ -84,6 +84,7 @@ enum class MenuItemAction(
     // 文件页顶栏菜单项
     GALLERY_MODE("瀑布视图", Icons.Outlined.Image),
     FILE_SORT("文件排序", Icons.AutoMirrored.Outlined.Sort),
+    STAR_FILE_SCREEN("星标文件", Icons.Outlined.StarOutline),
     // 随机点开当前列表中任意一个可播放视频，连播队列仍保持列表原始顺序
     RANDOM_PLAY("随机播放", Icons.Outlined.Shuffle),
     REFRESH_FILES("强制刷新", Icons.Outlined.Refresh),
@@ -257,9 +258,8 @@ fun <T : AppBarAction> BaseMoreMenu(listOf: List<T>, onClick: (T, Int) -> Unit) 
 @Composable
 fun FileAppTopBarDropdownMenu(onClick: (MenuItemAction, Int) -> Unit) {
     val listOf = listOf(
+        MenuItemAction.STAR_FILE_SCREEN,
         MenuItemAction.GALLERY_MODE,
-        MenuItemAction.FILE_SORT,
-        // 位次约定：文件排序之后、强制刷新之前
         MenuItemAction.RANDOM_PLAY,
         MenuItemAction.REFRESH_FILES
     )
