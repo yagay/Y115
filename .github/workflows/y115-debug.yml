@@ -2,9 +2,12 @@ name: Y115 ARM64 Debug
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, rewrite]
     paths:
       - 'app/**'
+      - 'y115-api/**'
+      - 'y115-extension/**'
+      - 'tools/check-module-layout.py'
       - 'gradle/**'
       - 'tools/filter-tests/**'
       - 'tools/check-native-alignment.py'
@@ -23,7 +26,17 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v6
       - run: chmod +x gradlew
-      - run: ./gradlew :app:assembleDebug -PABI_FILTERS=arm64-v8a
+      - name: Check extension source boundary
+        run: python3 tools/check-module-layout.py
+      - run: ./gradlew :y115-api:testDebugUnitTest :y115-extension:testDebugUnitTest :app:assembleDebug -PABI_FILTERS=arm64-v8a
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Y115-module-test-results
+          path: |
+            y115-api/build/test-results/
+            y115-extension/build/test-results/
+          if-no-files-found: warn
       - name: Verify ARM64 DHT native library packaged
         run: |
           python3 - <<'PY'
