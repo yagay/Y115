@@ -20,17 +20,17 @@ import androidx.compose.ui.unit.dp
 fun FileFilterSheet(account:String,initial:FileFilterState,onDismiss:()->Unit,onApply:(FileFilterState)->Unit){
     val context=LocalContext.current
     val prefs=remember(account){FileFilterPreferences(context,account)}
-    var history by remember(account){mutableStateOf(prefs.filters())}
-    var type by remember(account,initial){mutableIntStateOf(initial.type)}
-    var gb by remember{mutableStateOf(false)}
-    var min by remember(account,initial){mutableStateOf(FileFilterPolicy.formatSize(initial.minimum,false))}
-    var max by remember(account,initial){mutableStateOf(FileFilterPolicy.formatSize(initial.maximum,false))}
-    var clearHistory by remember{mutableStateOf(false)}
+    val saved=remember(account,initial){if(initial.active)initial else prefs.lastFilter()?:FileFilterState(recursive=true)}
+    var type by remember(account,saved){mutableIntStateOf(saved.type)}
+    var recursive by remember(account,saved){mutableStateOf(saved.recursive)}
+    var gb by remember(account){mutableStateOf(prefs.unitGb())}
+    var min by remember(account,saved){mutableStateOf(FileFilterPolicy.formatSize(saved.minimum,gb))}
+    var max by remember(account,saved){mutableStateOf(FileFilterPolicy.formatSize(saved.maximum,gb))}
     val minimum=FileFilterPolicy.parseSize(min,gb)
     val maximum=FileFilterPolicy.parseSize(max,gb)
-    val value=if(minimum!=null&&maximum!=null)FileFilterState(type,minimum,maximum)else null
+    val value=if(minimum!=null&&maximum!=null)FileFilterState(type,minimum,maximum,recursive)else null
     fun load(v:FileFilterState){
-        type=v.type;min=FileFilterPolicy.formatSize(v.minimum,gb);max=FileFilterPolicy.formatSize(v.maximum,gb)
+        type=v.type;recursive=v.recursive;min=FileFilterPolicy.formatSize(v.minimum,gb);max=FileFilterPolicy.formatSize(v.maximum,gb)
     }
     ModalBottomSheet(onDismissRequest=onDismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
         Column(Modifier.fillMaxWidth().padding(horizontal=20.dp).heightIn(max=600.dp)){
@@ -39,6 +39,12 @@ fun FileFilterSheet(account:String,initial:FileFilterState,onDismiss:()->Unit,on
                 TextButton(onClick={load(FileFilterState())}){Text("全部重置")}
             }
             Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("扫描范围",style=MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    FilterChip(selected=!recursive,onClick={recursive=false},label={Text("仅当前目录")})
+                    Spacer(Modifier.width(8.dp))
+                    FilterChip(selected=recursive,onClick={recursive=true},label={Text("包含子文件夹")})
+                }
                 Text("文件类型",style=MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     FileFilterPolicy.types.forEach{(id,label)->
@@ -67,33 +73,17 @@ fun FileFilterSheet(account:String,initial:FileFilterState,onDismiss:()->Unit,on
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         val labels=listOf("不限","≥100 MB","≥500 MB","≥1 GB","1–5 GB","≥5 GB")
                         FileFilterPolicy.presets.forEachIndexed{i,v->
-                            FilterChip(selected=minimum==v.minimum&&maximum==v.maximum,onClick={load(v.copy(type=type))},label={Text(labels[i])})
+                            FilterChip(selected=minimum==v.minimum&&maximum==v.maximum,onClick={load(v.copy(type=type,recursive=recursive))},label={Text(labels[i])})
                         }
                     }
                     if(value?.valid!=true)Text("请输入有效范围，最大值不得小于最小值。",color=MaterialTheme.colorScheme.error)
                 }
-                if(history.isNotEmpty()){
-                    HorizontalDivider()
-                    Row(verticalAlignment=Alignment.CenterVertically){
-                        Text("最近使用的筛选",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
-                        TextButton(onClick={clearHistory=true}){Text("清空")}
-                    }
-                    history.forEach{v->
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Text(v.label(),Modifier.weight(1f).clickable{load(v)}.padding(vertical=8.dp),style=MaterialTheme.typography.bodyMedium)
-                            TextButton(onClick={prefs.removeFilter(v);history=prefs.filters()}){Text("删除")}
-                        }
-                    }
-                }
                 Text("筛选只限制文件，子文件夹始终保留以便继续浏览；仅文件夹模式隐藏普通文件。匹配数量不包含仅供导航的目录。大小以 1024 MB = 1 GB 换算。",style=MaterialTheme.typography.bodySmall)
             }
-            Button(enabled=value?.valid==true,onClick={value?.let{prefs.saveFilter(it);onApply(it)}},modifier=Modifier.fillMaxWidth().padding(vertical=12.dp)){Text("应用筛选")}
+            Button(enabled=value?.valid==true,onClick={value?.let{prefs.saveFilter(it);prefs.saveUnit(gb);onApply(it)}},modifier=Modifier.fillMaxWidth().padding(vertical=12.dp)){Text("应用筛选")}
         }
     }
-    if(clearHistory)AlertDialog(onDismissRequest={clearHistory=false},title={Text("清空筛选历史？")},
-        text={Text("不会删除网盘文件，也不会改变当前筛选。")},
-        confirmButton={TextButton(onClick={prefs.clearFilters();history=emptyList();clearHistory=false}){Text("清空")}},
-        dismissButton={TextButton(onClick={clearHistory=false}){Text("取消")}})
+
 }
 
 @Composable
@@ -102,8 +92,9 @@ fun FileKeywordSearchDialog(account:String,initialKeyword:String,initialFilter:F
     val context=LocalContext.current
     val prefs=remember(account){FileFilterPreferences(context,account)}
     var history by remember(account){mutableStateOf(prefs.searches())}
-    var keyword by remember(account,initialKeyword){mutableStateOf(initialKeyword)}
-    var filter by remember(account,initialFilter){mutableStateOf(initialFilter)}
+    val last=remember(account){prefs.searches().firstOrNull()}
+    var keyword by remember(account,initialKeyword){mutableStateOf(initialKeyword.ifBlank{last?.keyword.orEmpty()})}
+    var filter by remember(account,initialFilter){mutableStateOf(if(initialKeyword.isNotBlank()||initialFilter.active)initialFilter else last?.filter?:prefs.lastFilter()?:FileFilterState(recursive=true))}
     var clearHistory by remember{mutableStateOf(false)}
     fun submit(){
         val value=keyword.trim()
@@ -115,9 +106,14 @@ fun FileKeywordSearchDialog(account:String,initialKeyword:String,initialFilter:F
             OutlinedTextField(keyword,{keyword=it.take(512)},modifier=Modifier.fillMaxWidth(),label={Text("关键词")},
                 singleLine=true,trailingIcon={if(keyword.isNotEmpty())TextButton(onClick={keyword=""}){Text("清除")}},
                 keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={submit()}))
+            Row(verticalAlignment=Alignment.CenterVertically){
+                FilterChip(selected=!filter.recursive,onClick={filter=filter.copy(recursive=false)},label={Text("当前目录")})
+                Spacer(Modifier.width(8.dp))
+                FilterChip(selected=filter.recursive,onClick={filter=filter.copy(recursive=true)},label={Text("包含子文件夹")})
+            }
             if(filter.active)Row(verticalAlignment=Alignment.CenterVertically){
                 Text("筛选："+filter.label(),modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                TextButton(onClick={filter=FileFilterState()}){Text("清除条件")}
+                TextButton(onClick={filter=FileFilterState(recursive=filter.recursive)}){Text("清除条件")}
             }
             Row(verticalAlignment=Alignment.CenterVertically){
                 Text("搜索历史",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
@@ -151,6 +147,8 @@ fun ActiveFileFilterBar(state:FileFilterState,count:Int,hasMore:Boolean,enabled:
     if(!state.active)return
     Column(Modifier.fillMaxWidth().padding(horizontal=12.dp)){
         FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            if(state.recursive)InputChip(selected=true,enabled=enabled,onClick={onChange(state.copy(recursive=false))},
+                label={Text("包含子文件夹")},trailingIcon={Text("×")})
             if(state.type!=0)InputChip(selected=true,enabled=enabled,onClick={onChange(state.copy(type=0))},
                 label={Text(FileFilterPolicy.name(state.type))},trailingIcon={Text("×")})
             if(state.minimum>0||state.maximum>0)InputChip(selected=true,enabled=enabled,onClick={onChange(state.copy(minimum=0,maximum=0))},

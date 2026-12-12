@@ -8,8 +8,8 @@ import org.json.JSONObject
 class FileFilterPreferences(context:Context,private val account:String){
     private val prefs=context.applicationContext.getSharedPreferences("y115_file_filter_history_v1",0)
     private fun key(kind:String)=account+":"+kind
-    private fun filterJson(value:FileFilterState)=JSONObject().put("type",value.type).put("min",value.minimum).put("max",value.maximum)
-    private fun decode(o:JSONObject)=FileFilterState(o.optInt("type"),o.optInt("min"),o.optInt("max")).takeIf{it.valid}
+    private fun filterJson(value:FileFilterState)=JSONObject().put("type",value.type).put("min",value.minimum).put("max",value.maximum).put("recursive",value.recursive)
+    private fun decode(o:JSONObject)=FileFilterState(o.optInt("type"),o.optInt("min"),o.optInt("max"),o.optBoolean("recursive",false)).takeIf{it.valid}
     private fun array(kind:String)=runCatching{JSONArray(prefs.getString(key(kind),"[]"))}.getOrDefault(JSONArray())
     fun filters():List<FileFilterState>{
         if(account.isBlank())return emptyList()
@@ -25,8 +25,14 @@ class FileFilterPreferences(context:Context,private val account:String){
             if(keyword!=null&&filter!=null)FileSearchRecord(keyword,filter)else null
         }}.distinct().take(100)
     }
+    fun lastFilter():FileFilterState?=if(account.isBlank())null else runCatching{
+        prefs.getString(key("lastFilter"),null)?.let{decode(JSONObject(it))}
+    }.getOrNull()?:filters().firstOrNull()
+    fun unitGb()=account.isNotBlank()&&prefs.getBoolean(key("gb"),false)
+    fun saveUnit(gb:Boolean){if(account.isNotBlank())prefs.edit().putBoolean(key("gb"),gb).apply()}
     fun saveFilter(value:FileFilterState){
         if(account.isBlank()||!value.valid)return
+        prefs.edit().putString(key("lastFilter"),filterJson(value).toString()).apply()
         writeFilters(FileHistoryPolicy.recent(filters(),value,50))
     }
     private fun writeFilters(values:List<FileFilterState>){
@@ -46,5 +52,5 @@ class FileFilterPreferences(context:Context,private val account:String){
     fun removeSearch(value:FileSearchRecord)=writeSearches(searches().filterNot{it==value})
     fun removeFilter(value:FileFilterState)=writeFilters(filters().filterNot{it==value})
     fun clearSearches()=writeSearches(emptyList())
-    fun clearFilters()=writeFilters(emptyList())
+    fun clearFilters(){if(account.isNotBlank())prefs.edit().remove(key("lastFilter")).apply();writeFilters(emptyList())}
 }

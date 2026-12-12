@@ -4,14 +4,14 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Locale
 
-data class FileFilterState(val type:Int=0,val minimum:Int=0,val maximum:Int=0){
+data class FileFilterState(val type:Int=0,val minimum:Int=0,val maximum:Int=0,val recursive:Boolean=false){
     val valid get()=type in 0..7&&FolderSizeFilter.valid(minimum,maximum)&&(type!=7||minimum==0&&maximum==0)
-    val active get()=type!=0||minimum>0||maximum>0
+    val active get()=recursive||type!=0||minimum>0||maximum>0
     // Folders remain navigable when file filters are active, but bulk operations
     // must only select matching files (except explicit folder-only mode).
     val filesOnlySelection get()=type in 1..6||minimum>0||maximum>0
     fun label()=listOfNotNull(FileFilterPolicy.name(type).takeIf{type!=0},
-        FolderSizeFilter.label(minimum,maximum).takeIf{minimum>0||maximum>0}).joinToString(" · ").ifBlank{"不限"}
+        FolderSizeFilter.label(minimum,maximum).takeIf{minimum>0||maximum>0}, "包含子文件夹".takeIf{recursive}).joinToString(" · ").ifBlank{"不限"}
 }
 object FileFilterPolicy{
     val types=listOf(0 to "全部",7 to "文件夹",4 to "视频",3 to "音频",2 to "图片",1 to "文档",6 to "软件",5 to "压缩")

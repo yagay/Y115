@@ -33,4 +33,11 @@ class FileFilterPolicyTest{
         assertEquals(listOf(a,b),FileHistoryPolicy.recent(listOf(b,a),a,100))
         assertEquals(listOf(a),FileHistoryPolicy.recent(listOf(b),a,1))
     }
+    @Test fun scopeIsPartOfHistoryAndActiveFilter(){
+        val current=FileFilterState(4,100)
+        val recursive=current.copy(recursive=true)
+        assertTrue(FileFilterState(recursive=true).active)
+        assertTrue(recursive.label().contains("包含子文件夹"))
+        assertEquals(listOf(recursive,current),FileHistoryPolicy.recent(listOf(current),recursive,10))
+    }
 }
