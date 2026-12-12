@@ -276,26 +276,27 @@ fun FileScreen(
         snapshotFlow { currentScrollState.isNearBottom }
             .distinctUntilChanged()
             .collect { isNearBottom ->
-                if (isNearBottom && !contentState.isLongClickState) {
+                if (isNearBottom && !contentState.isLongClickState && !fileViewModel.contentState.value.filterActive) {
                     fileViewModel.loadMoreFiles(automatic=true)
                 }
             }
     }
 
-    // When filtering leaves no matching files, read at most three extra pages.
+    // Filtered lists never auto-page from scrolling. At most one extra request if empty.
     // Stop on unchanged data, navigation, account change or any interrupted request.
     LaunchedEffect(settingUiState.uid,contentState.source.paginationKey,contentState.fileFilter){
         val initial=fileViewModel.contentState.value
         if(!initial.filterActive)return@LaunchedEffect
         // The source may change while its first page is still being committed.
-        // Wait briefly for that request to finish, without resetting the three-page budget.
+        // Wait briefly for that request to finish, without resetting the one-page budget.
         var waits=0
         while(fileViewModel.contentState.value.let{it.isRefreshing||it.isLoadingFolder}&&waits++<40){
             kotlinx.coroutines.delay(250)
             val latest=fileViewModel.contentState.value
             if(latest.source!=initial.source||latest.fileFilter!=initial.fileFilter)return@LaunchedEffect
         }
-        repeat(3){
+        repeat(1){
+            kotlinx.coroutines.delay(1500)
             val before=fileViewModel.contentState.value
             if(before.source!=initial.source||before.fileFilter!=initial.fileFilter||
                 before.isLongClickState||before.isCutState||before.isRefreshing||before.isLoadingFolder||

@@ -159,9 +159,9 @@ fun ActiveFileFilterBar(state:FileFilterState,count:Int,hasMore:Boolean,enabled:
             TextButton(enabled=enabled,onClick={onChange(FileFilterState())}){Text("全部清除")}
         }
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("已加载匹配 $count 项"+if(hasMore)" · 尚有未加载结果" else "",modifier=Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
+            Text("已加载匹配 $count 项"+if(hasMore)" · 尚未扫描完毕" else "",modifier=Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
             if(loading)TextButton(onClick=onStop){Text("停止")}
-            else if(hasMore)TextButton(enabled=enabled,onClick=onLoadMore){Text(if(paused)"继续扫描" else "加载更多")}
+            else if(hasMore)TextButton(enabled=enabled,onClick=onLoadMore){Text(if(paused||count==0)"继续扫描" else "加载更多")}
         }
     }
 }

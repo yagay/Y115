@@ -71,9 +71,11 @@ sealed interface FileListSource {
         val order: OrderBean,
         val fcMix: Int,
         override val stringProvider: AppStringProvider,
-        val recursive:Boolean=false
+        val recursive:Boolean=false,
+        val queryOrder:OrderBean=order
     ) : FileListSource {
-        override val paginationKey: String get() = filterKey(cid, filterType, order, fcMix)+if(recursive)":recursive" else ""
+        override val paginationKey: String get() = filterKey(cid, filterType, order, fcMix)+(if(recursive)":recursive" else "")+
+            ":query:${queryOrder.type}:${queryOrder.asc}"
         override val appName = stringProvider.getFilterTitle(name)
     }
 
@@ -170,10 +172,26 @@ data class FileContentUiState(
         get(){
             val currentOnlySearch=source is FileListSource.Search&&!includeSubfolders
             if(!filterActive&&!currentOnlySearch)return fileBeanList
-            return fileBeanList.filter{
+            val visible=fileBeanList.filter{
                 (!currentOnlySearch||it.parentId==currentCid)&&
                     FileFilterPolicy.matches(fileFilter,it.isFolder,it.name,it.icoString,it.isVideo==1,it.size)
             }
+            val filterSource=source as? FileListSource.Filter
+            // Only re-sort a size-prioritized query; other browsing streams keep their original ordering.
+            if(filterSource==null||filterSource.queryOrder==filterSource.order||localOrder!=null)return visible
+            val order=filterSource.order
+            return visible.sortedWith(Comparator{a,b->
+                if(fcMix==0&&a.isFolder!=b.isFolder)return@Comparator if(a.isFolder)-1 else 1
+                val compare=when(order.type){
+                    OrderEnum.size->(a.size.toLongOrNull()?:-1L).compareTo(b.size.toLongOrNull()?:-1L)
+                    OrderEnum.create->(a.createTime.toLongOrNull()?:0L).compareTo(b.createTime.toLongOrNull()?:0L)
+                    OrderEnum.update->(a.modifiedTime.toLongOrNull()?:0L).compareTo(b.modifiedTime.toLongOrNull()?:0L)
+                    OrderEnum.open->(a.openTime.toLongOrNull()?:0L).compareTo(b.openTime.toLongOrNull()?:0L)
+                    OrderEnum.type->a.icoString.compareTo(b.icoString,ignoreCase=true)
+                    else->a.name.compareTo(b.name,ignoreCase=true)
+                }
+                if(order.isAscending)compare else -compare
+            })
         }
     // Retain subfolders for navigation, not as implicit targets of file-only filters.
     val bulkSelectableFiles:List<FileBean>

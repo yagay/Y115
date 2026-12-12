@@ -40,4 +40,15 @@ class FileFilterPolicyTest{
         assertTrue(recursive.label().contains("包含子文件夹"))
         assertEquals(listOf(recursive,current),FileHistoryPolicy.recent(listOf(current),recursive,10))
     }
+    @Test fun maximumOnlyIsInclusiveAndPrefersSmallFiles(){
+        val state=FileFilterState(maximum=300,recursive=true)
+        assertTrue(state.valid)
+        assertTrue(state.preferSmallFiles)
+        assertTrue(FileFilterPolicy.matches(state,false,"a.mp4","mp4",true,"104857600"))
+        assertTrue(FileFilterPolicy.matches(state,false,"a.mp4","mp4",true,"314572800"))
+        assertFalse(FileFilterPolicy.matches(state,false,"a.mp4","mp4",true,"314572801"))
+        assertFalse(FileFilterPolicy.matches(state,false,"a.mp4","mp4",true,"bad"))
+        assertFalse(FileFilterState(minimum=300).preferSmallFiles)
+        assertFalse(FileFilterState(minimum=100,maximum=300).preferSmallFiles)
+    }
 }

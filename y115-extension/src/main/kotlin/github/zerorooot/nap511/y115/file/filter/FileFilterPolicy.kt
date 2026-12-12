@@ -10,6 +10,8 @@ data class FileFilterState(val type:Int=0,val minimum:Int=0,val maximum:Int=0,va
     // Folders remain navigable when file filters are active, but bulk operations
     // must only select matching files (except explicit folder-only mode).
     val filesOnlySelection get()=type in 1..6||minimum>0||maximum>0
+    // Size-limited queries prioritize small files, without changing display sorting.
+    val preferSmallFiles get()=type!=7&&minimum==0&&maximum>0
     fun label()=listOfNotNull(FileFilterPolicy.name(type).takeIf{type!=0},
         FolderSizeFilter.label(minimum,maximum).takeIf{minimum>0||maximum>0}, "包含子文件夹".takeIf{recursive}).joinToString(" · ").ifBlank{"不限"}
 }

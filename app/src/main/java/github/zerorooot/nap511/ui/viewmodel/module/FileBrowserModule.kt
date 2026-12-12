@@ -909,7 +909,8 @@ class FileBrowserModule(
         if(!filter.valid)return
         val before=stateHolder.currentContentState
         val account=UserSessionManager.uid
-        val target=FileListSource.Filter(cid,filter.type,FileFilterPolicy.name(filter.type)+" · 含子文件夹",order,fcMix,stringProvider,true)
+        val queryOrder=if(filter.preferSmallFiles)OrderBean(github.zerorooot.nap511.data.model.OrderEnum.size,1)else order
+        val target=FileListSource.Filter(cid,filter.type,FileFilterPolicy.name(filter.type)+" · 含子文件夹",order,fcMix,stringProvider,true,queryOrder)
         pagingStateStore.reset(target.paginationKey)
         stateHolder.setRefreshing(true)
         try{
@@ -921,7 +922,7 @@ class FileBrowserModule(
                 rows=cursor.next(fileRepository)
                 count=rows.size+if(cursor.complete)0 else 1
             }else{
-                val page=fileRepository.recursiveFiles(cid,filter.type.takeIf{it in 1..6},order.type,order.asc,0,UserSessionManager.requestLimitCount,fcMix)
+                val page=fileRepository.recursiveFiles(cid,filter.type.takeIf{it in 1..6},queryOrder.type,queryOrder.asc,0,UserSessionManager.requestLimitCount,fcMix)
                 rows=formatFileBeanList(page.fileBeanList).distinctBy{it.uniqueId}
                 count=page.count
                 pagingStateStore.setOffset(target.paginationKey,page.fileBeanList.size)
