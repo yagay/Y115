@@ -112,6 +112,9 @@ interface FileRepository {
         fcMix: Int = 0
     ): FilesBean
 
+    suspend fun recursiveFiles(cid:String,type:Int?,order:String,asc:Int,offset:Int,limit:Int,fcMix:Int):FilesBean =
+        throw UnsupportedOperationException("当前接口不支持递归文件筛选")
+
     suspend fun starFile(
         offset: Int,
         order: OrderBean,

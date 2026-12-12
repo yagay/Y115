@@ -110,6 +110,24 @@ interface FileApi {
         @Query("fc_mix") fcMix: Int
     ): FilesBean
 
+    // Native recursive file listing. Omit type for all files; folders use a separate bounded scan.
+    @GET("files")
+    suspend fun recursiveFiles(
+        @Query("cid") cid:String,
+        @Query("type") type:Int?,
+        @Query("o") order:String,
+        @Query("asc") asc:Int,
+        @Query("offset") offset:Int,
+        @Query("limit") limit:Int,
+        @Query("fc_mix") fcMix:Int,
+        @Query("cur") cur:Int=0,
+        @Query("show_dir") showDir:Int=0,
+        @Query("count_folders") countFolders:Int=0,
+        @Query("aid") aid:Int=1,
+        @Query("format") format:String="json",
+        @Query("record_open_time") recordOpenTime:Int=0
+    ):FilesBean
+
     @GET("files")
     suspend fun starFile(
         @Query("aid") aid: Int = 1,

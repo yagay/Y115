@@ -102,7 +102,10 @@ class DirectoryPagingCoordinatorImpl(
                 limit = limit
             )
 
-            is FileListSource.Filter -> fileRepository.filterFile(
+            is FileListSource.Filter -> if(source.recursive){
+                check(source.filterType!=7){"递归文件夹由专用分页器处理"}
+                fileRepository.recursiveFiles(source.cid,source.filterType.takeIf{it in 1..6},order.type,order.asc,currentPhysicalOffset,limit,fcMix)
+            }else fileRepository.filterFile(
                 cid = source.cid,
                 type = source.filterType,
                 order = order.type,

@@ -304,6 +304,21 @@ class DefaultFileRepository @Inject constructor(
         )
     }
 
+    override suspend fun recursiveFiles(cid:String,type:Int?,order:String,asc:Int,offset:Int,limit:Int,fcMix:Int):FilesBean{
+        require(type==null||type in 1..6)
+        require(github.zerorooot.nap511.y115.DirectoryScope.validId(cid))
+        val session=github.zerorooot.nap511.y115.SessionGuard.capture(UserSessionManager.uid)
+        val response=github.zerorooot.nap511.y115.DirectoryRequestGuard.read(
+            listOf("recursive-files",UserSessionManager.uid,UserSessionManager.revision.value,cid,type,order,asc,offset,limit,fcMix)){
+            fileApi.recursiveFiles(cid,type,order,asc,offset,limit,fcMix)
+        }
+        session.requireValid()
+        check(response.isSuccess&&github.zerorooot.nap511.y115.DirectoryScope.matches(cid,response.cid,response.path.lastOrNull()?.cid)){
+            "递归筛选返回异常或目录范围无法核实"
+        }
+        return response
+    }
+
     override suspend fun starFile(
         offset: Int,
         order: OrderBean,

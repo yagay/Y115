@@ -70,9 +70,10 @@ sealed interface FileListSource {
         val name: String,
         val order: OrderBean,
         val fcMix: Int,
-        override val stringProvider: AppStringProvider
+        override val stringProvider: AppStringProvider,
+        val recursive:Boolean=false
     ) : FileListSource {
-        override val paginationKey: String get() = filterKey(cid, filterType, order, fcMix)
+        override val paginationKey: String get() = filterKey(cid, filterType, order, fcMix)+if(recursive)":recursive" else ""
         override val appName = stringProvider.getFilterTitle(name)
     }
 
@@ -152,6 +153,7 @@ data class FileContentUiState(
     val minimumFileMiB:Int=0,
     val maximumFileMiB:Int=0,
     val localFilterType:Int=0,
+    val includeSubfolders:Boolean=false,
 ) {
     // 兼容现有引用点
     val isQueryState: Boolean
@@ -161,12 +163,17 @@ data class FileContentUiState(
         get() = selectedFileIds.size
 
     val fileFilter:FileFilterState
-        get()=FileFilterState(localFilterType,minimumFileMiB,maximumFileMiB)
+        get()=FileFilterState(localFilterType,minimumFileMiB,maximumFileMiB,includeSubfolders)
     val filterActive:Boolean get()=fileFilter.active
     val sizeFilterActive:Boolean get()=minimumFileMiB>0||maximumFileMiB>0
     val visibleFileBeanList:List<FileBean>
-        get()=if(!filterActive)fileBeanList else fileBeanList.filter{
-            FileFilterPolicy.matches(fileFilter,it.isFolder,it.name,it.icoString,it.isVideo==1,it.size)
+        get(){
+            val currentOnlySearch=source is FileListSource.Search&&!includeSubfolders
+            if(!filterActive&&!currentOnlySearch)return fileBeanList
+            return fileBeanList.filter{
+                (!currentOnlySearch||it.parentId==currentCid)&&
+                    FileFilterPolicy.matches(fileFilter,it.isFolder,it.name,it.icoString,it.isVideo==1,it.size)
+            }
         }
     // Retain subfolders for navigation, not as implicit targets of file-only filters.
     val bulkSelectableFiles:List<FileBean>
