@@ -19,6 +19,7 @@ internal class DirectoryScanStopped(message:String):IOException(message)
 internal class DirectoryBudget(val limit:Int,val parallelReads:Boolean=false):AbstractCoroutineContextElement(Key){
     companion object Key:CoroutineContext.Key<DirectoryBudget>
     private val used=AtomicInteger()
+    fun remaining():Int=(limit-used.get()).coerceAtLeast(0)
     fun take(){
         if(used.incrementAndGet()>limit)throw DirectoryScanStopped("本次目录请求预算已用完，可继续核实")
     }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
+private class LtxPreparationDeferred:Exception()
 data class PreviewEntry(val file: FileBean, val parent: String, val path: String)
 data class PreviewScan(val files: List<PreviewEntry>, val truncated: Boolean)
 data class PreviewTaskState(val task: OfflineTask, val type: OfflineTaskType, val sourcePage:Int=1)
@@ -484,6 +485,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             check(visited.size+queue.size<=200&&state.seenIds.size+keys.size<=5000){"LTX 任务超过安全扫描上限，保留待处理"}
             state=state.copy(queue=queue,visited=visited,seenIds=state.seenIds+keys,files=state.files+videos,
                 positive=positive,scanned=queue.isEmpty())
+            if(videos.isNotEmpty())store.index.recordScan(item.account,item.hash,item.cid,PreviewScan(videos,true),epoch)
             store.saveLtxJournal(item,state)
             if(state.scanned)return state
         }
@@ -503,7 +505,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             store.finishLtxArchive(current);return@withLock true
         }
         val session=SessionGuard.capture(current.account)
-        val page=repo.getFiles(cid=current.cid,limit=200,fcMix=1)
+        val prior=store.ltxJournal(current)
+        val needFirstPage=prior==null||(!prior.scanned&&prior.queue.firstOrNull()?.let{it.cid==current.cid&&it.offset==0}==true)
+        val page=repo.getFiles(cid=current.cid,limit=if(needFirstPage)200 else 1,fcMix=1)
         session.requireValid()
         val last=page.path.lastOrNull()?:return@withLock false
         if(!page.isSuccess||last.cid!=current.cid||last.name!=current.name||
@@ -511,7 +515,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val root=page.path.firstOrNull{it.pid=="0"&&it.name==layout.root}?:return@withLock false
         val temp=page.path.firstOrNull{it.pid==root.cid&&it.name==layout.temp}?:return@withLock false
         if(last.pid!=temp.cid&&page.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return@withLock false
-        val resumed=store.ltxJournal(current)!=null
+        val resumed=prior!=null
         var journal=if(!layout.archiveLtx&&knownPositive)LtxArchiveJournal(emptyList(),positive=true,scanned=true)
             else resumeLtxScan(current,page,allowMove)
         if(!journal.scanned||!allowMove()||PreviewUse.busy())return@withLock false
@@ -550,9 +554,15 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val target=cloud.ltxArchive(current.account,layout).cid
         session.requireValid()
         val original=store.index.tracked(current.account,"temp",current.hash).associateBy{it.fileId}
+        val batch=mutableListOf<Pair<PreviewEntry,String>>()
+        val budget=kotlinx.coroutines.currentCoroutineContext()[DirectoryBudget]
+        fun remaining()=budget?.remaining()?:Int.MAX_VALUE
+        fun reserve()=1+batch.count{it.first.file.name!=it.second}
+        fun prepareBudget(){if(remaining()<=reserve()+1)throw LtxPreparationDeferred()}
         val infoCache=mutableMapOf<String,FileInfo>()
         suspend fun info(id:String):FileInfo{
             infoCache[id]?.let{return it}
+            prepareBudget()
             val value=DirectoryRequestGuard.auxiliary{repo.getFileInfo(id)}
             session.requireValid()
             infoCache[id]=value
@@ -575,6 +585,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val seen=mutableSetOf<String>()
             repeat(3){
                 check(allowMove()){"LTX 同名核实暂停"}
+                prepareBudget()
                 val response=DirectoryRequestGuard.auxiliary{repo.search(target,name,offset=offset,limit=100)}
                 session.requireValid()
                 check(response.isSuccess&&response.count>=0){"LTX 同名核实失败"}
@@ -596,9 +607,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }
             error("LTX 同名查询超过安全页数")
         }
-        val batch=mutableListOf<Pair<PreviewEntry,String>>()
         val mode=LtxConflictPolicy.normalize(layout.ltxConflict)
-        for(entry in selected.take(10)){
+        for(entry in selected.sortedByDescending{it.file.fileId in journal.sent}.take(10)){
+            if(remaining()<=reserve()+2)break
+            try{
             if(!allowMove()||PreviewUse.busy())return@withLock false
             session.requireValid()
             var file=entry.file
@@ -611,14 +623,20 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     store.index.cacheLtxName(current.account,target,live.fileName,listOf(file.copy(name=live.fileName,parentId=target,categoryId=target)))
                     complete(file.fileId);continue
                 }
-                check(parent==entry.parent&&live.paths.any{it.fileId==current.cid}){"LTX 源文件位置变化，保留待处理"}
+                if(parent!=entry.parent||live.paths.none{it.fileId==current.cid}){
+                    if(DirectoryScope.validId(parent)&&parent!="0"&&store.index.hasExactProvenance(current.account,current.hash,file.fileId,file.pickCode)){
+                        store.index.recordMove(current.account,current.hash,current.cid,parent,file.fileId,file.pickCode,"saved",true)
+                        complete(file.fileId);UnifiedLog.event("magnet","ltx_source_moved_manually");continue
+                    }
+                    error("LTX 源文件位置变化，保留待处理")
+                }
                 file=file.copy(name=live.fileName,sha1=live.sha1.ifBlank{file.sha1},size=live.size.ifBlank{file.size})
             }
             val known=original[file.fileId]
             if(known==null||known.pickCode!=file.pickCode){
                 store.index.recordScan(current.account,current.hash,current.cid,PreviewScan(listOf(PreviewEntry(file,entry.parent,entry.path)),true),MagnetIndex.epoch())
             }
-            check(store.index.tracked(current.account,"temp",current.hash).any{it.fileId==file.fileId&&it.pickCode==file.pickCode}){"LTX 文件关联尚未保存"}
+            check((known?.pickCode==file.pickCode)||store.index.hasExactProvenance(current.account,current.hash,file.fileId,file.pickCode)){"LTX 文件关联尚未保存"}
             val matches=named(file.name)
             if(mode==LtxConflictPolicy.SMART){
                 val sameSize=matches.filter{it.fileId.isNotBlank()&&it.pickCode.isNotBlank()&&it.size.toLongOrNull()==file.size.toLongOrNull()}
@@ -652,9 +670,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }
             reserved.add(key(finalName))
             batch.add(PreviewEntry(file,entry.parent,entry.path) to finalName)
+            }catch(e:LtxPreparationDeferred){break}
         }
         if(batch.isNotEmpty()){
-            if(!allowMove()||PreviewUse.busy())return@withLock false
+            if(!allowMove()||PreviewUse.busy()||remaining()<reserve())return@withLock false
             val ids=batch.map{it.first.file.fileId}
             journal=journal.copy(sent=journal.sent+ids)
             store.saveLtxJournal(current,journal)
@@ -676,12 +695,22 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 for((entry,name) in batch){
                     val file=entry.file
                     store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",false)
-                    store.index.cacheLtxName(current.account,target,name,listOf(file.copy(name=name,parentId=target,categoryId=target)))
                     github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
-                    complete(file.fileId)
                 }
                 github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
-                UnifiedLog.event("magnet","ltx_batch_archived",code=ids.size)
+                UnifiedLog.event("magnet","ltx_batch_sent",code=ids.size)
+            }
+            // A successful batch response is not proof for every FID. Confirm exact identities now or on resume.
+            for((entry,_) in batch){
+                if(remaining()==0||!allowMove()||PreviewUse.busy())break
+                val file=entry.file
+                val live=DirectoryRequestGuard.auxiliary{repo.getFileInfo(file.fileId)}
+                session.requireValid()
+                if(live.pickCode==file.pickCode&&parentOf(live,file.fileId)==target&&live.fileName.isNotBlank()){
+                    store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",true)
+                    store.index.cacheLtxName(current.account,target,live.fileName,listOf(file.copy(name=live.fileName,parentId=target,categoryId=target)))
+                    complete(file.fileId)
+                }
             }
         }
         if(selected.any{it.file.fileId !in journal.done})return@withLock false

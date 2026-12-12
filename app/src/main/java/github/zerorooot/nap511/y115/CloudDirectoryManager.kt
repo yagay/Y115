@@ -7,7 +7,7 @@ import kotlinx.coroutines.sync.withLock
 
 /** Account-scoped, validated folder resolution. Never falls back to root for content. */
 class CloudDirectoryManager(private val repo:FileRepository,private val store:PreviewStore) {
-    private val verifiedFolders=mutableMapOf<Triple<String,String,String>,Pair<Long,PlayedRoot>>()
+    private val verifiedFolders=mutableMapOf<Triple<String,String,String>,Triple<Long,Long,PlayedRoot>>()
     suspend fun resolve(account:String,layout:CloudDirectoryLayout,folder:CloudFolder):PlayedRoot=mutex.withLock{
         layout.validate()
         val session=SessionGuard.capture(account)
@@ -54,9 +54,9 @@ class CloudDirectoryManager(private val repo:FileRepository,private val store:Pr
         session.requireValid()
         val key=Triple(account,parent,name)
         val now=android.os.SystemClock.elapsedRealtime()
-        verifiedFolders[key]?.let{(at,root)->if(now-at in 0..30_000L)return root}
+        verifiedFolders[key]?.let{(at,epoch,root)->if(now-at in 0..30_000L&&epoch==MagnetIndex.epoch())return root}
         fun remember(root:PlayedRoot):PlayedRoot{
-            verifiedFolders[key]=android.os.SystemClock.elapsedRealtime() to root
+            verifiedFolders[key]=Triple(android.os.SystemClock.elapsedRealtime(),MagnetIndex.epoch(),root)
             return root
         }
         store.cloudDirectory(account,parent,name)?.let{cid->

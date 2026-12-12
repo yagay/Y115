@@ -27,7 +27,7 @@ class TempCategoryWorker @AssistedInject constructor(
         val store=PreviewStore(applicationContext)
         val records=store.records(account)
         val hasCleanup=records.any{!it.superseded&&it.oldCleanupKeys.orEmpty().isNotEmpty()}
-        val pending=if(state.cloudLayout().classifyTemp)records.filter{!it.superseded&&it.completedProof&&store.ltxArchivePending(it)}.sortedBy{store.ltxArchiveAttempt(it)} else emptyList()
+        val pending=if(state.cloudLayout().classifyTemp)records.filter{!it.superseded&&it.completedProof&&store.ltxArchivePending(it)&&store.ltxArchiveDue(it)}.sortedBy{store.ltxArchiveAttempt(it)} else emptyList()
         if(!hasCleanup&&pending.isEmpty())return Result.success()
         suspend fun safe():Boolean{
             val current=settings.settingUiStateFlow.value
@@ -41,7 +41,22 @@ class TempCategoryWorker @AssistedInject constructor(
             for(record in pending.take(3)){
                 if(!safe()){remaining=true;break}
                 store.markLtxArchiveAttempt(record)
-                if(!service.archiveCompletedLtx(record,allowMove={safe()}))remaining=true
+                val before=store.ltxJournal(record)
+                try{
+                    if(!service.archiveCompletedLtx(record,allowMove={safe()})){
+                        val after=store.ltxJournal(record)
+                        val advanced=before!=after
+                        store.ltxArchiveProgress(record,advanced)
+                        if(advanced)remaining=true
+                    }
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){
+                    val advanced=before!=store.ltxJournal(record)
+                    store.ltxArchiveProgress(record,advanced)
+                    if(DirectoryRequestGuard.stop(e)||AccountLoginGate.isRejection(e))throw e
+                    UnifiedLog.event("magnet","ltx_task_deferred",error=e)
+                    if(advanced)remaining=true
+                }
             }
             if(hasCleanup)service.cleanupReplacedForAccount(account,allowDelete={safe()})
             if((remaining||pending.size>3)&&runAttemptCount<3)return@withContext Result.retry()

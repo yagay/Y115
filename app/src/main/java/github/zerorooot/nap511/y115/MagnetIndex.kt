@@ -308,6 +308,8 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
     }
     fun hasLtx(account:String,hash:String):Boolean=validHash(hash)&&readableDatabase.rawQuery(
         "SELECT 1 FROM ltx_evidence WHERE account=? AND hash=? LIMIT 1",arrayOf(account,hash)).use{it.moveToFirst()}
+    internal fun hasExactProvenance(account:String,hash:String,id:String,pick:String):Boolean=
+        readableDatabase.rawQuery("SELECT 1 FROM provenance WHERE account=? AND hash=? AND file_id=? AND pick_code=? LIMIT 1",arrayOf(account,hash,id,pick)).use{it.moveToFirst()}
     fun tracked(account:String,location:String,hash:String?=null):List<IndexedFile>{
         val rows=mutableListOf<IndexedFile>()
         val sql="SELECT hash,source,folder,file_id,pick_code,location FROM provenance WHERE account=? AND location=?"
