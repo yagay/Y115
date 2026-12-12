@@ -63,7 +63,7 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                             if(match!=null&&match.pickCode==file.pickCode){
                                 matchedIds.add(file.fileId)
                                 matchedIdentity.add(file.fileId to file.pickCode)
-                                if(strictLocation){
+                                if(strictLocation||match.folder==cid){
                                     session.requireValid()
                                     val repaired=store.index.repairLocatedFile(account,match,cid,file,epoch)
                                     if(repaired&&match.folder!=cid)UnifiedLog.event("magnet_location","cid_repaired")
@@ -119,7 +119,7 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                 }
             }
             for((cid,rows) in tracked.groupBy{it.folder})read(cid,expected=rows)
-            if(strictLocation){
+            if(tracked.isNotEmpty()){
                 // Repair only the missing exact identities, using file metadata and a scoped
                 // directory read; never scan unrelated roots or infer by filename.
                 val missing=tracked.filter{(it.fileId to it.pickCode) !in matchedIdentity}.distinctBy{it.fileId to it.pickCode}.take(12)
@@ -138,18 +138,18 @@ class MagnetDownloadLocationLookup(private val repo:FileRepository,private val s
                 }
                 for((cid,rows) in recovered)read(cid,expected=rows)
             }
-            for(record in store.records(account).filter{it.hash.equals(hash,true)})read(record.cid,record=record)
+            if(tracked.isEmpty())for(record in store.records(account).filter{it.hash.equals(hash,true)})read(record.cid,record=record)
             val roots=store.batchReceipts(account).map{it.root}.toSet()
             val cached=if(strictLocation||store.index.preferLocalHistory(account))store.index.cloudHistory(account,hash=hash,completedOnly=true)
                 .filter{it.task.status==2} else emptyList()
             // Cached history proves past identity, not current location. Verify only exact resource directories.
-            for(row in cached.distinctBy{it.task.fileId}){
+            for(row in cached.distinctBy{it.task.fileId}.filter{tracked.isEmpty()}){
                 val task=row.task
                 if(task.fileId !in roots&&task.wpPathId !in roots&&DirectoryScope.validId(task.fileId)&&task.fileId!="0")
                     read(task.fileId,completed=true)
             }
             // Only fall back to cloud history if the local evidence could not locate a directory.
-            if(!historyDisabled&&locations.isEmpty()){
+            if(!historyDisabled&&locations.isEmpty()&&tracked.isEmpty()){
                 try{
                     matchedTasks=previews.existingTasks(account,hash,maxPages=historyPages)
                     val roots=store.batchReceipts(account).map{it.root}.toSet()

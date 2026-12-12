@@ -163,6 +163,22 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         writableDatabase.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND source=? AND location='temp'",arrayOf(account,source))
         signal()
     }
+    /** A successful move supplies a new location hint, not fresh proof of file identity.
+     * Keep hash, source, PickCode and classification intact for later exact verification. */
+    private fun relocateIds(account:String,ids:Collection<String>,destination:String){
+        if(account.isBlank()||ids.isEmpty())return
+        if(!DirectoryScope.validId(destination)||destination=="0"){invalidateIds(account,ids);return}
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            ids.filter{DirectoryScope.validId(it)&&it!="0"}.distinct().forEach{id->
+                db.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND (file_id=? OR folder=? OR source=?)",arrayOf(account,id,id,id))
+                db.execSQL("UPDATE provenance SET folder=? WHERE account=? AND file_id=?",arrayOf(destination,account,id))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        signal()
+    }
     fun invalidateIds(account:String,ids:Collection<String>){
         if(account.isBlank()||ids.isEmpty())return
         val db=writableDatabase
@@ -422,6 +438,15 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         }
         fun sessionChanged(){appContext?.let{runCatching{it.contentResolver.notifyChange(URI,null)}}}
         fun get(context:Context):MagnetIndex=instance?:synchronized(this){instance?:MagnetIndex(context.applicationContext).also{instance=it}}
+        fun relocateRemote(account:String,ids:Collection<String>,destination:String){
+            val app=appContext?:return
+            if(!app.getDatabasePath("y115_magnet_index.db").exists())return
+            mutationEpoch.incrementAndGet()
+            runCatching{get(app).relocateIds(account,ids,destination)}.onFailure{
+                UnifiedLog.event("magnet_index","move_index_update_failed",error=it)
+                runCatching{get(app).invalidateIds(account,ids)}
+            }
+        }
         fun invalidateRemote(account:String,ids:Collection<String>){
             val app=appContext?:return
             if(!app.getDatabasePath("y115_magnet_index.db").exists())return
