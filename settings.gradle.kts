@@ -31,5 +31,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "nap511"
-include(":app")
+include(":app", ":y115-api", ":y115-extension")
  
