@@ -7,11 +7,19 @@ import kotlinx.coroutines.sync.withLock
 
 /** Account-scoped, validated folder resolution. Never falls back to root for content. */
 class CloudDirectoryManager(private val repo:FileRepository,private val store:PreviewStore) {
+    private val verifiedFolders=mutableMapOf<Triple<String,String,String>,Triple<Long,Long,PlayedRoot>>()
     suspend fun resolve(account:String,layout:CloudDirectoryLayout,folder:CloudFolder):PlayedRoot=mutex.withLock{
         layout.validate()
         val session=SessionGuard.capture(account)
         val root=ensure(account,session,"0",layout.root)
         ensure(account,session,root.cid,layout.name(folder))
+    }
+    suspend fun ltxArchive(account:String,layout:CloudDirectoryLayout):PlayedRoot=mutex.withLock{
+        layout.validate()
+        check(CloudDirectoryPolicy.validName(layout.ltxDir)&&listOf(layout.temp,layout.played,layout.saved,layout.seeds).none{it.equals(layout.ltxDir,true)}){"LTX 归档目录与其他专属目录冲突"}
+        val session=SessionGuard.capture(account)
+        val root=ensure(account,session,"0",layout.root)
+        ensure(account,session,root.cid,layout.ltxDir)
     }
     /** Resolve the category below the configured temporary root, not beside it. */
     suspend fun temporary(account:String,layout:CloudDirectoryLayout,magnet:String,resolvedName:String?=null):PlayedRoot=mutex.withLock{
@@ -43,12 +51,20 @@ class CloudDirectoryManager(private val repo:FileRepository,private val store:Pr
         return cid
     }
     private suspend fun ensure(account:String,session:SessionGuard,parent:String,name:String):PlayedRoot{
+        session.requireValid()
+        val key=Triple(account,parent,name)
+        val now=android.os.SystemClock.elapsedRealtime()
+        verifiedFolders[key]?.let{(at,epoch,root)->if(now-at in 0..30_000L&&epoch==MagnetIndex.epoch())return root}
+        fun remember(root:PlayedRoot):PlayedRoot{
+            verifiedFolders[key]=Triple(android.os.SystemClock.elapsedRealtime(),MagnetIndex.epoch(),root)
+            return root
+        }
         store.cloudDirectory(account,parent,name)?.let{cid->
             val page=repo.getFiles(cid=cid,limit=1,fcMix=1)
             session.requireValid()
             val last=page.path.lastOrNull()
             if(page.isSuccess&&DirectoryScope.matches(cid,page.cid,last?.cid)&&last?.name==name&&last?.pid==parent)
-                return PlayedRoot(cid,name,parent)
+                return remember(PlayedRoot(cid,name,parent))
         }
         var offset=0
         val seen=mutableSetOf<List<String>>()
@@ -86,7 +102,7 @@ class CloudDirectoryManager(private val repo:FileRepository,private val store:Pr
         val last=verification.path.lastOrNull()
         check(verification.isSuccess&&DirectoryScope.matches(cid,verification.cid,last?.cid)&&last?.name==name&&last?.pid==parent){"云端目录归属验证失败，不会提交下载"}
         store.putCloudDirectory(account,parent,name,cid)
-        return PlayedRoot(cid,name,parent)
+        return remember(PlayedRoot(cid,name,parent))
     }
     companion object { private val mutex=Mutex() }
 }

@@ -19,6 +19,7 @@ internal class DirectoryScanStopped(message:String):IOException(message)
 internal class DirectoryBudget(val limit:Int,val parallelReads:Boolean=false):AbstractCoroutineContextElement(Key){
     companion object Key:CoroutineContext.Key<DirectoryBudget>
     private val used=AtomicInteger()
+    fun remaining():Int=(limit-used.get()).coerceAtLeast(0)
     fun take(){
         if(used.incrementAndGet()>limit)throw DirectoryScanStopped("本次目录请求预算已用完，可继续核实")
     }
@@ -57,6 +58,23 @@ internal object DirectoryRequestGuard {
             prefs?.edit()?.putLong("until",until)?.apply()
         }
         UnifiedLog.event("directory_guard","cooldown",code=http.code(),elapsed=duration)
+    }
+    /** Count auxiliary archive searches and metadata against the same paced budget. */
+    suspend fun <T> auxiliary(load:suspend ()->T):T{
+        checkReady()
+        val budget=currentCoroutineContext()[DirectoryBudget]
+        try{
+            if(budget==null)return load()
+            return background.withLock{
+                backgroundSlots.withPermit{
+                    backgroundStart.withLock{
+                        while(foreground.get()>0){checkReady();delay(200)}
+                        checkReady();budget.take();delay(250);checkReady()
+                    }
+                    load()
+                }
+            }
+        }catch(e:Throwable){observe(e);throw e}
     }
     suspend fun read(key:List<Any?>,load:suspend ()->FilesBean):FilesBean{
         checkReady()

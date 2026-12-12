@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /** Persistent provenance, scoped to the active account. Only verified cloud files are exported. */
-class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 6) {
+class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 7) {
     data class IndexedFile(val hash:String,val source:String,val folder:String,val fileId:String,val pickCode:String,val location:String)
     data class Status(val hash:String,val location:String,val verifiedAt:Long)
     override fun onCreate(db: SQLiteDatabase) {
@@ -22,6 +22,33 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         createReverseTable(db)
         createCloudHistoryTable(db)
         createResolvedMetadataTable(db)
+        createLtxNameCache(db)
+    }
+    private fun createLtxNameCache(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS ltx_name_cache(account TEXT NOT NULL,folder TEXT NOT NULL,name TEXT NOT NULL,payload TEXT NOT NULL,checked INTEGER NOT NULL,PRIMARY KEY(account,folder,name))")
+    }
+    private val archiveGson=com.google.gson.Gson()
+    private fun nameKey(name:String)=name.lowercase(Locale.ROOT)
+    internal fun cachedLtxName(account:String,folder:String,name:String,now:Long=System.currentTimeMillis()):List<FileBean>?{
+        return readableDatabase.rawQuery("SELECT payload,checked FROM ltx_name_cache WHERE account=? AND folder=? AND name=?",arrayOf(account,folder,nameKey(name))).use{c->
+            if(!c.moveToFirst())return@use null
+            val files=runCatching{archiveGson.fromJson(c.getString(0),Array<FileBean>::class.java).toList()}.getOrNull()?:return@use null
+            val age=now-c.getLong(1)
+            files.takeIf{age in 0..(if(files.isEmpty())30_000L else 120_000L)}
+        }
+    }
+    internal fun cacheLtxName(account:String,folder:String,name:String,files:List<FileBean>){
+        val db=writableDatabase
+        val values=ContentValues().apply{
+            put("account",account);put("folder",folder);put("name",nameKey(name));put("payload",archiveGson.toJson(files));put("checked",System.currentTimeMillis())
+        }
+        db.insertWithOnConflict("ltx_name_cache",null,values,SQLiteDatabase.CONFLICT_REPLACE)
+        db.execSQL("DELETE FROM ltx_name_cache WHERE account=? AND rowid IN (SELECT rowid FROM ltx_name_cache WHERE account=? ORDER BY checked DESC LIMIT -1 OFFSET 5000)",arrayOf(account,account))
+    }
+    internal fun invalidateLtxNames(account:String,folder:String?=null){
+        if(account.isBlank())return
+        if(folder==null)writableDatabase.delete("ltx_name_cache","account=?",arrayOf(account))
+        else writableDatabase.delete("ltx_name_cache","account=? AND folder=?",arrayOf(account,folder))
     }
     private fun createResolvedMetadataTable(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS resolved_magnet_metadata(account TEXT NOT NULL, hash TEXT NOT NULL, ltx INTEGER NOT NULL, verified INTEGER NOT NULL, PRIMARY KEY(account,hash))")
@@ -30,6 +57,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         db.execSQL("CREATE TABLE IF NOT EXISTS ltx_evidence(account TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(account,hash))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion:Int, newVersion:Int) {
+        if(oldVersion<7)createLtxNameCache(db)
         if(oldVersion<6)createResolvedMetadataTable(db)
         if(oldVersion<5)createCloudHistoryTable(db)
         if(oldVersion<4)createReverseTable(db)
@@ -163,6 +191,22 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         writableDatabase.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND source=? AND location='temp'",arrayOf(account,source))
         signal()
     }
+    /** A successful move supplies a new location hint, not fresh proof of file identity.
+     * Keep hash, source, PickCode and classification intact for later exact verification. */
+    private fun relocateIds(account:String,ids:Collection<String>,destination:String){
+        if(account.isBlank()||ids.isEmpty())return
+        if(!DirectoryScope.validId(destination)||destination=="0"){invalidateIds(account,ids);return}
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            ids.filter{DirectoryScope.validId(it)&&it!="0"}.distinct().forEach{id->
+                db.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND (file_id=? OR folder=? OR source=?)",arrayOf(account,id,id,id))
+                db.execSQL("UPDATE provenance SET folder=? WHERE account=? AND file_id=?",arrayOf(destination,account,id))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        signal()
+    }
     fun invalidateIds(account:String,ids:Collection<String>){
         if(account.isBlank()||ids.isEmpty())return
         val db=writableDatabase
@@ -264,6 +308,8 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
     }
     fun hasLtx(account:String,hash:String):Boolean=validHash(hash)&&readableDatabase.rawQuery(
         "SELECT 1 FROM ltx_evidence WHERE account=? AND hash=? LIMIT 1",arrayOf(account,hash)).use{it.moveToFirst()}
+    internal fun hasExactProvenance(account:String,hash:String,id:String,pick:String):Boolean=
+        readableDatabase.rawQuery("SELECT 1 FROM provenance WHERE account=? AND hash=? AND file_id=? AND pick_code=? LIMIT 1",arrayOf(account,hash,id,pick)).use{it.moveToFirst()}
     fun tracked(account:String,location:String,hash:String?=null):List<IndexedFile>{
         val rows=mutableListOf<IndexedFile>()
         val sql="SELECT hash,source,folder,file_id,pick_code,location FROM provenance WHERE account=? AND location=?"
@@ -276,7 +322,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
     internal fun repairLocatedFile(account:String,expected:IndexedFile,folder:String,file:FileBean,expectedEpoch:Long):Boolean{
         if(account.isBlank()||!validHash(expected.hash)||!DirectoryScope.validId(folder)||folder=="0"||
             !validFile(file)||file.fileId!=expected.fileId||file.pickCode!=expected.pickCode||
-            !DirectoryScope.fileBelongs(folder,file.parentId,file.categoryId)||!enabled())return false
+            !DirectoryScope.fileBelongs(folder,file.parentId,file.categoryId))return false
         val db=writableDatabase
         var changed=false
         db.beginTransaction()
@@ -422,11 +468,25 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         }
         fun sessionChanged(){appContext?.let{runCatching{it.contentResolver.notifyChange(URI,null)}}}
         fun get(context:Context):MagnetIndex=instance?:synchronized(this){instance?:MagnetIndex(context.applicationContext).also{instance=it}}
+        fun invalidateArchiveNames(account:String,folder:String?=null){
+            val app=appContext?:return
+            if(!app.getDatabasePath("y115_magnet_index.db").exists())return
+            runCatching{get(app).invalidateLtxNames(account,folder)}.onFailure{UnifiedLog.event("magnet_index","ltx_name_invalidate_failed",error=it)}
+        }
+        fun relocateRemote(account:String,ids:Collection<String>,destination:String){
+            val app=appContext?:return
+            if(!app.getDatabasePath("y115_magnet_index.db").exists())return
+            mutationEpoch.incrementAndGet()
+            runCatching{get(app).invalidateLtxNames(account,destination);get(app).relocateIds(account,ids,destination)}.onFailure{
+                UnifiedLog.event("magnet_index","move_index_update_failed",error=it)
+                runCatching{get(app).invalidateIds(account,ids)}
+            }
+        }
         fun invalidateRemote(account:String,ids:Collection<String>){
             val app=appContext?:return
             if(!app.getDatabasePath("y115_magnet_index.db").exists())return
             mutationEpoch.incrementAndGet()
-            runCatching{get(app).invalidateIds(account,ids)}.onFailure{UnifiedLog.event("magnet_index","invalidate_failed",error=it)}
+            runCatching{get(app).invalidateLtxNames(account);get(app).invalidateIds(account,ids)}.onFailure{UnifiedLog.event("magnet_index","invalidate_failed",error=it)}
         }
         fun token(namespace:String,rows:List<Status>):String {
             val digest=MessageDigest.getInstance("SHA-256")

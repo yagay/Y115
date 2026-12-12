@@ -78,6 +78,7 @@ class TempCategoryWorker @AssistedInject constructor(
         fun schedule(context:Context,immediate:Boolean=false){
             val manager=WorkManager.getInstance(context)
             val account=UserSessionManager.uid
+            LtxArchiveWorker.schedule(context,account,immediate)
             // Cancel legacy startup-triggered work even after an upgrade.
             manager.cancelUniqueWork(IMMEDIATE)
             if(!enabled(context,account)){manager.cancelUniqueWork(PERIODIC);return}

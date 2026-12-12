@@ -488,7 +488,7 @@ class DefaultFileRepository @Inject constructor(
 
     override suspend fun move(body: Map<String, String>): BaseReturnMessage {
         val account=UserSessionManager.uid
-        return executeWithRetry { fileApi.move(body) }.also { if(it.state) github.zerorooot.nap511.y115.MagnetIndex.invalidateRemote(account,body.filterKeys{key->key=="fid"||key.startsWith("fid[")}.values) }
+        return executeWithRetry { fileApi.move(body) }.also { if(it.state) github.zerorooot.nap511.y115.MagnetIndex.relocateRemote(account,body.filterKeys{key->key=="fid"||key.startsWith("fid[")}.values,body["pid"].orEmpty()) }
     }
 
     override suspend fun recycleList(
@@ -527,7 +527,7 @@ class DefaultFileRepository @Inject constructor(
     }
 
     override suspend fun rename(renameBean: RequestBody): BaseReturnMessage {
-        return executeWithRetry { fileApi.rename(renameBean) }
+        return executeWithRetry { fileApi.rename(renameBean) }.also { if(it.state) github.zerorooot.nap511.y115.MagnetIndex.invalidateArchiveNames(UserSessionManager.uid) }
     }
 
     override suspend fun unzipFile(

@@ -177,6 +177,31 @@ class PreviewStore(context: Context) {
         }
         check(editor.commit()){"手动分类保存失败"}
     }
+    fun ltxArchiveAttempt(item:PreviewRecord)=prefs.getLong("ltx_attempt_"+item.account+"_"+item.key,0L)
+    fun markLtxArchiveAttempt(item:PreviewRecord){prefs.edit().putLong("ltx_attempt_"+item.account+"_"+item.key,System.currentTimeMillis()).apply()}
+    private fun ltxRetryKey(item:PreviewRecord)="ltx_retry_"+item.account+"_"+item.key
+    private fun ltxFailureKey(item:PreviewRecord)="ltx_failures_"+item.account+"_"+item.key
+    fun ltxArchiveDue(item:PreviewRecord,now:Long=System.currentTimeMillis())=now>=prefs.getLong(ltxRetryKey(item),0L)
+    fun ltxArchiveProgress(item:PreviewRecord,progress:Boolean){
+        val failures=if(progress)0 else (prefs.getInt(ltxFailureKey(item),0)+1).coerceAtMost(6)
+        val delay=if(progress)0L else (15L*60*1000*(1L shl (failures-1))).coerceAtMost(6L*60*60*1000)
+        prefs.edit().putInt(ltxFailureKey(item),failures).putLong(ltxRetryKey(item),System.currentTimeMillis()+delay).apply()
+    }
+    fun ltxArchivePending(item:PreviewRecord)=prefs.getBoolean("ltx_archive_pending_"+item.account+"_"+item.key,false)
+    fun queueLtxArchive(item:PreviewRecord){
+        check(prefs.edit().putBoolean("ltx_archive_pending_"+item.account+"_"+item.key,true).commit())
+    }
+    private fun ltxJournalKey(item:PreviewRecord)="ltx_journal_"+item.account+"_"+item.key
+    internal fun ltxJournal(item:PreviewRecord):LtxArchiveJournal?=
+        prefs.getString(ltxJournalKey(item),null)?.let{raw->
+            runCatching{gson.fromJson(raw,LtxArchiveJournal::class.java)}.getOrNull()
+        }
+    internal fun saveLtxJournal(item:PreviewRecord,journal:LtxArchiveJournal){
+        check(prefs.edit().putString(ltxJournalKey(item),gson.toJson(journal)).commit()){"LTX 断点保存失败"}
+    }
+    fun finishLtxArchive(item:PreviewRecord){
+        check(prefs.edit().remove("ltx_archive_pending_"+item.account+"_"+item.key).remove(ltxJournalKey(item)).remove(ltxRetryKey(item)).remove(ltxFailureKey(item)).remove("ltx_attempt_"+item.account+"_"+item.key).commit())
+    }
     fun categoryScanStamp(item:PreviewRecord):String?=prefs.getString("category_scan_"+item.account+"_"+item.key,null)
     fun rememberCategoryScan(item:PreviewRecord,stamp:String){prefs.edit().putString("category_scan_"+item.account+"_"+item.key,stamp).apply()}
     fun autoCategoryRepair(account:String)=prefs.getBoolean("category_repair_auto_$account",false)

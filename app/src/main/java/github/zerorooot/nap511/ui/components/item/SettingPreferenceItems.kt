@@ -127,7 +127,18 @@ fun LazyListScope.downloadAria2PreferenceItems(
         label="文件夹名称（不是路径）",onValueSave={value -> value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)}?.let{onSaveConfig(ConfigKeyUtil.Y115_DIR_ROOT,it)}}) }
     item { EditTextPreferenceItem(title="临时下载目录",summary="/${uiState.magnetRootName}/${uiState.magnetTempName}",value=uiState.magnetTempName,
         label="文件夹名称（不是路径）",onValueSave={value -> value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)}?.let{onSaveConfig(ConfigKeyUtil.Y115_DIR_TEMP,it)}}) }
-    item { SwitchPreferenceItem(title="临时下载自动分类",summary="按磁力名称分类；下载完成优先使用历史任务定位，不自动递归扫描",checked=uiState.magnetClassifyTemp,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_CLASSIFY_TEMP,it)}) }
+    item { SwitchPreferenceItem(title="临时下载自动分类",summary="下载完成后识别 LTX 并归入临时下载/LTX；非 LTX 保留原分类逻辑",checked=uiState.magnetClassifyTemp,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_CLASSIFY_TEMP,it)}) }
+    item { SwitchPreferenceItem(title="自动提取 LTX 视频",summary="新完成的 LTX 下载中提取符合条件的视频，保留磁力关联",
+        checked=uiState.magnetLtxArchive,enabled=uiState.magnetClassifyTemp,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_LTX_ARCHIVE,it)}) }
+    item { EditTextPreferenceItem(title="LTX 视频最小大小",summary="严格大于 ${uiState.magnetLtxMinMb} MB；0 表示所有非空视频",
+        value=uiState.magnetLtxMinMb.toString(),label="MB（0–1000000）",isNumber=true,enabled=uiState.magnetClassifyTemp&&uiState.magnetLtxArchive,
+        onValueSave={value->value.toIntOrNull()?.takeIf{it in 0..1000000}?.let{onSaveConfig(ConfigKeyUtil.Y115_LTX_MIN_MB,it)}}) }
+    item { EditTextPreferenceItem(title="LTX 视频归档目录",summary="/${uiState.magnetRootName}/${uiState.magnetLtxDir}",value=uiState.magnetLtxDir,
+        label="专属根目录下的文件夹名称",enabled=uiState.magnetClassifyTemp&&uiState.magnetLtxArchive,
+        onValueSave={value->value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)&&listOf(uiState.magnetTempName,uiState.magnetPlayedName,uiState.magnetSavedName,uiState.magnetSeedsName).none{n->n.equals(it,true)}}?.let{onSaveConfig(ConfigKeyUtil.Y115_LTX_DIR,it)}}) }
+    item { val modes=github.zerorooot.nap511.y115.LtxConflictPolicy.modes.toTypedArray()
+        ListPreferenceItem(title="LTX 同名文件处理",value=uiState.magnetLtxConflict,entries=modes,entryValues=modes,
+            enabled=uiState.magnetClassifyTemp&&uiState.magnetLtxArchive,onValueSave={onSaveConfig(ConfigKeyUtil.Y115_LTX_CONFLICT,it)}) }
     item { github.zerorooot.nap511.y115.TempCategorySettings(uiState) }
     item { EditTextPreferenceItem(title="已播放视频目录",summary="/${uiState.magnetRootName}/${uiState.magnetPlayedName}",value=uiState.magnetPlayedName,
         label="文件夹名称（不是路径）",onValueSave={value -> value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)}?.let{onSaveConfig(ConfigKeyUtil.Y115_DIR_PLAYED,it)}}) }
