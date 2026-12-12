@@ -59,7 +59,7 @@ class MagnetIndexWorker @AssistedInject constructor(
                 return@withContext finish(MagnetIndexProgress(action+"失败",reason="请先登录115账号"),true)
             }
             if(automatic){
-                if(!scopePrefs.getBoolean("scope_auto_"+account,false)||scopePrefs.getBoolean("scope_paused_"+account,false)||
+                if(!MaintenanceReads.automaticAllowed(account)||!scopePrefs.getBoolean("scope_auto_"+account,false)||scopePrefs.getBoolean("scope_paused_"+account,false)||
                     scopePrefs.getString("scope_"+account,"").isNullOrBlank()||MagnetParsePriority.active(account)||
                     DirectoryRequestGuard.blocked()||PreviewUse.busy()||TransferGuard.active(applicationContext,account)||
                     System.currentTimeMillis()<scopePrefs.getLong("scope_retry_after_"+account,0L))return@withContext Result.success()
@@ -134,7 +134,7 @@ class MagnetIndexWorker @AssistedInject constructor(
             val manager=WorkManager.getInstance(context)
             val account=UserSessionManager.uid
             val prefs=context.getSharedPreferences("y115_cloud_history_settings",0)
-            val optedIn=account.isNotBlank()&&prefs.getBoolean("scope_auto_"+account,false)&&!prefs.getString("scope_"+account,"").isNullOrBlank()
+            val optedIn=MaintenanceReads.automaticAllowed(account)&&prefs.getBoolean("scope_auto_"+account,false)&&!prefs.getString("scope_"+account,"").isNullOrBlank()
             val minutes=prefs.getInt("scope_minutes_"+account,60).coerceIn(60,1440).toLong()
             if(optedIn)manager.enqueueUniquePeriodicWork(PERIODIC,ExistingPeriodicWorkPolicy.UPDATE,PeriodicWorkRequestBuilder<MagnetIndexWorker>(minutes,TimeUnit.MINUTES).setInitialDelay(minutes,TimeUnit.MINUTES).setConstraints(constraints()).build())
             else manager.cancelUniqueWork(PERIODIC)

@@ -27,7 +27,7 @@ class PreviewCleanupWorker @AssistedInject constructor(
         if (UserSessionManager.uid != state.uid) return Result.success()
         if (TransferGuard.active(applicationContext,state.uid)) return Result.success()
         val store = PreviewStore(applicationContext)
-        if(!state.magnetAutoEmptyCleanup)return Result.success()
+        if(!state.magnetAutoEmptyCleanup||!MaintenanceReads.automaticAllowed(state.uid))return Result.success()
         val service = PreviewRepository(repo, store).apply{layout=state.cloudLayout()}
         val prefs=applicationContext.getSharedPreferences("y115_cleanup_maintenance",0)
         val now=System.currentTimeMillis()
@@ -36,7 +36,7 @@ class PreviewCleanupWorker @AssistedInject constructor(
             .filter{MaintenanceReadPolicy.due(now,prefs.getLong("empty_"+state.uid+"_"+it.key,0L))}
             .sortedBy{prefs.getLong("empty_"+state.uid+"_"+it.key,0L)}.take(2)) {
             val current=settings.settingUiStateFlow.value
-            if (PreviewUse.busy() || UserSessionManager.uid != state.uid || !current.magnetAutoEmptyCleanup || TransferGuard.active(applicationContext,state.uid)) break
+            if (PreviewUse.busy() || UserSessionManager.uid != state.uid || !current.magnetAutoEmptyCleanup || !MaintenanceReads.automaticAllowed(state.uid) || TransferGuard.active(applicationContext,state.uid)) break
             try {
                 prefs.edit().putLong("empty_"+state.uid+"_"+item.key,now+24*60*60*1000L).commit()
                 service.cleanupEmpty(item)
@@ -50,6 +50,10 @@ class PreviewCleanupWorker @AssistedInject constructor(
     }
     companion object {
         fun schedule(context: Context) {
+            if(!MaintenanceReads.automaticAllowed(UserSessionManager.uid)){
+                WorkManager.getInstance(context).cancelUniqueWork("y115-preview-cleanup")
+                return
+            }
             val work = PeriodicWorkRequestBuilder<PreviewCleanupWorker>(12, TimeUnit.HOURS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork("y115-preview-cleanup", ExistingPeriodicWorkPolicy.KEEP, work)

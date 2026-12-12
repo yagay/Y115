@@ -69,7 +69,7 @@ class TempCategoryWorker @AssistedInject constructor(
         const val IMMEDIATE="y115-temp-category-now"
         const val MANUAL="y115-temp-category-manual"
         private fun constraints()=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-        fun enabled(context:Context,account:String)=account.isNotBlank()&&context.getSharedPreferences(PREFS,0).getBoolean("auto_"+account,false)
+        fun enabled(context:Context,account:String)=account.isNotBlank()&&MaintenanceReads.automaticAllowed(account)&&context.getSharedPreferences(PREFS,0).getBoolean("auto_"+account,false)
         fun setEnabled(context:Context,account:String,value:Boolean){
             if(account.isBlank())return
             context.getSharedPreferences(PREFS,0).edit().putBoolean("auto_"+account,value).apply()

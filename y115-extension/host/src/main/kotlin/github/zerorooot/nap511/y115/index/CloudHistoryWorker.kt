@@ -20,7 +20,7 @@ class CloudHistoryWorker @AssistedInject constructor(
     override suspend fun doWork():Result=withContext(Dispatchers.IO){
         val account=inputData.getString("account").orEmpty()
         val prefs=applicationContext.getSharedPreferences("y115_cloud_history_settings",0)
-        suspend fun allowed()=account.isNotBlank()&&prefs.getBoolean("auto_"+account,false)&&
+        suspend fun allowed()=MaintenanceReads.automaticAllowed(account)&&prefs.getBoolean("auto_"+account,false)&&
             UserSessionManager.uid==account&&!DirectoryRequestGuard.blocked()&&!MagnetParsePriority.active(account)&&!TransferGuard.active(applicationContext,account)
         if(!AccountRuntime.awaitReady()||!allowed())return@withContext Result.success()
         try{
@@ -39,7 +39,7 @@ class CloudHistoryWorker @AssistedInject constructor(
             if(account.isBlank())return
             val manager=WorkManager.getInstance(context)
             val name="y115-cloud-history-"+account
-            if(!enabled){manager.cancelUniqueWork(name);return}
+            if(!enabled||!MaintenanceReads.automaticAllowed(account)){manager.cancelUniqueWork(name);return}
             val request=PeriodicWorkRequestBuilder<CloudHistoryWorker>(6,TimeUnit.HOURS)
                 .setInitialDelay(6,TimeUnit.HOURS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())

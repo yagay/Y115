@@ -25,6 +25,10 @@ internal object MaintenanceReads {
     private var lastStart=0L
     @Volatile private var prefs:android.content.SharedPreferences?=null
     fun initialize(context:Context){prefs=context.applicationContext.getSharedPreferences("y115_maintenance_reads",0)}
+    // Account scoped, default on even for accounts upgraded from an older release.
+    fun minimal(account:String)=prefs?.getBoolean("minimal_"+account,true)?:true
+    fun setMinimal(account:String,value:Boolean){if(account.isNotBlank())prefs?.edit()?.putBoolean("minimal_"+account,value)?.apply()}
+    fun automaticAllowed(account:String)=account.isNotBlank()&&!minimal(account)
     fun limit(account:String)=MaintenanceReadPolicy.limit(prefs?.getInt("limit_"+account,MaintenanceReadPolicy.DEFAULT_LIMIT)?:MaintenanceReadPolicy.DEFAULT_LIMIT)
     fun setLimit(account:String,value:Int){if(account.isNotBlank())prefs?.edit()?.putInt("limit_"+account,MaintenanceReadPolicy.limit(value))?.apply()}
     private fun consumeWindow(account:String){
@@ -43,7 +47,7 @@ internal object MaintenanceReads {
             DirectoryRequestGuard.checkReady()
             if(budget!=null){
                 if(UserSessionManager.uid!=budget.account||AccountRuntime.switching.get())throw DirectoryScanStopped("账号已切换")
-                if(budget.automatic&&(foreground.get()>0||PreviewUse.busy()||MagnetParsePriority.active(budget.account)))
+                if(budget.automatic&&(!automaticAllowed(budget.account)||foreground.get()>0||PreviewUse.busy()||MagnetParsePriority.active(budget.account)))
                     throw DirectoryScanStopped("前台操作优先，后台维护暂停")
             }
             val wait=(if(budget==null)750L else 2000L)-(SystemClock.elapsedRealtime()-lastStart)
@@ -51,7 +55,7 @@ internal object MaintenanceReads {
             DirectoryRequestGuard.checkReady()
             if(budget!=null){
                 if(UserSessionManager.uid!=budget.account||AccountRuntime.switching.get())throw DirectoryScanStopped("账号已切换")
-                if(budget.automatic&&(foreground.get()>0||PreviewUse.busy()||MagnetParsePriority.active(budget.account)))
+                if(budget.automatic&&(!automaticAllowed(budget.account)||foreground.get()>0||PreviewUse.busy()||MagnetParsePriority.active(budget.account)))
                     throw DirectoryScanStopped("前台操作优先，后台维护暂停")
                 budget.take()
                 if(budget.automatic)consumeWindow(budget.account)
