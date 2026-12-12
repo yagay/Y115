@@ -164,7 +164,7 @@ data class FileContentUiState(
 
     val fileFilter:FileFilterState
         get()=FileFilterState(localFilterType,minimumFileMiB,maximumFileMiB,includeSubfolders)
-    val filterActive:Boolean get()=fileFilter.active
+    val filterActive:Boolean get()=fileFilter.active||source is FileListSource.Search&&!includeSubfolders
     val sizeFilterActive:Boolean get()=minimumFileMiB>0||maximumFileMiB>0
     val visibleFileBeanList:List<FileBean>
         get(){

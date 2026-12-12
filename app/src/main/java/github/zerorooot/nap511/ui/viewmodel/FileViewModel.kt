@@ -145,9 +145,30 @@ class FileViewModel @Inject constructor(
     }
     fun setFileFilters(filter:FileFilterState){
         if(!filter.valid)return
+        val state=stateHolder.currentContentState
+        if(state.isLongClickState||state.isCutState)return
+        val source=state.source
+        if(source is FileListSource.Star&&filter.recursive){
+            toastProvider.showToast("星标列表不支持目录递归，请进入文件夹后筛选")
+            return
+        }
+        if(filter.recursive&&source !is FileListSource.Search){
+            if(source is FileListSource.Filter&&source.recursive&&source.filterType==filter.type&&state.fileFilter==filter)return
+            getFilesJob?.cancel()
+            queryJob?.cancel()
+            queryJob=viewModelScope.launch{
+                browserModule.filterFile(filter.type,github.zerorooot.nap511.y115.FileFilterPolicy.name(filter.type),
+                    browserModule.serverOrderBean,minimumMiB=filter.minimum,maximumMiB=filter.maximum,recursive=true)
+            }
+            return
+        }
+        if(source is FileListSource.Filter&&source.recursive&&!filter.recursive){
+            back()
+        }
         stateHolder.updateContentState{
             if(isLongClickState||isCutState||fileFilter==filter)this
-            else copy(localFilterType=filter.type,minimumFileMiB=filter.minimum,maximumFileMiB=filter.maximum,selectedFileIds=emptySet())
+            else copy(localFilterType=filter.type,minimumFileMiB=filter.minimum,maximumFileMiB=filter.maximum,
+                includeSubfolders=filter.recursive,selectedFileIds=emptySet())
         }
     }
     val selectedFiles: List<FileBean>
@@ -334,6 +355,7 @@ class FileViewModel @Inject constructor(
             return
         }
 
+        filterPagingJob?.cancel()
         queryJob?.cancel() // 1. 斩断搜索 Job，防止搜索结果迟到覆盖
         getFilesJob?.cancel() // 2. 取消前序目录慢请求，彻底根除覆盖竞态
 
@@ -373,7 +395,12 @@ class FileViewModel @Inject constructor(
         viewModelScope.launch { browserModule.refresh(cid, forceCache) }
     }
 
-    fun loadMoreFiles() = viewModelScope.launch { browserModule.loadMoreFiles() }
+    private var filterPagingJob:kotlinx.coroutines.Job?=null
+    fun loadMoreFiles():kotlinx.coroutines.Job{
+        filterPagingJob?.takeIf{it.isActive}?.let{return it}
+        return viewModelScope.launch{browserModule.loadMoreFiles()}.also{filterPagingJob=it}
+    }
+    fun stopFileScan(){queryJob?.cancel();filterPagingJob?.cancel()}
 
     override fun updateOrder(order: OrderBean, fcMix: Int) {
         viewModelScope.launch { browserModule.updateOrder(order, fcMix) }
@@ -391,15 +418,15 @@ class FileViewModel @Inject constructor(
         }else filterFile(type,name,minimumMiB=minimumMiB,maximumMiB=maximumMiB)
     }
 
-    fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB,localType:Int=stateHolder.currentContentState.localFilterType) {
-        if(!FileFilterState(localType,minimumMiB,maximumMiB).valid||searchKey.isBlank())return
+    fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB,localType:Int=stateHolder.currentContentState.localFilterType,recursive:Boolean=true) {
+        if(!FileFilterState(localType,minimumMiB,maximumMiB,recursive).valid||searchKey.isBlank())return
         if(stateHolder.currentContentState.isLongClickState||stateHolder.currentContentState.isCutState)return
         getFilesJob?.cancel()
         queryJob?.cancel()
         if (stateHolder.currentContentState.isLoadingFolder) {
             stateHolder.updateContentState { copy(isLoadingFolder = false) }
         }
-        queryJob = viewModelScope.launch { browserModule.search(searchKey,minimumMiB,maximumMiB,localType) }
+        queryJob = viewModelScope.launch { browserModule.search(searchKey,minimumMiB,maximumMiB,localType,recursive) }
     }
 
     fun filterFile(type: Int, name: String, order: OrderBean = orderBean,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB) {

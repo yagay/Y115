@@ -26,6 +26,9 @@ import github.zerorooot.nap511.ui.viewmodel.store.PagingStateStore
 import github.zerorooot.nap511.ui.viewmodel.store.ScrollPositionStore
 import github.zerorooot.nap511.util.formatFileBeanList
 import github.zerorooot.nap511.util.onFailureToastAndLog
+import github.zerorooot.nap511.y115.RecursiveFolderCursor
+import github.zerorooot.nap511.y115.FileFilterState
+import github.zerorooot.nap511.y115.FileFilterPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -81,6 +84,7 @@ class FileBrowserModule(
     val scrollToTopEvent: SharedFlow<Unit> = _scrollToTopEvent.asSharedFlow()
 
     private var isInitialized = false
+    private var folderCursor:Pair<FileListSource.Filter,RecursiveFolderCursor>?=null
 
     //应用启动或 ViewModel 初始化时，settingUiStateFlow 会自动发射当前的设置数据
     //如果不为null,会导致应用一打开就向服务端发起一次无意义的 fileRepository.order(...) 请求
@@ -467,6 +471,22 @@ class FileBrowserModule(
             return
         }
 
+        if(source is FileListSource.Filter&&source.recursive&&source.filterType==7){
+            stateHolder.setRefreshing(true)
+            try{
+                val cursor=folderCursor?.takeIf{it.first==source}?.second?:return
+                val items=cursor.next(fileRepository)
+                stateHolder.updateContentState{
+                    if(this.source!=source)this else copy(fileBeanList=items,totalCount=items.size+if(cursor.complete)0 else 1)
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){toastProvider.showToast(e.message?:"子文件夹扫描失败，可继续加载")}
+            finally{
+                pagingStateStore.releaseFetch(paginationKey)
+                if(stateHolder.currentContentState.source==source)stateHolder.setRefreshing(false)
+            }
+            return
+        }
         // 单次读取 Folder 缓存快照：完成态、流身份门禁、游标、totalCount 全部基于它，
         // 避免对同一 cid 多次 getDate 在并发淘汰/覆盖时拿到不同版本。
         val folderCache =
@@ -640,6 +660,11 @@ class FileBrowserModule(
             }
 
             is FileListSource.Filter -> {
+                if(s.recursive){
+                    if(s.filterType==7){applyLocalOrder(order,fcMix);return}
+                    filterFile(s.filterType,s.name,order,fcMix,recursive=true)
+                    return
+                }
                 this.order(isRefresh = false, order = order, fcMix = fcMix)
                 // 显式传 fcMix：order() 失败（异常或 state=false）时 state.fcMix 未更新，
                 // 默认参数会取到旧值，导致「排序项已换、fcMix 未换」的错配。
@@ -667,14 +692,14 @@ class FileBrowserModule(
             is FileListSource.Search -> {
                 clearSelection()
                 pagingStateStore.reset(s.paginationKey)
-                search(s.keyword)
+                search(s.keyword,recursive=stateHolder.currentContentState.includeSubfolders)
             }
 
             is FileListSource.Filter -> {
                 clearSelection()
                 pagingStateStore.reset(s.paginationKey)
                 // 携带 s.order 和 s.fcMix 刷新，确保用户调整后的过滤排序在下拉刷新时不丢失
-                filterFile(type = s.filterType, name = s.name, order = s.order, fcMix = s.fcMix)
+                filterFile(type = s.filterType, name = s.name, order = s.order, fcMix = s.fcMix,recursive=s.recursive)
             }
 
             is FileListSource.Star -> {
@@ -760,10 +785,11 @@ class FileBrowserModule(
         }
     }
 
-    suspend fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB,localType:Int=stateHolder.currentContentState.localFilterType) {
-        if(!github.zerorooot.nap511.y115.FileFilterState(localType,minimumMiB,maximumMiB).valid)return
+    suspend fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB,localType:Int=stateHolder.currentContentState.localFilterType,recursive:Boolean=true) {
+        if(!FileFilterState(localType,minimumMiB,maximumMiB,recursive).valid)return
         val currentCid = stateHolder.currentContentState.currentCid
         val targetSource = FileListSource.Search(currentCid, searchKey, stringProvider)
+        pagingStateStore.reset(targetSource.paginationKey)
         val limit = UserSessionManager.requestLimitCount
         stateHolder.setRefreshing(true)
 
@@ -779,6 +805,7 @@ class FileBrowserModule(
                 copy(
                     source = targetSource,
                     localFilterType=localType,
+                    includeSubfolders=recursive,
                     minimumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(minimumMiB),
                     maximumFileMiB=github.zerorooot.nap511.y115.FolderSizeFilter.normalize(maximumMiB),
                     selectedFileIds=emptySet(),
@@ -828,11 +855,13 @@ class FileBrowserModule(
         order: OrderBean,
         fcMix: Int = currentFilesBeanFcMix,
         minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,
-        maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB
+        maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB,
+        recursive:Boolean=false
     ) {
         if(!github.zerorooot.nap511.y115.FolderSizeFilter.valid(minimumMiB,maximumMiB))return
         val currentCid = stateHolder.currentContentState.currentCid
         val limit = UserSessionManager.requestLimitCount
+        if(recursive){recursiveFilter(currentCid,FileFilterState(type,minimumMiB,maximumMiB,true),order,fcMix);return}
         stateHolder.setRefreshing(true)
 
         runCatching {
@@ -874,6 +903,41 @@ class FileBrowserModule(
             }
         }.onFailureToastAndLog(toastProvider)
         stateHolder.setRefreshing(false)
+    }
+
+    private suspend fun recursiveFilter(cid:String,filter:FileFilterState,order:OrderBean,fcMix:Int){
+        if(!filter.valid)return
+        val before=stateHolder.currentContentState
+        val account=UserSessionManager.uid
+        val session=github.zerorooot.nap511.y115.SessionGuard.capture(account)
+        val target=FileListSource.Filter(cid,filter.type,FileFilterPolicy.name(filter.type)+" · 含子文件夹",order,fcMix,stringProvider,true)
+        pagingStateStore.reset(target.paginationKey)
+        stateHolder.setRefreshing(true)
+        try{
+            val cursor=if(filter.type==7)RecursiveFolderCursor(cid,account)else null
+            val rows:List<FileBean>
+            val count:Int
+            if(cursor!=null){
+                rows=cursor.next(fileRepository)
+                count=rows.size+if(cursor.complete)0 else 1
+            }else{
+                val page=fileRepository.recursiveFiles(cid,filter.type.takeIf{it in 1..6},order.type,order.asc,0,UserSessionManager.requestLimitCount,fcMix)
+                rows=formatFileBeanList(page.fileBeanList).distinctBy{it.uniqueId}
+                count=page.count
+                pagingStateStore.setOffset(target.paginationKey,page.fileBeanList.size)
+                if(page.fileBeanList.isEmpty()||page.count<=page.fileBeanList.size)pagingStateStore.markComplete(target.paginationKey)
+            }
+            session.requireValid()
+            if(!currentCoroutineContext().isActive||stateHolder.currentContentState.currentCid!=cid||stateHolder.currentContentState.source!=before.source)return
+            folderCursor=cursor?.let{target to it}
+            stateHolder.updateContentState{
+                copy(source=target,includeSubfolders=true,localFilterType=filter.type,minimumFileMiB=filter.minimum,maximumFileMiB=filter.maximum,
+                    fileBeanList=rows,totalCount=count,selectedFileIds=emptySet(),isLongClickState=false,fcMix=fcMix,
+                    appBarTitle=target.appName)
+            }
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){toastProvider.showToast(e.message?:"递归筛选失败")}
+        finally{if(stateHolder.currentContentState.currentCid==cid)stateHolder.setRefreshing(false)}
     }
 
     /**
@@ -1145,6 +1209,7 @@ class FileBrowserModule(
         stateHolder.updateContentState {
             copy(
                 source = folderSource,
+                includeSubfolders = false,
                 fileBeanList = files.fileBeanList.toList(),
                 selectedFileIds = emptySet(),
                 highlightedFileId = savedHighlight,

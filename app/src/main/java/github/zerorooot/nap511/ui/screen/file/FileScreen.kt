@@ -942,7 +942,7 @@ fun FileScreen(
                     hasMore=contentState.totalCount>contentState.fileBeanList.size,
                     enabled=!contentState.isLongClickState&&!contentState.isCutState,
                     loading=refreshing,onEdit=fileViewModel::openFileFilterDialog,
-                    onChange={fileViewModel.setFileFilters(it);pendingStateScrollToIndex=0},
+                    onChange={github.zerorooot.nap511.y115.FileFilterPreferences(context,settingUiState.uid).saveFilter(it);fileViewModel.setFileFilters(it);pendingStateScrollToIndex=0},
                     onLoadMore={fileViewModel.loadMoreFiles()}
                 )
             }

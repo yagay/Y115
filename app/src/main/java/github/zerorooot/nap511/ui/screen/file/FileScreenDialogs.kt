@@ -121,7 +121,7 @@ fun CreateDialogs(
                 initialFilter=state.fileFilter,
                 onDismiss=fileViewModel::closeSearchDialog,
                 onSearch={keyword,filter->
-                    fileViewModel.search(keyword,filter.minimum,filter.maximum,filter.type)
+                    fileViewModel.search(keyword,filter.minimum,filter.maximum,filter.type,filter.recursive)
                     fileViewModel.closeSearchDialog()
                 }
             )
