@@ -15,10 +15,10 @@ class CloudDirectoryManager(private val repo:FileRepository,private val store:Pr
     }
     suspend fun ltxArchive(account:String,layout:CloudDirectoryLayout):PlayedRoot=mutex.withLock{
         layout.validate()
-        check(listOf(layout.temp,layout.played,layout.saved,layout.seeds).none{it.equals("LTX",true)}){"LTX 归档目录与其他专属目录冲突"}
+        check(CloudDirectoryPolicy.validName(layout.ltxDir)&&listOf(layout.temp,layout.played,layout.saved,layout.seeds).none{it.equals(layout.ltxDir,true)}){"LTX 归档目录与其他专属目录冲突"}
         val session=SessionGuard.capture(account)
         val root=ensure(account,session,"0",layout.root)
-        ensure(account,session,root.cid,"LTX")
+        ensure(account,session,root.cid,layout.ltxDir)
     }
     /** Resolve the category below the configured temporary root, not beside it. */
     suspend fun temporary(account:String,layout:CloudDirectoryLayout,magnet:String,resolvedName:String?=null):PlayedRoot=mutex.withLock{

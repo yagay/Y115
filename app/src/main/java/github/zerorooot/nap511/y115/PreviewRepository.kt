@@ -500,7 +500,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }else store.categoryUpdate(current,categoryTarget,true,current.magnetName,null)
         // A directory move preserves descendant IDs. Refresh the epoch after our own mutation.
         val classifiedEpoch=MagnetIndex.epoch()
-        val selected=result.files.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1)&&
+        if(!layout.archiveLtx){store.finishLtxArchive(current);return@withLock true}
+        val selected=result.files.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1,layout.ltxMinMb)&&
             DirectoryScope.validId(it.file.fileId)&&it.file.fileId!="0"&&it.file.pickCode.isNotBlank()}
         if(selected.isEmpty()){store.finishLtxArchive(current);return@withLock true}
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
