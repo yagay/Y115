@@ -504,6 +504,7 @@ private fun CategoryDetailPane(
                         uiState = uiState,
                         actions = actions
                     )
+                    item { github.zerorooot.nap511.y115.CloudBackupEntry() }
                     item { github.zerorooot.nap511.y115.MagnetIndexSettings() }
                 }
 
