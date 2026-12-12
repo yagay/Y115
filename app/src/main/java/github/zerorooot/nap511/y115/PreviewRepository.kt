@@ -278,6 +278,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if(owned(candidate)){
                     val recovered=candidate.copy(submitted=true,superseded=false,touched=System.currentTimeMillis(),oldCleanupKeys=cleanupKeys.filterNot{it==candidate.key})
                     store.replaceActive(recovered)
+                    store.queueLtxArchive(recovered)
                     UnifiedLog.event("magnet","redownload_pending_recovered")
                     return@withLock AutoCloudResult.Managed(recovered,false)
                 }
@@ -440,8 +441,57 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(result.first){result.second}
         val accepted=record.copy(submitted=true,superseded=false)
         if(replace)store.replaceActive(accepted)else store.put(accepted)
+        store.queueLtxArchive(accepted)
         UnifiedLog.event("magnet",if(redownload)"redownload_submitted" else "managed_download_submitted")
         return accepted
+    }
+    /** Extract qualifying videos only from newly submitted, completed, owned tasks. */
+    suspend fun archiveCompletedLtx(item:PreviewRecord,allowMove:suspend ()->Boolean={true}):Boolean=submitLock.withLock{
+        val current=store.latest(item)?:return@withLock false
+        if(!store.ltxArchivePending(current))return@withLock true
+        if(!current.submitted||!current.completedProof||current.superseded||!allowMove()||PreviewUse.busy())return@withLock false
+        val session=SessionGuard.capture(current.account)
+        val page=repo.getFiles(cid=current.cid,limit=200,fcMix=1)
+        session.requireValid()
+        val last=page.path.lastOrNull()?:return@withLock false
+        if(!page.isSuccess||last.cid!=current.cid||last.name!=current.name||
+            !DirectoryScope.matches(current.cid,page.cid,last.cid)||!current.name.startsWith("Y115-preview-"))return@withLock false
+        val root=page.path.firstOrNull{it.pid=="0"&&it.name==layout.root}?:return@withLock false
+        val temp=page.path.firstOrNull{it.pid==root.cid&&it.name==layout.temp}?:return@withLock false
+        if(last.pid!=temp.cid&&page.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return@withLock false
+        val epoch=MagnetIndex.epoch()
+        val result=scanDirectory(current.account,current.cid,last.pid,null)
+        if(result.truncated||!allowMove()||PreviewUse.busy()||epoch!=MagnetIndex.epoch())return@withLock false
+        val positive=store.index.resolvedLtx(current.account,current.hash)==true||
+            HistoryCategoryPolicy.positive(current,null,store.index.hasLtx(current.account,current.hash))||
+            result.files.any{it.path.contains("LTX",true)}
+        if(!positive){store.finishLtxArchive(current);return@withLock true}
+        val selected=result.files.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1)&&
+            DirectoryScope.validId(it.file.fileId)&&it.file.fileId!="0"&&it.file.pickCode.isNotBlank()}
+        if(selected.isEmpty()){store.finishLtxArchive(current);return@withLock true}
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+            store.index.recordScan(current.account,current.hash,current.cid,result,epoch)
+        }
+        val target=cloud.ltxArchive(current.account,layout).cid
+        for(entry in selected){
+            if(!allowMove()||PreviewUse.busy())return@withLock false
+            session.requireValid()
+            val f=entry.file
+            // Keep provenance durable even if the response is lost or the process stops.
+            check(store.index.tracked(current.account,"temp",current.hash).any{it.fileId==f.fileId&&it.pickCode==f.pickCode}){"LTX 视频关联尚未保存"}
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
+                session.requireValid()
+                val moved=repo.move(mapOf("pid" to target,"fid[0]" to f.fileId))
+                session.requireValid()
+                check(moved.state){"LTX 视频移动失败"}
+                store.index.recordMove(current.account,current.hash,current.cid,target,f.fileId,f.pickCode,"saved",false)
+                github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
+                github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
+                UnifiedLog.event("magnet","ltx_video_archived")
+            }
+        }
+        store.finishLtxArchive(current)
+        true
     }
     /** Reclassify only completed, app-owned tasks. Move the whole directory to preserve all file IDs. */
     suspend fun reconcileCompletedCategory(item:PreviewRecord,state:PreviewTaskState,scan:PreviewScan?=null,

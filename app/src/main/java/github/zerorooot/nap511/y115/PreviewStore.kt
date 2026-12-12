@@ -177,6 +177,13 @@ class PreviewStore(context: Context) {
         }
         check(editor.commit()){"手动分类保存失败"}
     }
+    fun ltxArchivePending(item:PreviewRecord)=prefs.getBoolean("ltx_archive_pending_"+item.account+"_"+item.key,false)
+    fun queueLtxArchive(item:PreviewRecord){
+        check(prefs.edit().putBoolean("ltx_archive_pending_"+item.account+"_"+item.key,true).commit())
+    }
+    fun finishLtxArchive(item:PreviewRecord){
+        check(prefs.edit().remove("ltx_archive_pending_"+item.account+"_"+item.key).commit())
+    }
     fun categoryScanStamp(item:PreviewRecord):String?=prefs.getString("category_scan_"+item.account+"_"+item.key,null)
     fun rememberCategoryScan(item:PreviewRecord,stamp:String){prefs.edit().putString("category_scan_"+item.account+"_"+item.key,stamp).apply()}
     fun autoCategoryRepair(account:String)=prefs.getBoolean("category_repair_auto_$account",false)

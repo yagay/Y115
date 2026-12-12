@@ -27,7 +27,8 @@ class TempCategoryWorker @AssistedInject constructor(
         val store=PreviewStore(applicationContext)
         val records=store.records(account)
         val hasCleanup=records.any{!it.superseded&&it.oldCleanupKeys.orEmpty().isNotEmpty()}
-        if(!hasCleanup)return Result.success()
+        val pending=records.filter{!it.superseded&&it.completedProof&&store.ltxArchivePending(it)}
+        if(!hasCleanup&&pending.isEmpty())return Result.success()
         suspend fun safe():Boolean{
             val current=settings.settingUiStateFlow.value
             return current.uid==account&&UserSessionManager.uid==account&&current.cloudLayout()==state.cloudLayout()&&
@@ -36,7 +37,13 @@ class TempCategoryWorker @AssistedInject constructor(
         if(!safe())return if(runAttemptCount<3)Result.retry()else Result.success()
         return try{withContext(DirectoryBudget(24)){
             val service=PreviewRepository(repo,store).apply{layout=state.cloudLayout()}
+            var remaining=false
+            for(record in pending.take(3)){
+                if(!safe()){remaining=true;break}
+                if(!service.archiveCompletedLtx(record,allowMove={safe()}))remaining=true
+            }
             if(hasCleanup)service.cleanupReplacedForAccount(account,allowDelete={safe()})
+            if((remaining||pending.size>3)&&runAttemptCount<3)return@withContext Result.retry()
             Result.success()
         }}catch(e:CancellationException){throw e}
         catch(e:Exception){UnifiedLog.event("magnet","temp_category_worker_failed",error=e);if(DirectoryRequestGuard.stop(e))Result.success() else if(runAttemptCount<3)Result.retry()else Result.success()}

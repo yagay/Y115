@@ -238,7 +238,7 @@ class MagnetParseWorker @AssistedInject constructor(
         // Completion is historical proof, not proof that files still exist.
         val current=store.latest(record)?:record
         if(current.completedProof){
-            if(current.oldCleanupKeys.orEmpty().isNotEmpty())TempCategoryWorker.schedule(applicationContext,immediate=true)
+            if(current.oldCleanupKeys.orEmpty().isNotEmpty()||store.ltxArchivePending(current))TempCategoryWorker.schedule(applicationContext,immediate=true)
             return item.copy(state=MagnetQueueState.MANAGED,recordCid=current.cid,
             cloudTasks=null,stage=MagnetTaskStage.CLOUD_READY,detail="云下载已完成 · 点击查看文件",completionKnown=true,progressPercent=null)
             .named(storedName=current.magnetName)
@@ -251,7 +251,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 settings.settingUiStateFlow.value.let{it.uid==current.account&&it.cloudLayout()==service.layout}&&
                     !TransferGuard.active(applicationContext,current.account)&&!DirectoryRequestGuard.blocked()&&!PreviewUse.busy()
             })}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet","targeted_category_failed",error=e)}
-            if(current.oldCleanupKeys.orEmpty().isNotEmpty())TempCategoryWorker.schedule(applicationContext,immediate=true)
+            if(current.oldCleanupKeys.orEmpty().isNotEmpty()||store.ltxArchivePending(current))TempCategoryWorker.schedule(applicationContext,immediate=true)
             if(state.task.fileId!=current.cid&&MagnetRoutePolicy.readableTask(true,state.task.status,state.task.fileId))
                 return cloud(item,listOf(state),service)
             return item.copy(state=MagnetQueueState.MANAGED,recordCid=current.cid,cloudTasks=null,
