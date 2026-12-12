@@ -13,6 +13,9 @@ data class FileFilterState(val type:Int=0,val minimum:Int=0,val maximum:Int=0,va
     // Size-limited queries prioritize small files, without changing display sorting.
     val preferSmallFiles get()=type!=7&&minimum==0&&maximum>0
     val sizeBounded get()=valid&&type!=7&&(minimum>0||maximum>0)
+    val minimumBytes:Long? get()=minimum.takeIf{it>0}?.let{it*1048576L}
+    val maximumBytes:Long? get()=maximum.takeIf{it>0}?.let{it*1048576L}
+    val serverFileType:Int? get()=type.takeIf{it in 1..6}?:if(recursive)99 else null
     /** Maximum (including two-sided ranges): ascending. Minimum only: descending. */
     val sizeQueryAscending:Boolean? get()=if(sizeBounded)maximum>0 else null
     fun label()=listOfNotNull(FileFilterPolicy.name(type).takeIf{type!=0},

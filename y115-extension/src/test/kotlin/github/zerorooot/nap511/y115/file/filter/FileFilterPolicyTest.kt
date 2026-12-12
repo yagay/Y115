@@ -72,4 +72,14 @@ class FileFilterPolicyTest{
         // Cross-page inversion must not trigger a stop.
         assertFalse(SizeBoundaryPolicy.evaluate(max,true,mib(10,200,100,400)).reached)
     }
+    @Test fun nativeRangeParametersUseLongBytesAndCorrectScope(){
+        val max=FileFilterState(maximum=300,recursive=true)
+        assertNull(max.minimumBytes)
+        assertEquals(314572800L,max.maximumBytes)
+        assertEquals(99,max.serverFileType)
+        assertNull(FileFilterState(maximum=300).serverFileType)
+        assertEquals(4,FileFilterState(type=4,maximum=300,recursive=true).serverFileType)
+        assertEquals(5368709120L,FileFilterState(minimum=5120).minimumBytes)
+        assertNull(FileFilterState(minimum=5120).maximumBytes)
+    }
 }

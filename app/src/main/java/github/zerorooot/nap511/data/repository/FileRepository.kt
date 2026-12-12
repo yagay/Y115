@@ -115,6 +115,10 @@ interface FileRepository {
     suspend fun recursiveFiles(cid:String,type:Int?,order:String,asc:Int,offset:Int,limit:Int,fcMix:Int):FilesBean =
         throw UnsupportedOperationException("当前接口不支持递归文件筛选")
 
+    suspend fun sizeFilteredFiles(cid:String,type:Int?,recursive:Boolean,order:String,asc:Int,offset:Int,limit:Int,
+        minSize:Long?,maxSize:Long?):FilesBean =
+        throw UnsupportedOperationException("当前接口不支持服务端大小筛选")
+
     suspend fun starFile(
         offset: Int,
         order: OrderBean,

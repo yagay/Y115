@@ -319,6 +319,25 @@ class DefaultFileRepository @Inject constructor(
         return response
     }
 
+    override suspend fun sizeFilteredFiles(cid:String,type:Int?,recursive:Boolean,order:String,asc:Int,offset:Int,limit:Int,
+        minSize:Long?,maxSize:Long?):FilesBean{
+        require(type==null||type in 1..6||type==99)
+        require(minSize==null||minSize>0)
+        require(maxSize==null||maxSize>0)
+        require(minSize==null||maxSize==null||minSize<=maxSize)
+        require(github.zerorooot.nap511.y115.DirectoryScope.validId(cid))
+        val session=github.zerorooot.nap511.y115.SessionGuard.capture(UserSessionManager.uid)
+        val result=github.zerorooot.nap511.y115.DirectoryRequestGuard.read(
+            listOf("size-filter",UserSessionManager.uid,UserSessionManager.revision.value,cid,type,recursive,order,asc,offset,limit,minSize,maxSize)){
+            fileApi.sizeFilteredFiles(cid,type,if(recursive)0 else 1,order,asc,offset,limit,minSize,maxSize)
+        }
+        session.requireValid()
+        check(result.isSuccess&&github.zerorooot.nap511.y115.DirectoryScope.matches(cid,result.cid,result.path.lastOrNull()?.cid)){
+            "大小筛选返回异常或目录范围无法核实"
+        }
+        return result
+    }
+
     override suspend fun starFile(
         offset: Int,
         order: OrderBean,
