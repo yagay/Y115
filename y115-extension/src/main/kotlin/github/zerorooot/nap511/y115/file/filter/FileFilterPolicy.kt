@@ -7,6 +7,9 @@ import java.util.Locale
 data class FileFilterState(val type:Int=0,val minimum:Int=0,val maximum:Int=0){
     val valid get()=type in 0..7&&FolderSizeFilter.valid(minimum,maximum)&&(type!=7||minimum==0&&maximum==0)
     val active get()=type!=0||minimum>0||maximum>0
+    // Folders remain navigable when file filters are active, but bulk operations
+    // must only select matching files (except explicit folder-only mode).
+    val filesOnlySelection get()=type in 1..6||minimum>0||maximum>0
     fun label()=listOfNotNull(FileFilterPolicy.name(type).takeIf{type!=0},
         FolderSizeFilter.label(minimum,maximum).takeIf{minimum>0||maximum>0}).joinToString(" · ").ifBlank{"不限"}
 }
@@ -22,7 +25,7 @@ object FileFilterPolicy{
     private val archives="rar tar gz 7z zip part jar bz2 xz tgz zst".split(" ").toSet()
     fun matches(state:FileFilterState,folder:Boolean,name:String,ico:String,video:Boolean,bytes:String):Boolean{
         if(!state.valid)return false
-        if(folder)return state.type==0||state.type==7
+        if(folder)return true
         if(state.type==7)return false
         val ext=ico.ifBlank{name.substringAfterLast('.', "")}.lowercase(Locale.ROOT)
         val fileExt=name.substringAfterLast('.', "").lowercase(Locale.ROOT)

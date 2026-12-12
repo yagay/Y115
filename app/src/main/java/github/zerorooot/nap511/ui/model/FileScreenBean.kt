@@ -168,9 +168,9 @@ data class FileContentUiState(
         get()=if(!filterActive)fileBeanList else fileBeanList.filter{
             FileFilterPolicy.matches(fileFilter,it.isFolder,it.name,it.icoString,it.isVideo==1,it.size)
         }
-    // Size-only filters retain directory navigation, but never implicitly bulk-select folders.
+    // Retain subfolders for navigation, not as implicit targets of file-only filters.
     val bulkSelectableFiles:List<FileBean>
-        get()=visibleFileBeanList.filter{!sizeFilterActive||!it.isFolder}
+        get()=visibleFileBeanList.filter{!fileFilter.filesOnlySelection||!it.isFolder}
     val isAllSelected: Boolean
         get() = bulkSelectableFiles.let{it.isNotEmpty()&&it.all{file->file.uniqueId in selectedFileIds}}
 }

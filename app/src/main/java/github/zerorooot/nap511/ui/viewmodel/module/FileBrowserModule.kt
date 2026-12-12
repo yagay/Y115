@@ -971,7 +971,7 @@ class FileBrowserModule(
             val firstSelectedIndex = visible.indexOfFirst { it.uniqueId in selectedFileIds }
             if (firstSelectedIndex == -1) return@updateContentState this
 
-            val newlySelected = visible.take(firstSelectedIndex + 1).filter{!sizeFilterActive||!it.isFolder}.map { it.uniqueId }
+            val newlySelected = visible.take(firstSelectedIndex + 1).filter{!fileFilter.filesOnlySelection||!it.isFolder}.map { it.uniqueId }
             val newSelectedIds = selectedFileIds + newlySelected
             copy(
                 selectedFileIds = newSelectedIds,
@@ -986,7 +986,7 @@ class FileBrowserModule(
             val firstSelectedIndex = visible.indexOfFirst { it.uniqueId in selectedFileIds }
             if (firstSelectedIndex == -1) return@updateContentState this
 
-            val newlySelected = visible.drop(firstSelectedIndex).filter{!sizeFilterActive||!it.isFolder}.map { it.uniqueId }
+            val newlySelected = visible.drop(firstSelectedIndex).filter{!fileFilter.filesOnlySelection||!it.isFolder}.map { it.uniqueId }
             val newSelectedIds = selectedFileIds + newlySelected
             copy(
                 selectedFileIds = newSelectedIds,

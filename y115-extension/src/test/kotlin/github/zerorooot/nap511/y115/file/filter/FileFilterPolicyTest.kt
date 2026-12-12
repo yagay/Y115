@@ -5,7 +5,14 @@ class FileFilterPolicyTest{
     @Test fun folderAndFileTypes(){
         assertTrue(FileFilterPolicy.matches(FileFilterState(7),true,"folder","",false,"0"))
         assertFalse(FileFilterPolicy.matches(FileFilterState(7),false,"a.mp4","mp4",true,"123"))
-        assertFalse(FileFilterPolicy.matches(FileFilterState(4),true,"folder","",false,"0"))
+        for(type in 0..7){
+            assertTrue(FileFilterPolicy.matches(FileFilterState(type),true,"folder","",false,"0"))
+            assertEquals(type in 1..6,FileFilterState(type).filesOnlySelection)
+        }
+        assertTrue(FileFilterPolicy.matches(FileFilterState(4,100,500),true,"folder","",false,"0"))
+        assertTrue(FileFilterState(4,100,500).filesOnlySelection)
+        assertTrue(FileFilterState(minimum=100).filesOnlySelection)
+        assertFalse(FileFilterState(7).filesOnlySelection)
         assertTrue(FileFilterPolicy.matches(FileFilterState(4,100,500),false,"a.mkv","",false,"104857600"))
         assertFalse(FileFilterPolicy.matches(FileFilterState(4,100,500),false,"a.mkv","",false,"104857599"))
         assertTrue(FileFilterPolicy.matches(FileFilterState(minimum=100),true,"folder","",false,"0"))

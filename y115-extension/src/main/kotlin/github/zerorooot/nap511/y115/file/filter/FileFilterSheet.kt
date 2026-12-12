@@ -85,7 +85,7 @@ fun FileFilterSheet(account:String,initial:FileFilterState,onDismiss:()->Unit,on
                         }
                     }
                 }
-                Text("筛选当前目录或搜索结果；数量仅代表已加载的匹配项目。大小以 1024 MB = 1 GB 换算。",style=MaterialTheme.typography.bodySmall)
+                Text("筛选只限制文件，子文件夹始终保留以便继续浏览；仅文件夹模式隐藏普通文件。匹配数量不包含仅供导航的目录。大小以 1024 MB = 1 GB 换算。",style=MaterialTheme.typography.bodySmall)
             }
             Button(enabled=value?.valid==true,onClick={value?.let{prefs.saveFilter(it);onApply(it)}},modifier=Modifier.fillMaxWidth().padding(vertical=12.dp)){Text("应用筛选")}
         }

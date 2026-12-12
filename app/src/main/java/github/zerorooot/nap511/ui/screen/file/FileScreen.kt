@@ -298,7 +298,7 @@ fun FileScreen(
             if(before.source!=initial.source||before.fileFilter!=initial.fileFilter||
                 before.isLongClickState||before.isCutState||before.isRefreshing||before.isLoadingFolder||
                 before.totalCount<=before.fileBeanList.size||
-                before.visibleFileBeanList.any{!before.sizeFilterActive||!it.isFolder})return@LaunchedEffect
+                before.bulkSelectableFiles.isNotEmpty())return@LaunchedEffect
             fileViewModel.loadMoreFiles().join()
             val after=fileViewModel.contentState.value
             if(after.fileBeanList.size<=before.fileBeanList.size)return@LaunchedEffect
@@ -938,7 +938,7 @@ fun FileScreen(
                         modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=5.dp))
                 }
                 github.zerorooot.nap511.y115.ActiveFileFilterBar(
-                    state=contentState.fileFilter,count=fileBeanList.count{!contentState.sizeFilterActive||!it.isFolder},
+                    state=contentState.fileFilter,count=contentState.bulkSelectableFiles.size,
                     hasMore=contentState.totalCount>contentState.fileBeanList.size,
                     enabled=!contentState.isLongClickState&&!contentState.isCutState,
                     loading=refreshing,onEdit=fileViewModel::openFileFilterDialog,
