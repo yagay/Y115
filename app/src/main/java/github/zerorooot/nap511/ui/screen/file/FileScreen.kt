@@ -118,6 +118,7 @@ fun FileScreen(
         else -> FabPosition.End
     }
     var pendingStateScrollToIndex by remember { mutableIntStateOf(-1) }
+    var manualFilterPageBusy by remember{mutableStateOf(false)}
     val contentState by fileViewModel.contentState.collectAsStateWithLifecycle()
     val filterQueryActive by fileViewModel.filterQueryActive.collectAsStateWithLifecycle()
     val scanPaused by fileViewModel.scanPaused.collectAsStateWithLifecycle()
@@ -303,7 +304,7 @@ fun FileScreen(
             if(before.source!=initial.source||before.fileFilter!=initial.fileFilter||
                 before.isLongClickState||before.isCutState||before.isRefreshing||before.isLoadingFolder||
                 before.totalCount<=before.fileBeanList.size||
-                before.bulkSelectableFiles.isNotEmpty())return@LaunchedEffect
+                before.bulkSelectableFiles.isNotEmpty()||before.filterPageProgress?.duplicatePage==true)return@LaunchedEffect
             if(fileViewModel.scanPaused.value)return@LaunchedEffect
             fileViewModel.loadMoreFiles(automatic=true).join()
             val after=fileViewModel.contentState.value
@@ -956,7 +957,34 @@ fun FileScreen(
                     enabled=!contentState.isLongClickState&&!contentState.isCutState,
                     loading=refreshing,onEdit=fileViewModel::openFileFilterDialog,
                     onChange={github.zerorooot.nap511.y115.FileFilterPreferences(context,settingUiState.uid).saveFilter(it);fileViewModel.setFileFilters(it);pendingStateScrollToIndex=0},
-                    onLoadMore={fileViewModel.loadMoreFiles()},onStop=fileViewModel::stopFileScan,
+                    onLoadMore={
+                        if(!manualFilterPageBusy&&!fileViewModel.contentState.value.isRefreshing){
+                            manualFilterPageBusy=true
+                            scope.launch{
+                                try{
+                                    val before=fileViewModel.contentState.value
+                                    val account=fileViewModel.settingUiStateFlow.value.uid
+                                    val oldIds=before.bulkSelectableFiles.map{it.uniqueId}
+                                    val job=fileViewModel.loadMoreFiles()
+                                    job.join()
+                                    val after=fileViewModel.contentState.value
+                                    if(!job.isCancelled&&fileViewModel.settingUiStateFlow.value.uid==account&&
+                                        after.source.paginationKey==before.source.paginationKey&&after.fileFilter==before.fileFilter&&
+                                        after.currentCid==before.currentCid&&after.filterPageProgress?.duplicatePage!=true){
+                                        val index=github.zerorooot.nap511.y115.FilterPagePolicy.firstNewIndex(
+                                            after.visibleFileBeanList.map{it.uniqueId},oldIds,after.bulkSelectableFiles.map{it.uniqueId})
+                                        if(index>=0){
+                                            pendingStateScrollToIndex=index
+                                            github.zerorooot.nap511.y115.UnifiedLog.event("file_filter","page_ui_anchor_index",code=index)
+                                        }
+                                    }
+                                }finally{manualFilterPageBusy=false}
+                            }
+                        }
+                    },onStop=fileViewModel::stopFileScan,
+                    progress=contentState.filterPageProgress,
+                    loadedRows=contentState.fileBeanList.size,
+                    onRestart={refresh()},
                     paused=scanPaused,showScope=contentState.source is FileListSource.Search,
                     sizeOrderUnverified=(contentState.source as? FileListSource.Filter)?.let{it.sizeWindow!=null&&!it.sizeOrderVerified}==true
                 )

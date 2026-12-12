@@ -21,6 +21,7 @@ import github.zerorooot.nap511.platform.AppStringProvider
 import github.zerorooot.nap511.ui.components.common.AppBarAction
 import github.zerorooot.nap511.y115.FileFilterState
 import github.zerorooot.nap511.y115.FileFilterPolicy
+import github.zerorooot.nap511.y115.FilterPageProgress
 
 /**
  * 列表数据源模型：定义当前文件列表展示的数据来源及上下文
@@ -160,6 +161,7 @@ data class FileContentUiState(
     val maximumFileMiB:Int=0,
     val localFilterType:Int=0,
     val includeSubfolders:Boolean=false,
+    val filterPageProgress:FilterPageProgress?=null,
 ) {
     // 兼容现有引用点
     val isQueryState: Boolean

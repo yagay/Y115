@@ -55,7 +55,14 @@ class FileUiStateHolder(stringProvider: AppStringProvider) {
      */
     fun updateContentState(reducer: FileContentUiState.() -> FileContentUiState) {
         _contentState.update { old ->
-            val new = old.reducer()
+            val updated = old.reducer()
+            // Page feedback is scoped to the same query and list, not to a previous folder
+            // or a filter which was cleared/replaced. Explicit page commits supply a new value.
+            val new=if(updated.filterPageProgress===old.filterPageProgress&&old.filterPageProgress!=null&&
+                (updated.source.paginationKey!=old.source.paginationKey||updated.fileFilter!=old.fileFilter||
+                    updated.fileBeanList!==old.fileBeanList&&
+                    updated.fileBeanList.map{it.uniqueId}.toSet()!=old.fileBeanList.map{it.uniqueId}.toSet()))
+                updated.copy(filterPageProgress=null) else updated
             when {
                 new.localOrder !== old.localOrder -> new
                 old.localOrder == null -> new

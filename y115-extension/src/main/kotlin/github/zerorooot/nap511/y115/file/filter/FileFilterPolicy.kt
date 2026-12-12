@@ -78,3 +78,19 @@ object SizeBoundaryPolicy{
         return SizeBoundaryDecision(true,reached)
     }
 }
+
+
+/** Display progress is separate from the physical pagination cursor and the server's count. */
+data class FilterPageProgress(val scanned:Int,val newMatches:Int?=null,val duplicatePage:Boolean=false)
+object FilterPagePolicy {
+    fun newIds(previous:Collection<String>,incoming:Collection<String>):Set<String>{
+        val seen=previous.toHashSet()
+        return incoming.filter{it.isNotBlank()&&it !in seen}.toSet()
+    }
+    fun repeated(previous:Collection<String>,incoming:Collection<String>):Boolean =
+        incoming.isNotEmpty()&&newIds(previous,incoming).isEmpty()
+    fun firstNewIndex(visible:List<String>,previous:Collection<String>,eligible:Collection<String>):Int{
+        val added=newIds(previous,eligible)
+        return visible.indexOfFirst{it in added}
+    }
+}

@@ -29,6 +29,9 @@ import github.zerorooot.nap511.util.onFailureToastAndLog
 import github.zerorooot.nap511.y115.RecursiveFolderCursor
 import github.zerorooot.nap511.y115.FileFilterState
 import github.zerorooot.nap511.y115.FileFilterPolicy
+import github.zerorooot.nap511.y115.FilterPagePolicy
+import github.zerorooot.nap511.y115.FilterPageProgress
+import github.zerorooot.nap511.y115.UnifiedLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -462,6 +465,7 @@ class FileBrowserModule(
         val state = stateHolder.currentContentState
         val source = state.source
         val paginationKey = source.paginationKey
+        if(state.filterPageProgress?.duplicatePage==true)return
 
         // 多选模式、当前数据源正在加载或正处于下拉刷新中，均不触发
         if (state.isLongClickState || state.isRefreshing || !pagingStateStore.tryAcquireFetch(
@@ -477,7 +481,11 @@ class FileBrowserModule(
                 val cursor=folderCursor?.takeIf{it.first==source}?.second?:return
                 val items=cursor.next(fileRepository)
                 stateHolder.updateContentState{
-                    if(this.source!=source)this else copy(fileBeanList=items,totalCount=items.size+if(cursor.complete)0 else 1)
+                    if(this.source!=source)this else {
+                        val next=copy(fileBeanList=items,totalCount=items.size+if(cursor.complete)0 else 1)
+                        val added=FilterPagePolicy.newIds(state.bulkSelectableFiles.map{it.uniqueId},next.bulkSelectableFiles.map{it.uniqueId}).size
+                        next.copy(filterPageProgress=FilterPageProgress(items.size,added))
+                    }
                 }
             }catch(e:CancellationException){throw e}
             catch(e:Exception){toastProvider.showToast(e.message?:"子文件夹扫描失败，可继续加载")}
@@ -533,6 +541,8 @@ class FileBrowserModule(
         // 记录请求发起时的上下文版本，用于并发校验防串位（分页网络请求严格采用服务端排序）
         val currentRequestSource = source
         val currentRequestOrder = serverOrderBean
+        val requestAccount=UserSessionManager.uid
+        val requestRevision=UserSessionManager.revision.value
         // 读取首屏已缓存的该目录 fcMix ,防止在 FileOrderDialog 设置了fcmix,但不生效
         val currentFcMix = stateHolder.currentContentState.fcMix
 
@@ -566,35 +576,57 @@ class FileBrowserModule(
                 fcMix = currentFcMix
             )
 
-            // 推进记录服务端物理窗口游标，消灭因去重产生的游标倒退漂移。
-            // Folder 的游标由 coordinator 在 append 时写回缓存（唯一权威），此处不再写物理副本；
-            // non-Folder 仍由 PagingStateStore 维护。
-            if (source !is FileListSource.Folder) {
-                pagingStateStore.setOffset(paginationKey, result.nextPhysicalOffset)
+            // Cursor and UI are committed together, only if the originating stream is still active.
+            val latest=stateHolder.currentContentState
+            if(UserSessionManager.uid!=requestAccount||UserSessionManager.revision.value!=requestRevision||
+                latest.source!=currentRequestSource||latest.fileFilter!=state.fileFilter||
+                serverOrderBean!=currentRequestOrder||!currentCoroutineContext().isActive){
+                UnifiedLog.event("file_filter","page_discarded_stale")
+                return
             }
-
-            // 【并发竞争保护】：仅在当前屏幕仍停留在发起请求的模式与上下文时才更新 UI
-            if (
-                stateHolder.currentContentState.source == currentRequestSource &&
-                serverOrderBean == currentRequestOrder
-            ) {
-                // 分页追加后列表顺序由服务端数据集决定，本地序失效由 updateContentState 守卫自动判定
-                stateHolder.updateContentState {
-                    copy(
-                        source=if(currentRequestSource is FileListSource.Filter&&result.sizeOrderVerified!=null)
-                            currentRequestSource.copy(sizeOrderVerified=result.sizeOrderVerified) else source,
-                        fileBeanList = result.combinedList,
-                        totalCount = result.latestTotalCount
-                    )
+            val oldIds=currentList.map{it.uniqueId}
+            val incomingIds=result.rawNewItems.map{it.uniqueId}
+            val addedIds=FilterPagePolicy.newIds(oldIds,result.combinedList.map{it.uniqueId})
+            if(state.filterActive&&source !is FileListSource.Folder&&FilterPagePolicy.repeated(oldIds,incomingIds)){
+                // A nonempty fully repeated page is not evidence that the stream is exhausted.
+                // Preserve the last verified cursor; block retries until an explicit restart.
+                stateHolder.updateContentState{
+                    copy(filterPageProgress=FilterPageProgress(currentPhysicalOffset,0,true))
+                }
+                UnifiedLog.event("file_filter","page_duplicate_blocked",code=currentPhysicalOffset)
+                toastProvider.showToast("115重复返回已加载文件，请重新查询")
+                return
+            }
+            if(source !is FileListSource.Folder){
+                pagingStateStore.setOffset(paginationKey,result.nextPhysicalOffset)
+            }
+            val oldMatchingIds=state.bulkSelectableFiles.map{it.uniqueId}
+            stateHolder.updateContentState{
+                val next=copy(
+                    source=if(currentRequestSource is FileListSource.Filter&&result.sizeOrderVerified!=null)
+                        currentRequestSource.copy(sizeOrderVerified=result.sizeOrderVerified) else source,
+                    fileBeanList=result.combinedList,totalCount=result.latestTotalCount
+                )
+                if(!state.filterActive)next else{
+                    val newMatches=FilterPagePolicy.newIds(oldMatchingIds,next.bulkSelectableFiles.map{it.uniqueId}).size
+                    next.copy(filterPageProgress=FilterPageProgress(result.nextPhysicalOffset,newMatches))
                 }
             }
-
-            // 【第二级：完备性状态闭环】
-            if (result.isComplete) {
+            if(state.filterActive){
+                val committed=stateHolder.currentContentState
+                val progress=committed.filterPageProgress
+                UnifiedLog.event("file_filter","page_request_offset",code=currentPhysicalOffset)
+                UnifiedLog.event("file_filter","page_received",code=result.rawNewItems.size)
+                UnifiedLog.event("file_filter","page_new_unique",code=addedIds.size)
+                UnifiedLog.event("file_filter","page_new_matched",code=progress?.newMatches?:0)
+                UnifiedLog.event("file_filter","page_visible_total",code=committed.bulkSelectableFiles.size)
+                UnifiedLog.event("file_filter","page_committed_offset",code=result.nextPhysicalOffset)
+                if(progress?.newMatches==0)toastProvider.showToast(
+                    if(result.isComplete)"本次没有新增匹配文件，已读取完毕" else "本页没有新增匹配文件")
+            }
+            if(result.isComplete){
                 pagingStateStore.markComplete(paginationKey)
-                if (result.combinedList.size > limit) {
-                    toastProvider.showToast("加载完毕")
-                }
+                if(!state.filterActive&&result.combinedList.size>limit)toastProvider.showToast("加载完毕")
             }
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
@@ -697,6 +729,7 @@ class FileBrowserModule(
     }
 
     suspend fun refresh(forceCache: Boolean = false) {
+        stateHolder.updateContentState{copy(filterPageProgress=null)}
         when (val s = stateHolder.currentContentState.source) {
             is FileListSource.Folder -> refresh(
                 stateHolder.currentContentState.currentCid,
@@ -713,7 +746,9 @@ class FileBrowserModule(
                 clearSelection()
                 pagingStateStore.reset(s.paginationKey)
                 // 携带 s.order 和 s.fcMix 刷新，确保用户调整后的过滤排序在下拉刷新时不丢失
-                filterFile(type = s.filterType, name = s.name, order = s.order, fcMix = s.fcMix,recursive=s.recursive)
+                filterFile(type=s.filterType,name=s.name,order=s.order,fcMix=stateHolder.currentContentState.fcMix,
+                    minimumMiB=s.sizeWindow?.minimum?:stateHolder.currentContentState.minimumFileMiB,
+                    maximumMiB=s.sizeWindow?.maximum?:stateHolder.currentContentState.maximumFileMiB,recursive=s.recursive)
             }
 
             is FileListSource.Star -> {
@@ -934,9 +969,11 @@ class FileBrowserModule(
             val cursor=if(filter.type==7)RecursiveFolderCursor(cid,account)else null
             val rows:List<FileBean>
             val count:Int
+            val scanned:Int
             if(cursor!=null){
                 rows=cursor.next(fileRepository)
                 count=rows.size+if(cursor.complete)0 else 1
+                scanned=rows.size
             }else{
                 val limit=UserSessionManager.requestLimitCount
                 val page=if(filter.sizeBounded)github.zerorooot.nap511.y115.SizeFilterQuery.read(fileRepository,target,0,limit)
@@ -948,7 +985,8 @@ class FileBrowserModule(
                 val complete=decision?.reached==true||page.fileBeanList.isEmpty()||
                     (page.count>0&&page.count<=page.fileBeanList.size)||(page.count<=0&&page.fileBeanList.size<limit)
                 count=if(complete)rows.size else maxOf(page.count,rows.size+1)
-                pagingStateStore.setOffset(target.paginationKey,page.fileBeanList.size)
+                scanned=page.fileBeanList.size
+                pagingStateStore.setOffset(target.paginationKey,scanned)
                 if(complete)pagingStateStore.markComplete(target.paginationKey)
             }
             session.requireValid()
@@ -957,7 +995,7 @@ class FileBrowserModule(
             stateHolder.updateContentState{
                 copy(source=finalSource,includeSubfolders=filter.recursive,localFilterType=filter.type,minimumFileMiB=filter.minimum,maximumFileMiB=filter.maximum,
                     fileBeanList=rows,totalCount=count,selectedFileIds=emptySet(),isLongClickState=false,fcMix=fcMix,
-                    appBarTitle=target.appName)
+                    appBarTitle=target.appName,filterPageProgress=FilterPageProgress(scanned))
             }
         }catch(e:CancellationException){throw e}
         catch(e:Exception){toastProvider.showToast(e.message?:"递归筛选失败")}

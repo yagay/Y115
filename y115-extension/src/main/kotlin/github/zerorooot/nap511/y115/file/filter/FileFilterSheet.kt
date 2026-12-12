@@ -144,7 +144,8 @@ fun FileKeywordSearchDialog(account:String,initialKeyword:String,initialFilter:F
 @Composable
 fun ActiveFileFilterBar(state:FileFilterState,count:Int,hasMore:Boolean,enabled:Boolean,loading:Boolean,
     onEdit:()->Unit,onChange:(FileFilterState)->Unit,onLoadMore:()->Unit,onStop:()->Unit={},
-    paused:Boolean=false,showScope:Boolean=false,sizeOrderUnverified:Boolean=false){
+    paused:Boolean=false,showScope:Boolean=false,sizeOrderUnverified:Boolean=false,
+    progress:FilterPageProgress?=null,loadedRows:Int=0,onRestart:()->Unit=onEdit){
     if(!state.active&&!showScope)return
     Column(Modifier.fillMaxWidth().padding(horizontal=12.dp)){
         FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -159,11 +160,19 @@ fun ActiveFileFilterBar(state:FileFilterState,count:Int,hasMore:Boolean,enabled:
             TextButton(enabled=enabled,onClick={onChange(FileFilterState())}){Text("全部清除")}
         }
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("已加载匹配 $count 项"+if(hasMore)" · 尚未扫描完毕" else "",modifier=Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
+            Column(Modifier.weight(1f)){
+                Text("已匹配 $count 项 · 已读取 ${progress?.scanned?:loadedRows} 项",style=MaterialTheme.typography.labelMedium)
+                progress?.newMatches?.let{Text("本次新增 $it 项",style=MaterialTheme.typography.bodySmall)}
+                if(hasMore&&progress?.duplicatePage!=true)Text("尚未扫描完毕",style=MaterialTheme.typography.bodySmall)
+            }
             if(loading)TextButton(onClick=onStop){Text("停止")}
+            else if(progress?.duplicatePage==true)TextButton(enabled=enabled,onClick=onRestart){Text("重新查询")}
             else if(hasMore)TextButton(enabled=enabled,onClick=onLoadMore){Text(if(paused||count==0)"继续扫描" else "加载更多")}
         }
-        if(!loading&&sizeOrderUnverified&&hasMore&&count==0){
+        if(!loading&&progress?.duplicatePage==true){
+            Text("115重复返回已加载的文件，已停止分页以避免重复请求。当前结果保留；可手动重新查询。",
+                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }else if(!loading&&sizeOrderUnverified&&hasMore&&count==0){
             Text("115返回的大小排序未核实；已读取部分数据，不能确认没有符合条件的文件。可手动继续扫描。",
                 style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -82,4 +82,13 @@ class FileFilterPolicyTest{
         assertEquals(5368709120L,FileFilterState(minimum=5120).minimumBytes)
         assertNull(FileFilterState(minimum=5120).maximumBytes)
     }
+    @Test fun paginationDeltaUsesIdentityNotRawResponseCount(){
+        assertEquals(setOf("c","d"),FilterPagePolicy.newIds(listOf("a","b"),listOf("b","c","c","d","")))
+        assertTrue(FilterPagePolicy.repeated(listOf("a","b"),listOf("b","a","b")))
+        assertFalse(FilterPagePolicy.repeated(listOf("a"),listOf("a","b")))
+        assertFalse(FilterPagePolicy.repeated(listOf("a"),emptyList()))
+        assertEquals(1,FilterPagePolicy.firstNewIndex(listOf("a","d","c","b"),listOf("a","b"),listOf("a","b","c","d")))
+        assertEquals(-1,FilterPagePolicy.firstNewIndex(listOf("a","b"),listOf("a","b"),listOf("a","b")))
+        assertEquals(-1,FilterPagePolicy.firstNewIndex(listOf("a","folder"),listOf("a"),listOf("a")))
+    }
 }
