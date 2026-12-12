@@ -120,12 +120,13 @@ class MagnetFloatService:Service(){
     }
     private fun render(){
         if(account.isBlank()||UserSessionManager.uid!=account){stopSelf();return}
-        val total=queue.count(account)
+        val categoryJobs=CategoryJobs(this).list(account).filter{it.active}
+        val total=queue.count(account)+categoryJobs.size
         if(total==0){stopSelf();return}
         val items=queue.activeItems(account)
         if(!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return}
-        val pending=items.count{it.active}
-        val progress=progressLabel(items)
+        val pending=items.count{it.active}+categoryJobs.size
+        val progress=categoryJobs.firstOrNull()?.let{"分类 "+it.results.size+"/"+it.folders.size}?:progressLabel(items)
         val notificationText="$total:$pending:$progress"
         val manager=getSystemService(NotificationManager::class.java)
         if(pending>0){
@@ -145,7 +146,7 @@ class MagnetFloatService:Service(){
         if(pending==0&&!expanded&&activityMode.value!=2){
             if(idleHide?.isActive!=true)idleHide=scope.launch{
                 delay(8000)
-                if(!expanded&&activityMode.value!=2&&queue.activeCount(account)==0){
+                if(!expanded&&activityMode.value!=2&&queue.activeCount(account)==0&&CategoryJobs(this@MagnetFloatService).list(account).none{it.active}){
                     showFallback(this@MagnetFloatService);stopSelf()
                 }
             }
@@ -366,11 +367,22 @@ class MagnetFloatService:Service(){
             setPadding(dp(8),dp(6),dp(8),dp(6))
         }
         val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
-        header.addView(label("磁力任务",16f).apply{typeface=android.graphics.Typeface.DEFAULT_BOLD},LinearLayout.LayoutParams(0,dp(36),1f))
+        header.addView(label("后台任务",16f).apply{typeface=android.graphics.Typeface.DEFAULT_BOLD},LinearLayout.LayoutParams(0,dp(36),1f))
         header.addView(smallButton("收起"){expanded=false;render()})
         root.addView(header)
         panelSummary=label("",11f).apply{setPadding(dp(6),0,dp(6),dp(4))}
         root.addView(panelSummary)
+        root.addView(smallButton("分类任务控制"){
+            val jobs=CategoryJobs(this).list(account).filterNot{it.terminal}
+            if(jobs.isNotEmpty()){
+                val labels=jobs.map{j->"分类 "+j.results.size+"/"+j.folders.size+" · "+if(j.state=="paused")"继续" else "暂停"}.toTypedArray()
+                val dialog=AlertDialog.Builder(this).setTitle("后台分类任务").setItems(labels){_,index->
+                    val j=jobs[index];CategoryJobs(this).control(account,j.id,if(j.state=="paused")"queued" else "paused");render()
+                }.setNegativeButton("关闭",null).create()
+                dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                runCatching{dialog.show()}
+            }
+        })
         // Inline, horizontally scrollable filters stay inside the panel window:
         // selecting a status cannot trigger its outside-touch dismissal.
         val filters=LinearLayout(this).apply{
@@ -555,13 +567,13 @@ class MagnetFloatService:Service(){
         fun openPanel(context:Context):Boolean{
             val account=UserSessionManager.uid
             if(account.isBlank()||PreviewUse.videoBusy()||activityMode.value!=0||
-                !hasPermission(context)||MagnetParseQueue(context).count(account)==0)return false
+                !hasPermission(context)||(MagnetParseQueue(context).count(account)==0&&CategoryJobs(context).list(account).none{it.active}))return false
             hiddenPrefs(context).edit().remove(hiddenKey(account)).apply()
             return startService(context,open=true)
         }
         fun show(context:Context){
             val account=UserSessionManager.uid
-            if(account.isBlank()||MagnetParseQueue(context).count(account)==0)return
+            if(account.isBlank()||(MagnetParseQueue(context).count(account)==0&&CategoryJobs(context).list(account).none{it.active}))return
             hiddenPrefs(context).edit().remove(hiddenKey(account)).apply()
             startService(context)
         }
