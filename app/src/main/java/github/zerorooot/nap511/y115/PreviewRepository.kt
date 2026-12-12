@@ -449,6 +449,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun archiveCompletedLtx(item:PreviewRecord,allowMove:suspend ()->Boolean={true}):Boolean=submitLock.withLock{
         val current=store.latest(item)?:return@withLock false
         if(!store.ltxArchivePending(current))return@withLock true
+        if(!layout.classifyTemp)return@withLock false
         if(!current.submitted||!current.completedProof||current.superseded||!allowMove()||PreviewUse.busy())return@withLock false
         val session=SessionGuard.capture(current.account)
         val page=repo.getFiles(cid=current.cid,limit=200,fcMix=1)
@@ -466,11 +467,44 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             HistoryCategoryPolicy.positive(current,null,store.index.hasLtx(current.account,current.hash))||
             result.files.any{it.path.contains("LTX",true)}
         if(!positive){store.finishLtxArchive(current);return@withLock true}
+        // Respect an explicit manual classification, not an earlier automatic Other classification.
+        if(store.manualCategory(current.account,current.cid,current.hash)==TempCategoryPolicy.OTHER){
+            store.finishLtxArchive(current);return@withLock true
+        }
+        store.observeLtx(current)
+        val categoryTarget=cloud.tempCategory(current.account,layout,TempCategoryPolicy.LTX).cid
+        session.requireValid()
+        if(!allowMove()||PreviewUse.busy()||epoch!=MagnetIndex.epoch())return@withLock false
+        // Classify the entire task directory first, including tasks with no large videos.
+        if(last.pid!=categoryTarget){
+            store.categoryUpdate(current,last.pid,false,current.magnetName,categoryTarget)
+            val verified=kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
+                session.requireValid()
+                val moved=repo.move(mapOf("pid" to categoryTarget,"fid[0]" to current.cid))
+                session.requireValid()
+                if(!moved.state)UnifiedLog.event("magnet","ltx_category_move_response_unconfirmed")
+                val checkPage=repo.getFiles(cid=current.cid,limit=1,fcMix=1)
+                session.requireValid()
+                val path=checkPage.path.lastOrNull()
+                val ok=checkPage.isSuccess&&path!=null&&path.cid==current.cid&&
+                    DirectoryScope.matches(current.cid,checkPage.cid,path.cid)&&path.name==current.name&&path.pid==categoryTarget
+                if(ok){
+                    store.categoryUpdate(current,categoryTarget,true,current.magnetName,null)
+                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(last.pid)
+                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(categoryTarget)
+                    UnifiedLog.event("magnet","ltx_category_moved")
+                }
+                ok
+            }
+            if(!verified)return@withLock false
+        }else store.categoryUpdate(current,categoryTarget,true,current.magnetName,null)
+        // A directory move preserves descendant IDs. Refresh the epoch after our own mutation.
+        val classifiedEpoch=MagnetIndex.epoch()
         val selected=result.files.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1)&&
             DirectoryScope.validId(it.file.fileId)&&it.file.fileId!="0"&&it.file.pickCode.isNotBlank()}
         if(selected.isEmpty()){store.finishLtxArchive(current);return@withLock true}
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
-            store.index.recordScan(current.account,current.hash,current.cid,result,epoch)
+            store.index.recordScan(current.account,current.hash,current.cid,result,classifiedEpoch)
         }
         val target=cloud.ltxArchive(current.account,layout).cid
         for(entry in selected){
@@ -498,6 +532,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         allowMove:suspend ()->Boolean={true}):PreviewRecord=submitLock.withLock{
         val current=store.latest(item)?:return@withLock item
         if(!layout.classifyTemp||current.classificationVerified||!allowMove()||PreviewUse.videoBusy())return@withLock current
+        // The pending LTX pipeline owns both folder classification and video extraction.
+        if(store.ltxArchivePending(current)&&(store.index.resolvedLtx(current.account,current.hash)==true||
+            HistoryCategoryPolicy.positive(current,state.task,store.index.hasLtx(current.account,current.hash))))return@withLock current
         val task=state.task
         if(state.type!=OfflineTaskType.CompletedList||task.status!=2||!task.infoHash.equals(current.hash,true)||
             (task.wpPathId!=current.cid&&task.fileId!=current.cid)||!current.name.startsWith("Y115-preview-"))return@withLock current

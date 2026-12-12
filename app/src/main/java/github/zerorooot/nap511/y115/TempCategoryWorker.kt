@@ -27,7 +27,7 @@ class TempCategoryWorker @AssistedInject constructor(
         val store=PreviewStore(applicationContext)
         val records=store.records(account)
         val hasCleanup=records.any{!it.superseded&&it.oldCleanupKeys.orEmpty().isNotEmpty()}
-        val pending=records.filter{!it.superseded&&it.completedProof&&store.ltxArchivePending(it)}
+        val pending=if(state.cloudLayout().classifyTemp)records.filter{!it.superseded&&it.completedProof&&store.ltxArchivePending(it)} else emptyList()
         if(!hasCleanup&&pending.isEmpty())return Result.success()
         suspend fun safe():Boolean{
             val current=settings.settingUiStateFlow.value
