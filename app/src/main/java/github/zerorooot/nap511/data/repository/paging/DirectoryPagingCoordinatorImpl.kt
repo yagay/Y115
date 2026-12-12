@@ -135,7 +135,7 @@ class DirectoryPagingCoordinatorImpl(
         val latestTotalCount = if (res.count > 0) res.count else currentTotalCount
 
         // 3. 双重完备性校验（单批次不足 limit 或已满足总条目数）
-        val isEndByBatchSize = rawNewItems.size < limit
+        val isEndByBatchSize = if(source is FileListSource.Filter&&source.recursive&&res.count>0)rawNewItems.isEmpty()||nextPhysicalOffset>=res.count else rawNewItems.size < limit
         val isEndByCount = latestTotalCount > 0 && combinedList.size >= latestTotalCount
         val isComplete = isEndByBatchSize || isEndByCount
 

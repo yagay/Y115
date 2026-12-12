@@ -909,11 +909,11 @@ class FileBrowserModule(
         if(!filter.valid)return
         val before=stateHolder.currentContentState
         val account=UserSessionManager.uid
-        val session=github.zerorooot.nap511.y115.SessionGuard.capture(account)
         val target=FileListSource.Filter(cid,filter.type,FileFilterPolicy.name(filter.type)+" · 含子文件夹",order,fcMix,stringProvider,true)
         pagingStateStore.reset(target.paginationKey)
         stateHolder.setRefreshing(true)
         try{
+            val session=github.zerorooot.nap511.y115.SessionGuard.capture(account)
             val cursor=if(filter.type==7)RecursiveFolderCursor(cid,account)else null
             val rows:List<FileBean>
             val count:Int
@@ -925,7 +925,7 @@ class FileBrowserModule(
                 rows=formatFileBeanList(page.fileBeanList).distinctBy{it.uniqueId}
                 count=page.count
                 pagingStateStore.setOffset(target.paginationKey,page.fileBeanList.size)
-                if(page.fileBeanList.isEmpty()||page.count<=page.fileBeanList.size)pagingStateStore.markComplete(target.paginationKey)
+                if(page.fileBeanList.isEmpty()||(page.count>0&&page.count<=page.fileBeanList.size))pagingStateStore.markComplete(target.paginationKey)
             }
             session.requireValid()
             if(!currentCoroutineContext().isActive||stateHolder.currentContentState.currentCid!=cid||stateHolder.currentContentState.source!=before.source)return

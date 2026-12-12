@@ -119,6 +119,8 @@ fun FileScreen(
     }
     var pendingStateScrollToIndex by remember { mutableIntStateOf(-1) }
     val contentState by fileViewModel.contentState.collectAsStateWithLifecycle()
+    val filterQueryActive by fileViewModel.filterQueryActive.collectAsStateWithLifecycle()
+    val scanPaused by fileViewModel.scanPaused.collectAsStateWithLifecycle()
     val companionReturn = github.zerorooot.nap511.y115.LocalCompanionFolderReturn.current
     val fileBeanList = remember(contentState.fileBeanList,contentState.fileFilter){contentState.visibleFileBeanList}
     val refreshing = contentState.isRefreshing
@@ -275,7 +277,7 @@ fun FileScreen(
             .distinctUntilChanged()
             .collect { isNearBottom ->
                 if (isNearBottom && !contentState.isLongClickState) {
-                    fileViewModel.loadMoreFiles()
+                    fileViewModel.loadMoreFiles(automatic=true)
                 }
             }
     }
@@ -299,7 +301,8 @@ fun FileScreen(
                 before.isLongClickState||before.isCutState||before.isRefreshing||before.isLoadingFolder||
                 before.totalCount<=before.fileBeanList.size||
                 before.bulkSelectableFiles.isNotEmpty())return@LaunchedEffect
-            fileViewModel.loadMoreFiles().join()
+            if(fileViewModel.scanPaused.value)return@LaunchedEffect
+            fileViewModel.loadMoreFiles(automatic=true).join()
             val after=fileViewModel.contentState.value
             if(after.fileBeanList.size<=before.fileBeanList.size)return@LaunchedEffect
             kotlinx.coroutines.delay(350)
@@ -937,13 +940,21 @@ fun FileScreen(
                         color=MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=5.dp))
                 }
+                if(filterQueryActive){
+                    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text("正在读取子文件夹筛选结果…",modifier=Modifier.weight(1f))
+                        TextButton(onClick=fileViewModel::stopFileScan){Text("停止")}
+                    }
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
                 github.zerorooot.nap511.y115.ActiveFileFilterBar(
                     state=contentState.fileFilter,count=contentState.bulkSelectableFiles.size,
                     hasMore=contentState.totalCount>contentState.fileBeanList.size,
                     enabled=!contentState.isLongClickState&&!contentState.isCutState,
                     loading=refreshing,onEdit=fileViewModel::openFileFilterDialog,
                     onChange={github.zerorooot.nap511.y115.FileFilterPreferences(context,settingUiState.uid).saveFilter(it);fileViewModel.setFileFilters(it);pendingStateScrollToIndex=0},
-                    onLoadMore={fileViewModel.loadMoreFiles()}
+                    onLoadMore={fileViewModel.loadMoreFiles()},onStop=fileViewModel::stopFileScan,
+                    paused=scanPaused,showScope=contentState.source is FileListSource.Search
                 )
             }
         )

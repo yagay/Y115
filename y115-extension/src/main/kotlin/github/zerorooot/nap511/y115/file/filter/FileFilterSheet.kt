@@ -17,10 +17,10 @@ import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable
-fun FileFilterSheet(account:String,initial:FileFilterState,onDismiss:()->Unit,onApply:(FileFilterState)->Unit){
+fun FileFilterSheet(account:String,initial:FileFilterState,onDismiss:()->Unit,onApply:(FileFilterState)->Unit,preferInitial:Boolean=false){
     val context=LocalContext.current
     val prefs=remember(account){FileFilterPreferences(context,account)}
-    val saved=remember(account,initial){if(initial.active)initial else prefs.lastFilter()?:FileFilterState(recursive=true)}
+    val saved=remember(account,initial){if(preferInitial||initial.active)initial else prefs.lastFilter()?:FileFilterState(recursive=true)}
     var type by remember(account,saved){mutableIntStateOf(saved.type)}
     var recursive by remember(account,saved){mutableStateOf(saved.recursive)}
     var gb by remember(account){mutableStateOf(prefs.unitGb())}
@@ -143,12 +143,14 @@ fun FileKeywordSearchDialog(account:String,initialKeyword:String,initialFilter:F
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActiveFileFilterBar(state:FileFilterState,count:Int,hasMore:Boolean,enabled:Boolean,loading:Boolean,
-    onEdit:()->Unit,onChange:(FileFilterState)->Unit,onLoadMore:()->Unit){
-    if(!state.active)return
+    onEdit:()->Unit,onChange:(FileFilterState)->Unit,onLoadMore:()->Unit,onStop:()->Unit={},
+    paused:Boolean=false,showScope:Boolean=false){
+    if(!state.active&&!showScope)return
     Column(Modifier.fillMaxWidth().padding(horizontal=12.dp)){
         FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             if(state.recursive)InputChip(selected=true,enabled=enabled,onClick={onChange(state.copy(recursive=false))},
                 label={Text("包含子文件夹")},trailingIcon={Text("×")})
+            if(showScope&&!state.recursive)InputChip(selected=true,enabled=enabled,onClick=onEdit,label={Text("仅当前目录")})
             if(state.type!=0)InputChip(selected=true,enabled=enabled,onClick={onChange(state.copy(type=0))},
                 label={Text(FileFilterPolicy.name(state.type))},trailingIcon={Text("×")})
             if(state.minimum>0||state.maximum>0)InputChip(selected=true,enabled=enabled,onClick={onChange(state.copy(minimum=0,maximum=0))},
@@ -158,7 +160,8 @@ fun ActiveFileFilterBar(state:FileFilterState,count:Int,hasMore:Boolean,enabled:
         }
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("已加载匹配 $count 项"+if(hasMore)" · 尚有未加载结果" else "",modifier=Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
-            if(hasMore)TextButton(enabled=enabled&&!loading,onClick=onLoadMore){Text("加载更多")}
+            if(loading)TextButton(onClick=onStop){Text("停止")}
+            else if(hasMore)TextButton(enabled=enabled,onClick=onLoadMore){Text(if(paused)"继续扫描" else "加载更多")}
         }
     }
 }

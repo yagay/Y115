@@ -131,7 +131,7 @@ fun CreateDialogs(
             val state by fileViewModel.contentState.collectAsStateWithLifecycle()
             val context=LocalContext.current
             val account=settingUiState.uid
-            FileFilterSheet(account=account,initial=state.fileFilter,
+            FileFilterSheet(account=account,initial=state.fileFilter,preferInitial=state.source is FileListSource.Search,
                 onDismiss=fileViewModel::closeDialog,
                 onApply={filter->
                     val latest=fileViewModel.contentState.value

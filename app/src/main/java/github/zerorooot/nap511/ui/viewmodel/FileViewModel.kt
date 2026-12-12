@@ -147,6 +147,7 @@ class FileViewModel @Inject constructor(
         if(!filter.valid)return
         val state=stateHolder.currentContentState
         if(state.isLongClickState||state.isCutState)return
+        scanPaused.value=false
         val source=state.source
         if(source is FileListSource.Star&&filter.recursive){
             toastProvider.showToast("星标列表不支持目录递归，请进入文件夹后筛选")
@@ -156,9 +157,14 @@ class FileViewModel @Inject constructor(
             if(source is FileListSource.Filter&&source.recursive&&source.filterType==filter.type&&state.fileFilter==filter)return
             getFilesJob?.cancel()
             queryJob?.cancel()
+            filterPagingJob?.cancel()
+            val token=++filterRequestToken
+            filterQueryActive.value=true
             queryJob=viewModelScope.launch{
-                browserModule.filterFile(filter.type,github.zerorooot.nap511.y115.FileFilterPolicy.name(filter.type),
-                    browserModule.serverOrderBean,minimumMiB=filter.minimum,maximumMiB=filter.maximum,recursive=true)
+                try{
+                    browserModule.filterFile(filter.type,github.zerorooot.nap511.y115.FileFilterPolicy.name(filter.type),
+                        browserModule.serverOrderBean,minimumMiB=filter.minimum,maximumMiB=filter.maximum,recursive=true)
+                }finally{if(token==filterRequestToken)filterQueryActive.value=false}
             }
             return
         }
@@ -355,6 +361,7 @@ class FileViewModel @Inject constructor(
             return
         }
 
+        scanPaused.value=false
         filterPagingJob?.cancel()
         queryJob?.cancel() // 1. 斩断搜索 Job，防止搜索结果迟到覆盖
         getFilesJob?.cancel() // 2. 取消前序目录慢请求，彻底根除覆盖竞态
@@ -396,11 +403,16 @@ class FileViewModel @Inject constructor(
     }
 
     private var filterPagingJob:kotlinx.coroutines.Job?=null
-    fun loadMoreFiles():kotlinx.coroutines.Job{
+    private var filterRequestToken=0L
+    val filterQueryActive=kotlinx.coroutines.flow.MutableStateFlow(false)
+    val scanPaused=kotlinx.coroutines.flow.MutableStateFlow(false)
+    fun loadMoreFiles(automatic:Boolean=false):kotlinx.coroutines.Job{
+        if(automatic&&scanPaused.value)return viewModelScope.launch{}
+        if(!automatic)scanPaused.value=false
         filterPagingJob?.takeIf{it.isActive}?.let{return it}
         return viewModelScope.launch{browserModule.loadMoreFiles()}.also{filterPagingJob=it}
     }
-    fun stopFileScan(){queryJob?.cancel();filterPagingJob?.cancel()}
+    fun stopFileScan(){scanPaused.value=true;queryJob?.cancel();filterPagingJob?.cancel()}
 
     override fun updateOrder(order: OrderBean, fcMix: Int) {
         viewModelScope.launch { browserModule.updateOrder(order, fcMix) }
@@ -421,6 +433,8 @@ class FileViewModel @Inject constructor(
     fun search(searchKey: String,minimumMiB:Int=stateHolder.currentContentState.minimumFileMiB,maximumMiB:Int=stateHolder.currentContentState.maximumFileMiB,localType:Int=stateHolder.currentContentState.localFilterType,recursive:Boolean=true) {
         if(!FileFilterState(localType,minimumMiB,maximumMiB,recursive).valid||searchKey.isBlank())return
         if(stateHolder.currentContentState.isLongClickState||stateHolder.currentContentState.isCutState)return
+        scanPaused.value=false
+        filterPagingJob?.cancel()
         getFilesJob?.cancel()
         queryJob?.cancel()
         if (stateHolder.currentContentState.isLoadingFolder) {
