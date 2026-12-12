@@ -8,7 +8,7 @@ import java.io.File
 import java.util.UUID
 
 /** Large in-app imports travel via a private disk payload, not a huge Binder extra. */
-internal object MagnetImportPayload{
+object MagnetImportPayload{
     private const val EXTRA="magnetImportToken"
     private val tokenPattern=Regex("[0-9a-f-]{36}")
     private fun directory(context:Context)=File(context.filesDir,"magnet_imports")

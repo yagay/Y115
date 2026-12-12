@@ -5,7 +5,6 @@ import github.zerorooot.nap511.data.repository.FileRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
-data class MagnetDownloadLocation(val cid:String,val path:String,val status:String,val files:List<String>,val verified:Boolean=false)
 data class MagnetDownloadLocations(val locations:List<MagnetDownloadLocation>,val unverified:Int,
     val limited:Boolean,val historyDisabled:Boolean,val tasks:List<PreviewTaskState> = emptyList(),
     val historyQueryFailed:Boolean=false)

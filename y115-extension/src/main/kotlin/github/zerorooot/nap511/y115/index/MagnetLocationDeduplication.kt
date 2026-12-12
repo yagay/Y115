@@ -2,7 +2,7 @@ package github.zerorooot.nap511.y115
 
 /** Evidence from the current account's verified directory response. Paths are CID chains,
  * not names; file identities and complete direct-child listings protect independent resources. */
-internal data class MagnetDirectoryEvidence(
+data class MagnetDirectoryEvidence(
     val pathIds:List<String>,
     val directFileIds:Set<String>,
     val childFolderIds:Set<String>,
@@ -10,7 +10,7 @@ internal data class MagnetDirectoryEvidence(
     val hasVerifiedDirectResource:Boolean
 )
 
-internal object MagnetLocationDeduplication {
+object MagnetLocationDeduplication {
     private fun validPath(cid:String,path:List<String>):Boolean =
         path.lastOrNull()==cid&&path.distinct().size==path.size&&path.all(DirectoryScope::validId)
 

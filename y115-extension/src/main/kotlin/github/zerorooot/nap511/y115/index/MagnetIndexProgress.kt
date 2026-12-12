@@ -35,7 +35,7 @@ data class MagnetIndexProgress(
 data class MagnetIndexReport(val checked:Int=0,val unresolved:Int=0,val errors:Int=0,val reason:String=""){
     val complete get()=unresolved==0&&errors==0
 }
-internal class MagnetIndexScanProgress(private val callback:suspend (MagnetIndexProgress)->Unit){
+class MagnetIndexScanProgress(private val callback:suspend (MagnetIndexProgress)->Unit){
     var checked=0
         private set
     var unresolved=0

@@ -3,7 +3,7 @@ package github.zerorooot.nap511.y115
 import java.util.UUID
 
 /** Local one-use launch capability. No raw hash or CID accepted by exported Activity. */
-internal object MagnetFolderLaunchTicket {
+object MagnetFolderLaunchTicket {
     data class Request(val hash:String,val account:String,val caller:String,val issuedAt:Long)
     private data class Entry(val request:Request,var consumed:Boolean=false,var status:String="issued")
     private val entries=linkedMapOf<String,Entry>()
