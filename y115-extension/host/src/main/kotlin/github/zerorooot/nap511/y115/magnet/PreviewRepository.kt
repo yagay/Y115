@@ -582,6 +582,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target.cid)
             }
         }else if(record!=null)store.categoryUpdate(record,actual,true,record.magnetName,null)
+        session.requireValid()
         if(category!=null&&category!=TempCategoryPolicy.UNKNOWN){
             store.setManualCategory(account,cid,match?.hash?:record?.hash,category)
         }

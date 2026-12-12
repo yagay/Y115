@@ -68,7 +68,7 @@ enum class MenuItemAction(
     RENAME_FILE("重新命名", Icons.Outlined.Edit),
     FILE_INFO("文件信息", Icons.Outlined.Info),
     OFFLINE_CID("设为离线", Icons.Outlined.DownloadForOffline),
-    CLASSIFY_FOLDER("分类", Icons.Outlined.AutoFixHigh),
+    CLASSIFY_FOLDER("重新分类", Icons.Outlined.AutoFixHigh),
     MAGNET_INFO("磁力信息", Icons.Outlined.FindInPage),
     UNZIP_FILE("解压文件", Icons.Outlined.FolderZip),
     FORCE_OPEN("强行打开", Icons.AutoMirrored.Outlined.OpenInNew),

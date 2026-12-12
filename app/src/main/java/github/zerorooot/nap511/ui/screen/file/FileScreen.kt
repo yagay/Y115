@@ -419,8 +419,9 @@ fun FileScreen(
         fileViewModel.refresh(forceCache)
     }
 
-    var categoryFolder by remember { mutableStateOf<FileBean?>(null) }
-    var categoryBusy by remember { mutableStateOf(false) }
+    var categoryFolder by remember(settingUiState.uid) { mutableStateOf<FileBean?>(null) }
+    var categoryBusy by remember(settingUiState.uid) { mutableStateOf(false) }
+    var categoryMessage by remember(settingUiState.uid) { mutableStateOf("") }
     fun canClassify(bean:FileBean):Boolean {
         val cfg=fileViewModel.settingUiStateFlow.value
         val state=fileViewModel.contentState.value
@@ -430,9 +431,18 @@ fun FileScreen(
         return bean.isFolder&&!state.isQueryState&&bean.name !in TempCategoryPolicy.categories&&!bean.name.startsWith("Y115-batch-",true)&&
             (state.currentCid==temp.cid||path.any{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})
     }
-    fun classifyFolder(bean:FileBean,category:String?=null){
+    fun openCategoryChooser(bean:FileBean){
         if(categoryBusy||!canClassify(bean))return
+        categoryMessage=""
+        categoryFolder=bean
+    }
+    fun classifyFolder(bean:FileBean,category:String?=null){
+        if(categoryBusy||!canClassify(bean)){
+            categoryMessage="当前目录或账号已变化，请返回文件列表重新选择"
+            return
+        }
         categoryBusy=true
+        categoryMessage=""
         val cfg=fileViewModel.settingUiStateFlow.value
         scope.launch{
             try{
@@ -446,21 +456,26 @@ fun FileScreen(
                 refresh(true)
             }catch(e:CancellationException){throw e}
             catch(e:Exception){
-                if(category==null&&e.message?.contains("分类证据")==true&&canClassify(bean)){
-                    categoryFolder=bean
-                }else toastProvider.showToast(e.message?:"分类失败")
+                categoryMessage=e.message?:"分类失败"
+                toastProvider.showToast(categoryMessage)
             }finally{categoryBusy=false}
         }
     }
     categoryFolder?.let{bean->
-        AlertDialog(onDismissRequest={if(!categoryBusy)categoryFolder=null},title={Text("无法自动识别分类")},
-            text={Column{
+        val current=fileViewModel.contentState.value
+        val currentName=current.pathList.lastOrNull{it.cid==current.currentCid}?.name
+        AlertDialog(onDismissRequest={if(!categoryBusy)categoryFolder=null},title={Text("重新分类")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(bean.name)
-                Text("当前文件夹缺少可靠分类证据，请手动指定。")
-                listOf("移动到 LTX" to TempCategoryPolicy.LTX,"移动到其他" to TempCategoryPolicy.OTHER).forEach{(label,category)->
-                    TextButton(enabled=!categoryBusy,onClick={classifyFolder(bean,category)}){Text(label)}
+                Text("当前目录："+(currentName?:"待核实"),style=MaterialTheme.typography.bodySmall)
+                Text("手动选择会移动整个任务文件夹并保存分类决定，之后自动分类不会覆盖。")
+                listOf("手动纠正为 LTX" to TempCategoryPolicy.LTX,"手动纠正为其他" to TempCategoryPolicy.OTHER).forEach{(label,category)->
+                    OutlinedButton(enabled=!categoryBusy,onClick={classifyFolder(bean,category)},modifier=Modifier.fillMaxWidth()){Text(label)}
                 }
-            }},confirmButton={TextButton(enabled=!categoryBusy,onClick={categoryFolder=null}){Text("取消")}})
+                TextButton(enabled=!categoryBusy,onClick={classifyFolder(bean)}){Text("按证据自动分类")}
+                if(categoryBusy){LinearProgressIndicator(Modifier.fillMaxWidth());Text("正在核实及移动…")}
+                if(categoryMessage.isNotBlank())Text(categoryMessage,color=MaterialTheme.colorScheme.error)
+            }},confirmButton={TextButton(enabled=!categoryBusy,onClick={categoryFolder=null}){Text("关闭")}})
     }
 
     var magnetInfoFile by remember(settingUiState.uid){mutableStateOf<FileBean?>(null)}
@@ -510,7 +525,11 @@ fun FileScreen(
                 }
                 Text("本地历史关联不代表文件仍然可用。",style=MaterialTheme.typography.bodySmall)
                 TextButton(enabled=!magnetInfoBusy,onClick={showMagnetInfo(bean,true)}){Text("查询云下载历史（最多3页）")}
-                if(canClassify(bean))TextButton(enabled=!magnetInfoBusy,onClick={magnetInfoFile=null;classifyFolder(bean)}){Text("自动分类")}
+                if(canClassify(bean)){
+                    OutlinedButton(enabled=!magnetInfoBusy&&!categoryBusy&&magnetInfoRows.size<=1,
+                        onClick={magnetInfoFile=null;openCategoryChooser(bean)},modifier=Modifier.fillMaxWidth()){Text("手动纠正 / 重新分类")}
+                    if(magnetInfoRows.size>1)Text("多个磁力共用目录，不能整体纠正分类。",style=MaterialTheme.typography.bodySmall)
+                }else if(bean.isFolder)Text("仅支持 Y115 临时下载目录下的独立任务文件夹重新分类。",style=MaterialTheme.typography.bodySmall)
             }},confirmButton={TextButton(enabled=!magnetInfoBusy,onClick={magnetInfoFile=null}){Text("关闭")}})
     }
 
@@ -734,7 +753,7 @@ fun FileScreen(
             onAria2Download = ::onMenuAria2Download,
             onForceOpen = { showForceOpenDialogBean = it },
             canClassify = ::canClassify,
-            onClassify = { classifyFolder(it) },
+            onClassify = { openCategoryChooser(it) },
             onMagnetInfo = { showMagnetInfo(it) },
             onLoadImage = { fileBean ->
                 fileViewModel.getImage(fileBean)
