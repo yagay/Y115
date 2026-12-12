@@ -48,18 +48,20 @@ class MagnetParseWorker @AssistedInject constructor(
             if(!inputData.getBoolean("refresh_only",false)&&cfg.magnetLtxOnly)prefetchWaitingMetadata(account,UserSessionManager.revision.value,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries))
             return@withLock Result.success()
         }
-        val refreshOnly=inputData.getBoolean("refresh_only",false)
+        val minimal=MaintenanceReads.minimal(account)
+        val refreshOnly=inputData.getBoolean("refresh_only",false)||minimal&&inputData.getBoolean("periodic_sweep",false)&&!queue.hasPending(account)&&!queue.hasWaitingLogin(account)&&!queue.hasScheduledRetry(account)
         if(!refreshOnly)queue.promoteDueRetries(account)
         if(refreshOnly&&!queue.hasRefresh(account))return@withLock Result.success()
+        if(minimal&&refreshOnly&&!queue.refreshItems(account).any{it.waitingCloud})return@withLock Result.success()
         if(!refreshOnly&&!queue.hasPending(account)&&!queue.hasWaitingLogin(account)&&!queue.hasRefresh(account))return@withLock Result.success()
         val revision=UserSessionManager.revision.value
         val start=android.os.SystemClock.elapsedRealtime()
-        val parsing=!inputData.getBoolean("refresh_only",false)&&(queue.hasPending(account)||queue.hasWaitingLogin(account))
+        val parsing=!refreshOnly&&(queue.hasPending(account)||queue.hasWaitingLogin(account))
         if(parsing)MagnetParsePriority.enter(account)
         try{
             AccountLoginGate.verify(auth,account,maxAgeMillis=if(queue.hasWaitingLogin(account))0L else 120_000L)
             val readBatch=MagnetReadBatch.shared(repo,account)
-            if(!inputData.getBoolean("refresh_only",false)){
+            if(!refreshOnly){
                 queue.resumeLogin(account)
                 queue.reconcileLocalHistory(account)
                 queue.recoverInterrupted(account)
@@ -127,9 +129,11 @@ class MagnetParseWorker @AssistedInject constructor(
             val service=PreviewRepository(repo,store,refreshBatch).apply{layout=cfg.cloudLayout()}
             val now=System.currentTimeMillis()
             val visibleRefresh=inputData.getBoolean("visible_refresh",false)
-            val refreshItems=queue.refreshItems(account).filter{(MagnetTitlePolicy.refreshDue(it.waitingCloud,it.titleEvidence.rank,it.refreshChecks,it.lastRefresh,now)||
-                visibleRefresh&&it.waitingCloud&&(it.lastRefresh<=0L||now<it.lastRefresh||now-it.lastRefresh>=30000L))}
-                .sortedBy{it.lastRefresh}.take(20)
+            val refreshItems=queue.refreshItems(account).filter{
+                if(minimal)it.waitingCloud&&(it.lastRefresh<=0L||now-it.lastRefresh>=120000L)
+                else MagnetTitlePolicy.refreshDue(it.waitingCloud,it.titleEvidence.rank,it.refreshChecks,it.lastRefresh,now)||
+                    visibleRefresh&&it.waitingCloud&&(it.lastRefresh<=0L||now<it.lastRefresh||now-it.lastRefresh>=30000L)
+            }.sortedBy{it.lastRefresh}.take(if(minimal)8 else 20)
             val batchHashes=refreshItems.filter{it.state==MagnetQueueState.CLOUD}.map{it.hash}.toSet()
             val refreshStart=android.os.SystemClock.elapsedRealtime()
             val batchTasks=if(batchHashes.isEmpty())emptyMap() else try{service.batchHistory(account,batchHashes,1,includeFailed=true,allowShared=true)}catch(e:CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e))throw e;UnifiedLog.event("magnet_batch","refresh_unconfirmed",error=e);null}
@@ -181,8 +185,8 @@ class MagnetParseWorker @AssistedInject constructor(
             }
             UnifiedLog.event("magnet_batch","refresh_done",code=refreshItems.size,elapsed=android.os.SystemClock.elapsedRealtime()-refreshStart)
             val remains=queue.hasRefresh(account)
-            if(remains&&inputData.getBoolean("quick_refresh",false)&&runAttemptCount<4)return@withLock Result.retry()
-            if(remains&&!inputData.getBoolean("refresh_only",false)){
+            if(!minimal&&remains&&inputData.getBoolean("quick_refresh",false)&&runAttemptCount<4)return@withLock Result.retry()
+            if(!minimal&&remains&&!refreshOnly){
                 try{MagnetParseQueue.refreshSoon(applicationContext,account)}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_queue","quick_refresh_schedule_failed",error=e)}
             }
             Result.success()
@@ -247,7 +251,7 @@ class MagnetParseWorker @AssistedInject constructor(
             catch(e:Exception){throw e}
         if(state?.type==OfflineTaskType.CompletedList&&state.task.status==2){
             store.index.recordLtx(current.account,current.hash,listOf(state.task.name))
-            try{service.reconcileCompletedCategory(current,state,allowMove={
+            if(!MaintenanceReads.minimal(current.account))try{service.reconcileCompletedCategory(current,state,allowMove={
                 settings.settingUiStateFlow.value.let{it.uid==current.account&&it.cloudLayout()==service.layout}&&
                     !TransferGuard.active(applicationContext,current.account)&&!DirectoryRequestGuard.blocked()&&!PreviewUse.busy()
             })}catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet","targeted_category_failed",error=e)}
@@ -296,6 +300,10 @@ class MagnetParseWorker @AssistedInject constructor(
         }
         val fresh=store.activeRecords(account).firstOrNull{it.hash==item.hash&&it.freshDownload&&it.submitted}
         if(fresh!=null&&service.owned(fresh))return managed(item,fresh,service)
+        if(MaintenanceReads.minimal(account)&&!activeFresh&&service.hasIndexedEvidence(account,item.hash)){
+            UnifiedLog.event("magnet_queue","local_index_hit_no_remote_scan")
+            return item.copy(state=MagnetQueueState.ACTION,detail="本地已有磁力记录 · 点击核实文件",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION)
+        }
         val indexed=service.scanIndexed(account,item.hash)
         if(indexed.isNotEmpty())return item.copy(state=MagnetQueueState.INDEXED,detail="已有文件 · 点击查看").named(files=indexed)
         // Local historical hits are resolved before any seed or DHT metadata request.
@@ -329,7 +337,7 @@ class MagnetParseWorker @AssistedInject constructor(
         }
         suspend fun submit():MagnetQueueItem{
             queue.update(account,item.copy(state=MagnetQueueState.RUNNING,stage=MagnetTaskStage.SUBMITTING,detail="提交云下载"))
-            return when(val result=service.prepareAutomatic(account,item.link,item.dest,maxPages=cfg.magnetHistoryPages,
+            return when(val result=service.prepareAutomatic(account,item.link,item.dest,maxPages=if(MaintenanceReads.minimal(account))cfg.magnetHistoryPages.coerceAtMost(1)else cfg.magnetHistoryPages,
                 onProgress={page,total->queue.update(account,item.copy(state=MagnetQueueState.RUNNING,stage=MagnetTaskStage.HISTORY,detail="检查历史任务 "+page+"/"+total.coerceAtLeast(page)))},
                 beforeMutation={
                     val now=settings.settingUiStateFlow.first{it.isLoaded}
@@ -349,7 +357,7 @@ class MagnetParseWorker @AssistedInject constructor(
             // Share positive discovery across hashes, but never authorize a write using a cached absence.
             if(service.hasLocalCloudHistory(account,item.hash)&&store.activeRecords(account).none{it.hash==item.hash})
                 return item.asLocalExisting(store.index.localCompletedName(account,item.hash))
-            if(store.activeRecords(account).none{it.hash==item.hash}&&cfg.magnetHistoryPages>0){
+            if(!MaintenanceReads.minimal(account)&&store.activeRecords(account).none{it.hash==item.hash}&&cfg.magnetHistoryPages>0){
                 val matches=try{service.existingTasks(account,item.hash,activeFirst=true,maxPages=cfg.magnetHistoryPages)}
                 catch(e:CancellationException){throw e}catch(e:Exception){
                     if(AccountLoginGate.isRejection(e))throw e
@@ -360,7 +368,7 @@ class MagnetParseWorker @AssistedInject constructor(
             }
             return submit()
         }
-        return when(val result=MagnetLookup(applicationContext,repo,store,service).find(account,item.link,item.dest,cfg.magnetCloudFirst,cfg.magnetHistoryPages)){
+        return when(val result=MagnetLookup(applicationContext,repo,store,service).find(account,item.link,item.dest,cfg.magnetCloudFirst,if(MaintenanceReads.minimal(account))cfg.magnetHistoryPages.coerceAtMost(1)else cfg.magnetHistoryPages)){
             is MagnetLookupResult.Managed->managed(item,result.record,service)
             is MagnetLookupResult.Cloud->cloud(item,result.tasks,service)
             is MagnetLookupResult.Seed->item.copy(state=MagnetQueueState.SEED,seed=result.bean,detail="种子清单已解析 · 点击查看").named(seedName=result.bean.torrentName)

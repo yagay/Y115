@@ -253,7 +253,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val matches=try{
             val budget=if(force)redownloadChecks.preflightPages else maxPages
             if(force&&budget==0)UnifiedLog.event("magnet","redownload_preflight_disabled")
-            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=budget,requireComplete=previous.isNotEmpty()&&!force,includeFailed=force,allowShared=false)
+            existingTasks(account,hash,activeFirst=true,onProgress=onProgress,maxPages=if(!force&&MaintenanceReads.minimal(account))budget.coerceAtMost(1)else budget,requireComplete=previous.isNotEmpty()&&!force,includeFailed=force,allowShared=false)
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;
             UnifiedLog.event("magnet","history_check_unconfirmed",error=e)

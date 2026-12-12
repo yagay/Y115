@@ -112,6 +112,12 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
                     github.zerorooot.nap511.y115.UnifiedLog.event("account",if(runtime.startupError.value)"startup_error" else "ready")
                     if(!runtime.startupError.value && UserSessionManager.uid.isNotBlank()) runCatching {
                         github.zerorooot.nap511.y115.TempCategoryWorker.schedule(this@NapApplication)
+                        if(github.zerorooot.nap511.y115.MaintenanceReads.minimal(UserSessionManager.uid)){
+                            val wm=androidx.work.WorkManager.getInstance(this@NapApplication)
+                            wm.cancelUniqueWork("y115-preview-cleanup")
+                            wm.cancelUniqueWork("y115-magnet-quick-"+UserSessionManager.uid)
+                            github.zerorooot.nap511.y115.CloudHistoryWorker.schedule(this@NapApplication,UserSessionManager.uid,false)
+                        }
                         val queue=github.zerorooot.nap511.y115.MagnetParseQueue(this@NapApplication)
                         queue.recoverLegacyUnverified(UserSessionManager.uid)
                         val magnetItems=queue.items(UserSessionManager.uid)

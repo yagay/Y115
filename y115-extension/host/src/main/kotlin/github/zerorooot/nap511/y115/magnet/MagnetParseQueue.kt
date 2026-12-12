@@ -211,6 +211,7 @@ class MagnetParseQueue(context:Context){
         private fun constraints()=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         /** Fast bounded follow-up; the periodic worker handles longer cloud synchronization delays. */
         suspend fun refreshSoon(context:Context,account:String){
+            if(MaintenanceReads.minimal(account))return
             val request=OneTimeWorkRequestBuilder<MagnetParseWorker>()
                 .setInputData(workDataOf("account" to account,"refresh_only" to true,"quick_refresh" to true))
                 .setInitialDelay(15,TimeUnit.SECONDS).setConstraints(constraints())

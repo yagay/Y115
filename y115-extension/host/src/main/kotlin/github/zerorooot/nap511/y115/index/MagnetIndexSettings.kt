@@ -50,7 +50,8 @@ fun MagnetIndexSettings(){
     var scopeResult by remember(account){mutableStateOf<MagnetIndexProgress?>(null)}
     var scopeResultTime by remember(account){mutableLongStateOf(0L)}
     var scopedAuto by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_auto_"+account,false))}
-    var cleanupAuto by remember(account){mutableStateOf(TempCategoryWorker.enabled(context,account))}
+    var minimal by remember(account){mutableStateOf(MaintenanceReads.minimal(account))}
+    var cleanupAuto by remember(account){mutableStateOf(context.getSharedPreferences("y115_cleanup_maintenance",0).getBoolean("auto_"+account,false))}
     var maintenanceLimit by remember(account){mutableIntStateOf(MaintenanceReads.limit(account))}
     var scopedRepair by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_repair_"+account,true))}
     var recursive by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_recursive_"+account,true))}
@@ -127,6 +128,22 @@ fun MagnetIndexSettings(){
     }
     Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
         Text("请求保护与后台维护",style=MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("最少请求模式（推荐）",Modifier.weight(1f))
+            Switch(minimal,{value->
+                minimal=value
+                MaintenanceReads.setMinimal(account,value)
+                TempCategoryWorker.schedule(context)
+                MagnetIndexWorker.schedule(context)
+                CloudHistoryWorker.schedule(context,account,autoCloud)
+                if(value){
+                    manager.cancelUniqueWork("y115-preview-cleanup")
+                    manager.cancelUniqueWork("y115-magnet-quick-"+account)
+                }else PreviewCleanupWorker.schedule(context)
+            },enabled=account.isNotBlank())
+        }
+        Text("默认开启：关闭非必要后台维护、历史补扫和自动分类复核；优先本地记录。活动下载仍可更新，手动同步、播放及删除前的核实保留。",style=MaterialTheme.typography.bodySmall)
+        if(minimal)Text("以下自动维护开关已暂停；关闭最少请求模式后恢复原设置。",style=MaterialTheme.typography.bodySmall)
         Text("目录、离线历史和索引共用后台读取预算。自动维护每10分钟最多 $maintenanceLimit 次实际请求；达到预算即停止，不会自动重试。手动维护单次最多24次。",style=MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
             listOf(4,8,12,16,24).forEach{n->
@@ -135,7 +152,7 @@ fun MagnetIndexSettings(){
         }
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("后台核实并清理旧下载",Modifier.weight(1f))
-            Switch(cleanupAuto,{value->cleanupAuto=value;TempCategoryWorker.setEnabled(context,account,value)},enabled=account.isNotBlank())
+            Switch(cleanupAuto&&!minimal,{value->cleanupAuto=value;TempCategoryWorker.setEnabled(context,account,value)},enabled=account.isNotBlank()&&!minimal)
         }
         Text("默认关闭。开启后最多每6小时核实一条旧任务；核实失败保留文件，6小时内不重复核实。待处理记录：$pendingCleanup",style=MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -161,14 +178,14 @@ fun MagnetIndexSettings(){
         Text(if(cloudTime==0L)"尚未手动同步" else "上次同步："+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(cloudTime)),style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("优先使用本地历史",Modifier.weight(1f))
-            Switch(preferLocal,{preferLocal=it;index.setPreferLocalHistory(account,it)},enabled=!cloudBusy)
+            Switch(preferLocal||minimal,{preferLocal=it;index.setPreferLocalHistory(account,it)},enabled=!cloudBusy&&!minimal)
         }
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("自动增量同步云历史",Modifier.weight(1f))
-            Switch(autoCloud,{value->
+            Switch(autoCloud&&!minimal,{value->
                 autoCloud=value;historyPrefs.edit().putBoolean("auto_"+account,value).apply()
                 CloudHistoryWorker.schedule(context,account,value)
-            },enabled=account.isNotBlank())
+            },enabled=account.isNotBlank()&&!minimal)
         }
         Text("普通云历史查询自动保存；删除云端任务不会删除本地记录。完整同步分批保留断点，不扫描文件夹；手动增量每类最多3页，后台每类最多1页。",style=MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -268,7 +285,7 @@ fun MagnetIndexSettings(){
         Text("手动同步仅检查已选目录，不先读取云下载历史；每轮达到请求上限后保留断点。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("自动同步指定目录",Modifier.weight(1f))
-            Switch(scopedAuto,{scopedAuto=it;historyPrefs.edit().putBoolean("scope_auto_"+account,it).apply();MagnetIndexWorker.schedule(context)},enabled=!busy)
+            Switch(scopedAuto&&!minimal,{scopedAuto=it;historyPrefs.edit().putBoolean("scope_auto_"+account,it).apply();MagnetIndexWorker.schedule(context)},enabled=!busy&&!minimal)
         }
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("自动修复磁力与 CID 关联",Modifier.weight(1f))
