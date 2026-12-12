@@ -30,6 +30,17 @@ android {
     namespace = "github.zerorooot.nap511"
     compileSdk = 37
 
+    // AGP built-in Kotlin: keep the original packages while separating custom host sources.
+    sourceSets {
+        getByName("main") {
+            kotlin.srcDir(rootProject.file("y115-extension/host/src/main/kotlin"))
+            res.srcDir(rootProject.file("y115-extension/host/src/main/res"))
+        }
+        getByName("test") {
+            kotlin.srcDir(rootProject.file("y115-extension/host/src/test/kotlin"))
+        }
+    }
+
 
     defaultConfig {
         applicationId = "com.yagay.y115"
