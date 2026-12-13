@@ -146,9 +146,8 @@ internal class ScopedMagnetSync(private val context:Context, private val repo:Fi
                         if(matches.isNotEmpty()){inherited=matches;break}
                         source=parents.optString(source)
                     }
-                    val hashes=if(direct.isNotEmpty())direct else inherited
-                    if(hashes.size==1){
-                        val hash=hashes.single()
+                    val hashes=if(direct.isNotEmpty())direct else inherited.takeIf{it.size==1}.orEmpty()
+                    for(hash in hashes.filter{it.matches(Regex("[0-9a-f]{40}"))}){
                         val existing=tracked.firstOrNull{it.hash==hash&&it.fileId==f.fileId&&it.pickCode==f.pickCode}
                         if(existing!=null)index.repairLocatedFile(account,existing,cid,f,epoch)
                         else index.recordScan(account,hash,if(direct.isNotEmpty())cid else source,PreviewScan(listOf(PreviewEntry(f,cid,f.name)),true),epoch)

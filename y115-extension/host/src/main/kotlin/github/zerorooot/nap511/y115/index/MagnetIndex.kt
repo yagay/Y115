@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 /** Persistent provenance, scoped to the active account. Only verified cloud files are exported. */
-class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 7) {
+class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelper(app, "y115_magnet_index.db", null, 8) {
     data class IndexedFile(val hash:String,val source:String,val folder:String,val fileId:String,val pickCode:String,val location:String)
     data class Status(val hash:String,val location:String,val verifiedAt:Long)
     override fun onCreate(db: SQLiteDatabase) {
@@ -23,6 +23,10 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         createCloudHistoryTable(db)
         createResolvedMetadataTable(db)
         createLtxNameCache(db)
+        createLtxVideoMetadata(db)
+    }
+    private fun createLtxVideoMetadata(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS ltx_video_metadata(account TEXT NOT NULL,file_id TEXT NOT NULL,pick_code TEXT NOT NULL,sha1 TEXT NOT NULL,size_bytes INTEGER NOT NULL,PRIMARY KEY(account,file_id,pick_code))")
     }
     private fun createLtxNameCache(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS ltx_name_cache(account TEXT NOT NULL,folder TEXT NOT NULL,name TEXT NOT NULL,payload TEXT NOT NULL,checked INTEGER NOT NULL,PRIMARY KEY(account,folder,name))")
@@ -57,6 +61,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         db.execSQL("CREATE TABLE IF NOT EXISTS ltx_evidence(account TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(account,hash))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion:Int, newVersion:Int) {
+        if(oldVersion<8)createLtxVideoMetadata(db)
         if(oldVersion<7)createLtxNameCache(db)
         if(oldVersion<6)createResolvedMetadataTable(db)
         if(oldVersion<5)createCloudHistoryTable(db)
@@ -187,6 +192,29 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         put(writableDatabase,account,hash,source,folder,id,pick,location,if(confirmed)System.currentTimeMillis() else 0L)
         signal()
     }
+    /** Persist confirmed large-video identity and every independently established hash link. */
+    internal fun confirmLtxVideo(account:String,hash:String,source:String,target:String,file:FileBean,minMb:Int,sourceFile:FileBean=file){
+        check(account.isNotBlank()&&validHash(hash)&&validFile(file)&&DirectoryScope.validId(source)&&source!="0"&&DirectoryScope.validId(target)&&target!="0"){"LTX 文件关联身份无效"}
+        check(LtxArchivePolicy.accepts(file.size,file.name,file.isVideo==1,minMb)){"LTX 视频大小待核实"}
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            val hashes=linkedMapOf(hash to source)
+            db.rawQuery("SELECT hash,source FROM provenance WHERE account=? AND ((file_id=? AND pick_code=?) OR (file_id=? AND pick_code=?))",arrayOf(account,file.fileId,file.pickCode,sourceFile.fileId,sourceFile.pickCode)).use{cursor->
+                while(cursor.moveToNext())if(validHash(cursor.getString(0)))hashes.putIfAbsent(cursor.getString(0),cursor.getString(1))
+            }
+            val now=System.currentTimeMillis()
+            for((linked,origin) in hashes){
+                put(db,account,linked,origin,target,file.fileId,file.pickCode,"saved",now)
+                putLtx(db,account,linked)
+            }
+            val values=ContentValues().apply{put("account",account);put("file_id",file.fileId);put("pick_code",file.pickCode);put("sha1",file.sha1);put("size_bytes",file.size.toLong())}
+            check(db.insertWithOnConflict("ltx_video_metadata",null,values,SQLiteDatabase.CONFLICT_REPLACE)!=-1L){"LTX 视频元数据保存失败"}
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        signal()
+        UnifiedLog.event("magnet_index","ltx_video_links_confirmed")
+    }
     fun invalidateSource(account:String,source:String){
         writableDatabase.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND source=? AND location='temp'",arrayOf(account,source))
         signal()
@@ -200,7 +228,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         db.beginTransaction()
         try{
             ids.filter{DirectoryScope.validId(it)&&it!="0"}.distinct().forEach{id->
-                db.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND (file_id=? OR folder=? OR source=?)",arrayOf(account,id,id,id))
+                db.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND (file_id=? OR folder=? OR (source=? AND location=\'temp\'))",arrayOf(account,id,id,id))
                 db.execSQL("UPDATE provenance SET folder=? WHERE account=? AND file_id=?",arrayOf(destination,account,id))
             }
             db.setTransactionSuccessful()
@@ -213,7 +241,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         db.beginTransaction()
         try{
             ids.filter{DirectoryScope.validId(it)&&it!="0"}.distinct().forEach{id->
-                db.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND (file_id=? OR folder=? OR source=?)",arrayOf(account,id,id,id))
+                db.execSQL("UPDATE provenance SET verified=0 WHERE account=? AND (file_id=? OR folder=? OR (source=? AND location=\'temp\'))",arrayOf(account,id,id,id))
             }
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}

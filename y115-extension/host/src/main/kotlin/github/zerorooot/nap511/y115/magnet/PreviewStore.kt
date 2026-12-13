@@ -187,11 +187,35 @@ class PreviewStore(context: Context) {
         val delay=if(progress)0L else (15L*60*1000*(1L shl (failures-1))).coerceAtMost(6L*60*60*1000)
         prefs.edit().putInt(ltxFailureKey(item),failures).putLong(ltxRetryKey(item),System.currentTimeMillis()+delay).apply()
     }
+    /** Recover an independent completed resource by exact CID, never by name or a shared download destination. */
+    internal fun recoverLtxRecord(account:String,cid:String,name:String,parent:String):PreviewRecord?=synchronized(lock){
+        if(account.isBlank()||!DirectoryScope.validId(cid)||cid=="0"||!DirectoryScope.validId(parent)||parent=="0"||name.startsWith("Y115-batch-",true)||batchReceipts(account).any{it.root==cid})return@synchronized null
+        val existing=database.record(account,cid)
+        if(existing?.superseded==true)return@synchronized null
+        val completed=index.cloudHistory(account,resource=cid,completedOnly=true).map{it.task}.filter{it.status==2&&it.fileId==cid&&it.wpPathId!=cid&&it.infoHash.lowercase(java.util.Locale.ROOT).matches(Regex("[0-9a-f]{40}"))}
+        val hashes=completed.map{it.infoHash.lowercase(java.util.Locale.ROOT)}.distinct()
+        if(hashes.size!=1){
+            if(existing!=null&&existing.submitted&&existing.completedProof&&existing.name==name)return@synchronized existing
+            UnifiedLog.event("magnet",if(hashes.isEmpty())"ltx_cid_repair_no_exact_history" else "ltx_cid_repair_ambiguous")
+            return@synchronized null
+        }
+        val hash=hashes.single()
+        if(existing!=null&&existing.hash!=hash)return@synchronized null
+        val task=completed.first()
+        val now=System.currentTimeMillis()
+        val repaired=existing?.copy(name=name,parent=parent,touched=now,submitted=true,completedProof=true,observedLtx=true,magnetName=MagnetTitlePolicy.valid(hash,task.name)?:existing.magnetName)
+            ?:PreviewRecord(account,java.util.UUID.randomUUID().toString(),hash,cid,parent,name,now,now,submitted=true,completedProof=true,observedLtx=true,magnetName=MagnetTitlePolicy.valid(hash,task.name))
+        database.putRecord(repaired)
+        index.rememberReverseTask(account,cid,hash,task.name)
+        index.recordCompleted(account,listOf(hash))
+        UnifiedLog.event("magnet","ltx_cid_repair_exact_history")
+        repaired
+    }
     fun ltxArchivePending(item:PreviewRecord)=prefs.getBoolean("ltx_archive_pending_"+item.account+"_"+item.key,false)
     fun enqueueExistingLtx(item:PreviewRecord,schedule:Boolean=true):Boolean=synchronized(lock){
         val current=latest(item)?:return@synchronized false
         if(current.superseded||!current.submitted)return@synchronized false
-        val proof=current.completedProof||index.cloudHistory(current.account,hash=current.hash,completedOnly=true).any{it.task.status==2&&(it.task.fileId==current.cid||it.task.wpPathId==current.cid)}
+        val proof=current.completedProof||index.cloudHistory(current.account,hash=current.hash,completedOnly=true).any{it.task.status==2&&it.task.fileId==current.cid&&it.task.wpPathId!=current.cid}
         if(!proof||manualCategory(current.account,current.cid,current.hash)==TempCategoryPolicy.OTHER){
             UnifiedLog.event("magnet","ltx_existing_proof_missing")
             return@synchronized false

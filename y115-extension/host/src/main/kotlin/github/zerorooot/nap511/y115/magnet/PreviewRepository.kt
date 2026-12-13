@@ -485,7 +485,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             check(visited.size+queue.size<=200&&state.seenIds.size+keys.size<=5000){"LTX 任务超过安全扫描上限，保留待处理"}
             state=state.copy(queue=queue,visited=visited,seenIds=state.seenIds+keys,files=state.files+videos,
                 positive=positive,scanned=queue.isEmpty())
-            if(videos.isNotEmpty())store.index.recordScan(item.account,item.hash,item.cid,PreviewScan(videos,true),epoch)
+            val archiveVideos=videos.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1,layout.ltxMinMb)}
+            if(archiveVideos.isNotEmpty())store.index.recordScan(item.account,item.hash,item.cid,PreviewScan(archiveVideos,true),epoch)
             store.saveLtxJournal(item,state)
             if(state.scanned)return state
         }
@@ -573,7 +574,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             onProgress(eligible.count{it.file.fileId in journal.done},eligible.size)
         }
         fun verified(file:FileBean,live:FileInfo){
-            store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",true)
+            store.index.confirmLtxVideo(current.account,current.hash,current.cid,target,file.copy(name=live.fileName,sha1=live.sha1.ifBlank{file.sha1},size=live.size.ifBlank{file.size}),layout.ltxMinMb)
             LtxDestinationNames.confirm(current.account,target,file.copy(name=live.fileName,parentId=target,categoryId=target))
             complete(file.fileId)
             UnifiedLog.event("magnet","ltx_file_move_verified")
@@ -672,7 +673,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                         val live=info(duplicate.fileId)
                         if(live.pickCode==duplicate.pickCode&&parentOf(live,duplicate.fileId)==target&&
                             LtxConflictPolicy.sameContent(sourceSha,live.sha1,file.size,live.size)){
-                            store.index.recordMove(current.account,current.hash,current.cid,target,duplicate.fileId,duplicate.pickCode,"saved",true)
+                            store.index.confirmLtxVideo(current.account,current.hash,current.cid,target,duplicate.copy(name=live.fileName,sha1=live.sha1,size=live.size.ifBlank{duplicate.size}),layout.ltxMinMb,sourceFile=file)
                             complete(file.fileId)
                             UnifiedLog.event("magnet","ltx_duplicate_linked")
                             continue
@@ -808,8 +809,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val actual=last.pid
         check(expectedParent==null||actual==expectedParent){"文件夹已移动，请刷新列表后重选"}
         check(actual==temp.cid||ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){"仅支持临时目录下的任务文件夹"}
-        val record=store.activeRecords(account).firstOrNull{it.cid==cid&&it.name==name}
+        val existingRecord=store.activeRecords(account).firstOrNull{it.cid==cid&&it.name==name}
         check(!name.startsWith("Y115-batch-",true)&&store.batchReceipts(account).none{it.root==cid}){"旧共用批次目录不支持整体分类，文件保留原位"}
+        val record=if(layout.archiveLtx&&category!=TempCategoryPolicy.OTHER&&existingRecord?.completedProof!=true)
+            store.recoverLtxRecord(account,cid,name,actual)?:existingRecord else existingRecord
         val reverse=store.reverseMagnets(account,cid,true)
         check(reverse.size<=1){"该文件夹关联多个磁力，不能整体自动分类"}
         val match=reverse.singleOrNull()

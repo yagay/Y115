@@ -183,7 +183,7 @@ internal object CategoryForegroundRunner{
                         note("running","文件夹已分类，正在归档视频")
                         val record=store.activeRecords(account).firstOrNull{it.cid==folder.cid&&it.name==folder.name}
                         if(record==null||!store.enqueueExistingLtx(record,schedule=false)){
-                            status="archive_pending";message+="；视频归档待核实：缺少可靠磁力关联或完成凭证"
+                            status="archive_pending";message+=if(record==null)"；未找到精确下载资源 CID 对应磁力，已尝试本地历史修复；保留原视频" else "；磁力已知，但缺少该 CID 的下载完成凭证或存在手动其他分类"
                         }else{
                             var stalls=0
                             var finished=false
