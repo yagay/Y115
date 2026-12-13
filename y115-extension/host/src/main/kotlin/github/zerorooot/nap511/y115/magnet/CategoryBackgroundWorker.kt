@@ -70,7 +70,10 @@ internal class CategoryJobs(private val context:Context){
     }
     fun control(account:String,id:String,state:String){
         update(account,id){if(it.terminal)it else it.copy(state=state,notice=when(state){"paused"->"暂停：当前移动核实结束后生效";"cancelled"->"已取消，已完成移动保留";else->""})}
-        if(state=="queued")opened.value=id
+        if(state=="queued"){
+            opened.value=id
+            CategoryForegroundService.start(context,account)
+        }
     }
     fun retryUnresolved(account:String,id:String){
         update(account,id){job->
@@ -81,6 +84,7 @@ internal class CategoryJobs(private val context:Context){
                 folders=job.folders.map{if(it.cid in retry)it.copy(recheck=true)else it},notice="重新核实未完成项目")
         }
         opened.value=id
+        if(list(account).any{it.id==id&&it.active})CategoryForegroundService.start(context,account)
     }
     companion object{
         private val lock=Any()
@@ -105,7 +109,7 @@ class CategoryBackgroundWorker @AssistedInject constructor(
     override suspend fun doWork():Result=Result.success()
 }
 
-/** Owned by the main Activity's RESUMED lifecycle, not the selection dialog or WorkManager. */
+/** Owned by the user-started classification foreground service, not an Activity or WorkManager. */
 internal object CategoryForegroundRunner{
     private val execution=Mutex()
     suspend fun run(context:Context,account:String,repo:FileRepository,settings:SettingsRepository)=execution.withLock{
@@ -113,7 +117,7 @@ internal object CategoryForegroundRunner{
         jobs.migrate(account)
         while(true){
             val job=jobs.list(account).lastOrNull{it.active}
-            if(job==null){delay(500);continue}
+            if(job==null)return@withLock
             fun current()=jobs.list(account).firstOrNull{it.id==job.id}
             fun note(state:String,message:String){jobs.update(account,job.id){if(it.active)it.copy(state=state,notice=message)else it}}
             suspend fun blocker():String?{
@@ -175,7 +179,7 @@ internal object CategoryForegroundRunner{
                 }
                 delay(750)
             }catch(e:CancellationException){
-                note("queued","已离开应用前台，返回后继续")
+                note("queued","分类服务已中断，打开应用后可继续")
                 throw e
             }catch(e:Exception){
                 note("paused","分类暂停："+(e.message?.take(120)?:LogSafety.errorType(e)))

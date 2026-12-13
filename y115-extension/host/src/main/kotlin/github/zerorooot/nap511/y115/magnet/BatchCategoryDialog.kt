@@ -44,7 +44,7 @@ internal fun BatchCategoryDialog(
             BatchCategoryTarget.entries.forEach{choice->
                 Row(verticalAlignment=Alignment.CenterVertically){RadioButton(target==choice,{target=choice});Text(choice.label)}
             }
-            Text("在应用前台顺序执行，可缩小进度窗口并继续浏览。离开应用时暂停，返回后继续。")
+            Text("使用独立前台服务顺序分类，可缩小窗口、切换其他应用；通知栏显示进度。")
             LazyColumn(Modifier.heightIn(max=150.dp)){items(folders,key={it.categoryId}){Text(it.name,Modifier.padding(vertical=3.dp))}}
             if(notice.isNotBlank())Text(notice)
         }
@@ -53,6 +53,7 @@ internal fun BatchCategoryDialog(
         try{
             val job=CategoryJobs(context).submit(request,target.category)
             if(job==null){notice="所选目录已有未完成分类任务";return@TextButton}
+            CategoryForegroundService.start(context,request.account)
             onFinished()
             onDismiss()
         }catch(e:Exception){notice=e.message?.take(180)?:"任务登记失败"}
@@ -92,7 +93,7 @@ private fun CategoryJobProgress(job:CategoryJob,store:CategoryJobs,details:Boole
     }
 }
 
-/** Main-screen overlay: no system overlay permission, service, notification or background worker. */
+/** Main-screen progress window; the independent foreground service owns execution. */
 @Composable
 fun CategoryForegroundHost(account:String,modifier:Modifier=Modifier){
     if(account.isBlank())return
@@ -110,10 +111,9 @@ fun CategoryForegroundHost(account:String,modifier:Modifier=Modifier){
     LaunchedEffect(account,owner){
         withContext(Dispatchers.IO){CategoryJobs.retireLegacy(context,account)}
         owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED){
-            val access=dagger.hilt.android.EntryPointAccessors.fromApplication(context,CategorySettingsAccess::class.java)
-            withContext(Dispatchers.IO){
-                CategoryForegroundRunner.run(context,account,access.categoryFileRepository(),access.categorySettingsRepository())
-            }
+            if(store.list(account).any{it.active})CategoryForegroundService.start(context,account)
+            // A lifecycle transition never cancels the service. Only observe the next resume.
+            kotlinx.coroutines.awaitCancellation()
         }
     }
     val job=jobs.firstOrNull{it.id==selected}?:jobs.lastOrNull{it.active}?:return
@@ -141,8 +141,8 @@ fun CategoryBackgroundTasks(account:String){
     val jobs=remember(account,revision){store.list(account)}
     var detail by remember(account){mutableStateOf<String?>(null)}
     Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-        Text("批量分类任务（前台）",style=MaterialTheme.typography.titleSmall)
-        Text("旧后台任务已停止；可继续或重试未完成目录。",style=MaterialTheme.typography.bodySmall)
+        Text("批量分类任务",style=MaterialTheme.typography.titleSmall)
+        Text("独立前台服务执行，切换应用不中断；可继续或重试未完成目录。",style=MaterialTheme.typography.bodySmall)
         if(jobs.isEmpty())Text("暂无任务",style=MaterialTheme.typography.bodySmall)
         jobs.take(20).forEach{job->
             Text(categoryState(job)+" · "+job.results.size+"/"+job.folders.size)
