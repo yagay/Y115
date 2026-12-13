@@ -44,6 +44,9 @@ internal object LtxDestinationNames {
     fun expectMove(account:String,target:String,rows:List<FileBean>):Unit=synchronized(lock){
         expected=Expected(account,target,rows)
     }
+    fun rejectExpectedMove(account:String,target:String):Unit=synchronized(lock){
+        if(expected?.let{it.account==account&&it.target==target}==true)expected=null
+    }
     fun finishExpectedMove(account:String,target:String):Unit=synchronized(lock){
         if(expected?.let{it.account==account&&it.target==target}==true){
             // No successful mutation callback: a remote move may still have taken place.

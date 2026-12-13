@@ -556,80 +556,115 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val target=cloud.ltxArchive(current.account,layout).cid
         session.requireValid()
         val original=store.index.tracked(current.account,"temp",current.hash).associateBy{it.fileId}
-        val batch=mutableListOf<Pair<PreviewEntry,String>>()
         val budget=kotlinx.coroutines.currentCoroutineContext()[DirectoryBudget]
         fun remaining()=budget?.remaining()?:Int.MAX_VALUE
-        fun reserve()=1+batch.count{it.first.file.name!=it.second}
-        fun prepareBudget(){if(remaining()<=reserve()+1)throw LtxPreparationDeferred()}
-        val infoCache=mutableMapOf<String,FileInfo>()
+        // Keep room for the write and its authoritative FID verification.
+        fun prepareBudget(){if(remaining()<=3)throw LtxPreparationDeferred()}
         suspend fun info(id:String):FileInfo{
-            infoCache[id]?.let{return it}
             prepareBudget()
             val value=DirectoryRequestGuard.auxiliary{repo.getFileInfo(id)}
             session.requireValid()
-            infoCache[id]=value
             return value
         }
         fun parentOf(value:FileInfo,id:String)=value.paths.lastOrNull{it.fileId!=id}?.fileId.orEmpty()
         fun complete(id:String){
-            journal=journal.copy(done=journal.done+id,sent=journal.sent-id)
+            journal=journal.copy(done=journal.done+id,sent=journal.sent-id,conflicts=journal.conflicts.orEmpty()-id)
             store.saveLtxJournal(current,journal)
             onProgress(eligible.count{it.file.fileId in journal.done},eligible.size)
         }
-        val names=mutableMapOf<String,List<FileBean>>()
-        val reserved=mutableSetOf<String>()
-        fun key(name:String)=name.lowercase(java.util.Locale.ROOT)
-        // Reuse the direct target-directory snapshot. Never use fuzzy files/search here.
-        var destinationReady=false
+        fun verified(file:FileBean,live:FileInfo){
+            store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",true)
+            LtxDestinationNames.confirm(current.account,target,file.copy(name=live.fileName,parentId=target,categoryId=target))
+            complete(file.fileId)
+            UnifiedLog.event("magnet","ltx_file_move_verified")
+        }
+        // Only called after the server explicitly rejects the move due to a name conflict.
         suspend fun named(name:String):List<FileBean>{
-            val k=key(name)
-            names[k]?.let{return it}
-            if(!destinationReady){
-                LtxDestinationNames.ensure(repo,current.account,target,allowMove,{
-                    prepareBudget()
-                })
-                destinationReady=true
+            LtxDestinationNames.ensure(repo,current.account,target,allowMove,{prepareBudget()})
+            return LtxDestinationNames.matches(current.account,target,name)?:throw LtxPreparationDeferred()
+        }
+        suspend fun directMove(entry:PreviewEntry,file:FileBean):Boolean{
+            prepareBudget()
+            if(!allowMove()||PreviewUse.busy())throw DirectoryScanStopped("LTX 移动已暂停")
+            session.requireValid()
+            journal=journal.copy(sent=journal.sent+file.fileId)
+            store.saveLtxJournal(current,journal)
+            UnifiedLog.event("magnet","ltx_direct_move_start")
+            val moved=kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
+                session.requireValid()
+                LtxDestinationNames.expectMove(current.account,target,listOf(file.copy(parentId=target,categoryId=target)))
+                try{
+                    val response=DirectoryRequestGuard.auxiliary{repo.move(mapOf("pid" to target,"fid[0]" to file.fileId))}
+                    session.requireValid()
+                    if(!response.state&&LtxConflictPolicy.isNameConflict(response.error+" "+response.errorMsg+" "+response.message))
+                        LtxDestinationNames.rejectExpectedMove(current.account,target)
+                    if(response.state){
+                        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
+                        github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
+                        UnifiedLog.event("magnet","ltx_batch_sent",code=1)
+                    }
+                    response
+                }finally{LtxDestinationNames.finishExpectedMove(current.account,target)}
             }
-            val exact=LtxDestinationNames.matches(current.account,target,name)
-                ?:throw LtxPreparationDeferred()
-            names[k]=exact
-            return exact
+            // A success response (or an ambiguous failure after a completed move)
+            // is not proof until the original FID/pickcode is found at the target.
+            val live=DirectoryRequestGuard.auxiliary{repo.getFileInfo(file.fileId)}
+            session.requireValid()
+            check(live.pickCode==file.pickCode&&live.fileName.isNotBlank()){"LTX 移动后文件身份待核实"}
+            val parent=parentOf(live,file.fileId)
+            if(parent==target){
+                verified(file,live)
+                return true
+            }
+            if(moved.state){
+                LtxDestinationNames.invalidate(current.account,target)
+                UnifiedLog.event("magnet","ltx_file_move_unverified")
+                throw DirectoryScanStopped("LTX 移动已提交，位置尚未核实")
+            }
+            val message=moved.error+" "+moved.errorMsg+" "+moved.message
+            if(!LtxConflictPolicy.isNameConflict(message)){
+                UnifiedLog.event("magnet","ltx_direct_move_rejected")
+                throw DirectoryScanStopped("LTX 移动未完成，保留原文件及断点")
+            }
+            check(parent==entry.parent&&live.paths.any{it.fileId==current.cid}){"LTX 冲突后源文件位置变化"}
+            journal=journal.copy(sent=journal.sent-file.fileId,conflicts=journal.conflicts.orEmpty()+file.fileId)
+            store.saveLtxJournal(current,journal)
+            UnifiedLog.event("magnet","ltx_move_name_conflict")
+            return false
         }
         val mode=LtxConflictPolicy.normalize(layout.ltxConflict)
-        for(entry in selected.sortedByDescending{it.file.fileId in journal.sent}.take(10)){
-            if(remaining()<=reserve()+2)break
+        for(entry in selected.sortedByDescending{it.file.fileId in journal.sent||it.file.fileId in journal.conflicts.orEmpty()}){
+            if(remaining()<=4)break
             try{
-            if(!allowMove()||PreviewUse.busy())return@withLock false
-            session.requireValid()
-            var file=entry.file
-            if(resumed||file.fileId in journal.sent){
-                val live=info(file.fileId)
-                check(live.pickCode==file.pickCode&&live.fileName.isNotBlank()){"LTX 源文件身份待核实"}
-                val parent=parentOf(live,file.fileId)
-                if(parent==target){
-                    store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",true)
-                    LtxDestinationNames.confirm(current.account,target,file.copy(name=live.fileName,parentId=target,categoryId=target))
-                    complete(file.fileId);continue
+                if(!allowMove()||PreviewUse.busy())return@withLock false
+                session.requireValid()
+                var file=entry.file
+                // Always verify a resumed mutation before attempting another one.
+                if(resumed||file.fileId in journal.sent||file.fileId in journal.conflicts.orEmpty()){
+                    val live=info(file.fileId)
+                    check(live.pickCode==file.pickCode&&live.fileName.isNotBlank()){"LTX 源文件身份待核实"}
+                    val parent=parentOf(live,file.fileId)
+                    if(parent==target){verified(file,live);continue}
+                    check(parent==entry.parent&&live.paths.any{it.fileId==current.cid}){"LTX 源文件位置变化，保留待处理"}
+                    file=file.copy(name=live.fileName,sha1=live.sha1.ifBlank{file.sha1},size=live.size.ifBlank{file.size})
                 }
-                if(parent!=entry.parent||live.paths.none{it.fileId==current.cid}){
-                    if(DirectoryScope.validId(parent)&&parent!="0"&&store.index.hasExactProvenance(current.account,current.hash,file.fileId,file.pickCode)){
-                        store.index.recordMove(current.account,current.hash,current.cid,parent,file.fileId,file.pickCode,"saved",true)
-                        complete(file.fileId);UnifiedLog.event("magnet","ltx_source_moved_manually");continue
-                    }
-                    error("LTX 源文件位置变化，保留待处理")
+                val known=original[file.fileId]
+                if(known==null||known.pickCode!=file.pickCode){
+                    store.index.recordScan(current.account,current.hash,current.cid,PreviewScan(listOf(PreviewEntry(file,entry.parent,entry.path)),true),MagnetIndex.epoch())
                 }
-                file=file.copy(name=live.fileName,sha1=live.sha1.ifBlank{file.sha1},size=live.size.ifBlank{file.size})
-            }
-            val known=original[file.fileId]
-            if(known==null||known.pickCode!=file.pickCode){
-                store.index.recordScan(current.account,current.hash,current.cid,PreviewScan(listOf(PreviewEntry(file,entry.parent,entry.path)),true),MagnetIndex.epoch())
-            }
-            check((known?.pickCode==file.pickCode)||store.index.hasExactProvenance(current.account,current.hash,file.fileId,file.pickCode)){"LTX 文件关联尚未保存"}
-            val matches=named(file.name)
-            if(mode==LtxConflictPolicy.SMART){
-                val sameSize=matches.filter{it.fileId.isNotBlank()&&it.pickCode.isNotBlank()&&it.size.toLongOrNull()==file.size.toLongOrNull()}
-                if(sameSize.isNotEmpty()){
+                check((known?.pickCode==file.pickCode)||store.index.hasExactProvenance(current.account,current.hash,file.fileId,file.pickCode)){"LTX 文件关联尚未保存"}
+                // Ordinary files take the direct move path, without searching/listing the archive.
+                if(file.fileId !in journal.conflicts.orEmpty()&&directMove(entry,file))continue
+                if(!allowMove()||PreviewUse.busy())return@withLock false
+                if(mode==LtxConflictPolicy.SKIP){
+                    // Respect the explicit skip policy, without treating it as a verified move.
+                    UnifiedLog.event("magnet","ltx_name_conflict_skipped")
+                    error("LTX 同名冲突：已按设置保留源文件，待处理")
+                }
+                if(mode==LtxConflictPolicy.SMART){
+                    val matches=named(file.name)
                     val sourceSha=file.sha1.ifBlank{info(file.fileId).sha1}
+                    val sameSize=matches.filter{it.fileId.isNotBlank()&&it.pickCode.isNotBlank()&&it.size.toLongOrNull()==file.size.toLongOrNull()}
                     val duplicate=sameSize.firstOrNull{other->
                         LtxConflictPolicy.sameContent(sourceSha,other.sha1.ifBlank{info(other.fileId).sha1},file.size,other.size)
                     }
@@ -644,73 +679,32 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                         }
                     }
                 }
-            }
-            val conflict=matches.isNotEmpty()||key(file.name) in reserved
-            if(conflict&&mode==LtxConflictPolicy.SKIP){complete(file.fileId);UnifiedLog.event("magnet","ltx_name_conflict_skipped");continue}
-            var finalName=file.name
-            if(conflict){
-                var free:String?=null
+                // Only an explicit conflict can reach this branch. Candidate names are
+                // checked against the exact target index, then the source FID is renamed.
+                var resolved=false
                 for(attempt in 1..8){
-                    val candidate=LtxConflictPolicy.candidate(file.name,current.hash,mode,attempt)
-                    if(key(candidate) !in reserved&&named(candidate).isEmpty()){free=candidate;break}
-                }
-                finalName=free?:error("LTX 同名冲突超过安全重命名次数")
-            }
-            reserved.add(key(finalName))
-            batch.add(PreviewEntry(file,entry.parent,entry.path) to finalName)
-            }catch(e:LtxPreparationDeferred){break}
-        }
-        if(batch.isNotEmpty()){
-            if(!allowMove()||PreviewUse.busy()||remaining()<reserve())return@withLock false
-            val ids=batch.map{it.first.file.fileId}
-            journal=journal.copy(sent=journal.sent+ids)
-            store.saveLtxJournal(current,journal)
-            for((entry,name) in batch){
-                if(!allowMove()||PreviewUse.busy())return@withLock false
-                session.requireValid()
-                if(name!=entry.file.name){
-                    val renamed=DirectoryRequestGuard.auxiliary{repo.rename(RenameBean(entry.file.fileId,name).toRequestBody())}
-                    session.requireValid();check(renamed.state){"LTX 视频重命名失败"}
-                }
-            }
-            if(!allowMove()||PreviewUse.busy())return@withLock false
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
-                session.requireValid()
-                val body=mutableMapOf("pid" to target)
-                ids.forEachIndexed{index,id->body["fid[$index]"]=id}
-                LtxDestinationNames.expectMove(current.account,target,batch.map{(entry,name)->
-                    entry.file.copy(name=name,parentId=target,categoryId=target)
-                })
-                try{
-                    val moved=DirectoryRequestGuard.auxiliary{repo.move(body)}
-                    session.requireValid();check(moved.state){"LTX 批量移动结果待核实"}
-                }finally{
-                    LtxDestinationNames.finishExpectedMove(current.account,target)
-                }
-                for((entry,name) in batch){
-                    val file=entry.file
-                    store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",false)
-                    github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(entry.parent)
-                }
-                github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
-                UnifiedLog.event("magnet","ltx_batch_sent",code=ids.size)
-            }
-            // A successful batch response is not proof for every FID. Confirm exact identities now or on resume.
-            for((entry,_) in batch){
-                if(remaining()==0||!allowMove()||PreviewUse.busy())break
-                val file=entry.file
-                val live=DirectoryRequestGuard.auxiliary{repo.getFileInfo(file.fileId)}
-                session.requireValid()
-                if(live.pickCode==file.pickCode&&parentOf(live,file.fileId)==target&&live.fileName.isNotBlank()){
-                    store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",true)
-                    LtxDestinationNames.confirm(current.account,target,file.copy(name=live.fileName,parentId=target,categoryId=target))
-                    complete(file.fileId)
-                    UnifiedLog.event("magnet","ltx_file_move_verified")
-                }else{
+                    if(!allowMove()||PreviewUse.busy())return@withLock false
+                    val candidate=LtxConflictPolicy.candidate(entry.file.name,current.hash,mode,attempt)
+                    if(named(candidate).isNotEmpty())continue
+                    if(file.name!=candidate){
+                        prepareBudget()
+                        session.requireValid()
+                        val renamed=DirectoryRequestGuard.auxiliary{repo.rename(RenameBean(file.fileId,candidate).toRequestBody())}
+                        session.requireValid()
+                        if(!renamed.state){
+                            val message=renamed.error+" "+renamed.errorMsg+" "+renamed.message
+                            if(LtxConflictPolicy.isNameConflict(message))continue
+                            error("LTX 冲突重命名未完成，保留断点")
+                        }
+                        file=file.copy(name=candidate)
+                        UnifiedLog.event("magnet","ltx_conflict_renamed")
+                    }
+                    if(directMove(entry,file)){resolved=true;break}
+                    // The server reported another conflict; refresh the index for a fresh candidate.
                     LtxDestinationNames.invalidate(current.account,target)
-                    UnifiedLog.event("magnet","ltx_file_move_unverified")
                 }
-            }
+                if(!resolved)error("LTX 同名冲突尚未解决，保留待处理")
+            }catch(e:LtxPreparationDeferred){break}
         }
         if(selected.any{it.file.fileId !in journal.done})return@withLock false
         store.finishLtxArchive(current)

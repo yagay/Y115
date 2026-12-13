@@ -11,6 +11,8 @@ internal data class LtxArchiveJournal(
     val positive:Boolean=false,
     val scanned:Boolean=false,
     val done:Set<String> = emptySet(),
-    val sent:Set<String> = emptySet()
+    val sent:Set<String> = emptySet(),
+    // Nullable for journals created by older Gson schemas.
+    val conflicts:Set<String>? = null
 )
 internal data class LtxNameCacheRow(val files:List<FileBean>,val checkedAt:Long)
