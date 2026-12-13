@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.lifecycle.repeatOnLifecycle
 
 /** A snapshot of the explicit multi-selection, never a new cloud-download batch. */
 internal data class BatchCategoryRequest(
@@ -43,7 +44,7 @@ internal fun BatchCategoryDialog(
             BatchCategoryTarget.entries.forEach{choice->
                 Row(verticalAlignment=Alignment.CenterVertically){RadioButton(target==choice,{target=choice});Text(choice.label)}
             }
-            Text("确认后加入后台任务，离开页面不会停止。可在 Y115 专属设置中查看进度、暂停、继续或取消。")
+            Text("在应用前台顺序执行，可缩小进度窗口并继续浏览。离开应用时暂停，返回后继续。")
             LazyColumn(Modifier.heightIn(max=150.dp)){items(folders,key={it.categoryId}){Text(it.name,Modifier.padding(vertical=3.dp))}}
             if(notice.isNotBlank())Text(notice)
         }
@@ -51,53 +52,107 @@ internal fun BatchCategoryDialog(
         if(!stillCurrent()){notice="账号或当前目录已变化";return@TextButton}
         try{
             val job=CategoryJobs(context).submit(request,target.category)
-            if(job==null){notice="所选目录已在后台队列中";return@TextButton}
-            CategoryJobs.schedule(context,request.account)
+            if(job==null){notice="所选目录已有未完成分类任务";return@TextButton}
             onFinished()
             onDismiss()
         }catch(e:Exception){notice=e.message?.take(180)?:"任务登记失败"}
-    }){Text("后台执行")}},dismissButton={TextButton(onClick=onDismiss){Text("取消")}})
+    }){Text("开始分类")}},dismissButton={TextButton(onClick=onDismiss){Text("取消")}})
+}
+
+private fun categoryState(job:CategoryJob)=when(job.state){
+    "queued"->"等待";"running"->"分类中";"paused"->"已暂停";"cancelled"->"已取消";"review"->"有未完成项目"
+    else->if(job.unresolved>0||job.remaining>0)"有未完成项目" else "本轮结束"
+}
+private fun categoryCounts(job:CategoryJob)="实际移动 ${job.results.count{it.status=="moved"}} · 已在目标 ${job.results.count{it.status=="already"}} · 旧版确认 ${job.results.count{it.status=="success"}} · 跳过 ${job.results.count{it.status=="skipped"&&!it.needsReview}} · 待核实 ${job.unresolved} · 未检查 ${job.remaining}"
+
+@Composable
+private fun CategoryJobProgress(job:CategoryJob,store:CategoryJobs,details:Boolean=false){
+    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Text(categoryState(job),style=MaterialTheme.typography.titleSmall)
+        LinearProgressIndicator(progress={job.results.size.toFloat()/job.folders.size.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
+        Text("已检查 ${job.results.size}/${job.folders.size}（不等于全部分类成功）")
+        Text(categoryCounts(job),style=MaterialTheme.typography.bodySmall)
+        if(job.current.isNotBlank())Text("当前："+job.current,style=MaterialTheme.typography.bodySmall)
+        if(job.notice.isNotBlank())Text(job.notice,style=MaterialTheme.typography.bodySmall)
+        Row{
+            if(!job.terminal){
+                TextButton(onClick={store.control(job.account,job.id,if(job.state=="paused")"queued" else "paused")}){Text(if(job.state=="paused")"继续" else "暂停")}
+                TextButton(onClick={store.control(job.account,job.id,"cancelled")}){Text("停止")}
+            }
+            if(!job.active&&(job.unresolved>0||job.remaining>0))TextButton(onClick={store.retryUnresolved(job.account,job.id)}){Text("重试未完成")}
+        }
+        if(details)LazyColumn(Modifier.heightIn(max=260.dp)){
+            items(job.folders,key={it.cid}){folder->
+                val result=job.results.firstOrNull{it.cid==folder.cid}
+                Text(folder.name,style=MaterialTheme.typography.bodyMedium)
+                Text(result?.message?:if(job.currentCid==folder.cid)"正在核实" else "未检查",style=MaterialTheme.typography.bodySmall)
+                HorizontalDivider()
+            }
+        }
+    }
+}
+
+/** Main-screen overlay: no system overlay permission, service, notification or background worker. */
+@Composable
+fun CategoryForegroundHost(account:String,modifier:Modifier=Modifier){
+    if(account.isBlank())return
+    val context=LocalContext.current.applicationContext
+    val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val store=remember(context){CategoryJobs(context)}
+    val revision by CategoryJobs.changes.collectAsState()
+    val opened by CategoryJobs.opened.collectAsState()
+    val jobs=remember(account,revision){store.list(account)}
+    var selected by remember(account){mutableStateOf<String?>(null)}
+    var expanded by remember(account){mutableStateOf(false)}
+    LaunchedEffect(account,opened){
+        if(opened!=null&&store.list(account).any{it.id==opened}){selected=opened;expanded=true}
+    }
+    LaunchedEffect(account,owner){
+        withContext(Dispatchers.IO){CategoryJobs.retireLegacy(context,account)}
+        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED){
+            val access=dagger.hilt.android.EntryPointAccessors.fromApplication(context,CategorySettingsAccess::class.java)
+            withContext(Dispatchers.IO){
+                CategoryForegroundRunner.run(context,account,access.categoryFileRepository(),access.categorySettingsRepository())
+            }
+        }
+    }
+    val job=jobs.firstOrNull{it.id==selected}?:jobs.lastOrNull{it.active}?:return
+    if(expanded){
+        AlertDialog(onDismissRequest={expanded=false},title={Text("批量分类进度")},text={
+            CategoryJobProgress(job,store,details=true)
+        },confirmButton={TextButton(onClick={expanded=false}){Text("缩小窗口")}},
+            dismissButton={if(job.terminal)TextButton(onClick={expanded=false;selected=null;CategoryJobs.opened.value=null}){Text("关闭")}})
+    }else{
+        ElevatedCard(modifier=modifier,onClick={selected=job.id;expanded=true}){
+            Column(Modifier.padding(horizontal=12.dp,vertical=8.dp)){
+                Text("批量分类 · "+categoryState(job),style=MaterialTheme.typography.labelMedium)
+                Text("${job.results.size}/${job.folders.size} · 待核实 ${job.unresolved}",style=MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(progress={job.results.size.toFloat()/job.folders.size.coerceAtLeast(1)},modifier=Modifier.width(120.dp))
+            }
+        }
+    }
 }
 
 @Composable
 fun CategoryBackgroundTasks(account:String){
     val context=LocalContext.current.applicationContext
     val store=remember(context){CategoryJobs(context)}
-    var jobs by remember(account){mutableStateOf(store.list(account))}
+    val revision by CategoryJobs.changes.collectAsState()
+    val jobs=remember(account,revision){store.list(account)}
     var detail by remember(account){mutableStateOf<String?>(null)}
-    var scheduler by remember(account){mutableStateOf("")}
-    LaunchedEffect(account){
-        runCatching{CategoryJobs.recover(context,account)}
-        while(true){
-            jobs=store.list(account)
-            if(jobs.any{it.active})scheduler=runCatching{CategoryJobs.schedulerState(context,account)}.getOrDefault("无法读取调度状态") else scheduler=""
-            delay(1500)
-        }
-    }
     Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-        Text("批量分类后台任务",style=MaterialTheme.typography.titleSmall)
+        Text("批量分类任务（前台）",style=MaterialTheme.typography.titleSmall)
+        Text("旧后台任务已停止；可继续或重试未完成目录。",style=MaterialTheme.typography.bodySmall)
         if(jobs.isEmpty())Text("暂无任务",style=MaterialTheme.typography.bodySmall)
-        if(scheduler.isNotBlank())Text("后台调度：$scheduler",style=MaterialTheme.typography.bodySmall)
-        if(scheduler=="未运行"&&jobs.any{it.active})TextButton(onClick={CategoryJobs.schedule(context,account)}){Text("恢复后台分类")}
         jobs.take(20).forEach{job->
-            Text("批量重新分类 · "+when(job.state){"queued"->"等待";"running"->"处理中";"paused"->"暂停";"cancelled"->"已取消";else->"完成"})
-            LinearProgressIndicator(progress={job.results.size.toFloat()/job.folders.size.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
-            Text("已处理 ${job.results.size}/${job.folders.size} · 成功 ${job.results.count{it.status=="success"}} · 跳过 ${job.results.count{it.status=="skipped"}} · 失败 ${job.results.count{it.status=="failed"}}",style=MaterialTheme.typography.bodySmall)
-            if(job.current.isNotBlank())Text(job.current,style=MaterialTheme.typography.bodySmall)
-            if(job.notice.isNotBlank())Text(job.notice,style=MaterialTheme.typography.bodySmall)
-            Row{
-                if(!job.terminal){
-                    TextButton(onClick={store.control(account,job.id,if(job.state=="paused")"queued" else "paused");jobs=store.list(account)}){Text(if(job.state=="paused")"继续" else "暂停")}
-                    TextButton(onClick={store.control(account,job.id,"cancelled");jobs=store.list(account)}){Text("取消")}
-                }
-                TextButton(onClick={detail=job.id}){Text("明细")}
-            }
+            Text(categoryState(job)+" · "+job.results.size+"/"+job.folders.size)
+            Text(categoryCounts(job),style=MaterialTheme.typography.bodySmall)
+            TextButton(onClick={detail=job.id}){Text("查看明细与操作")}
             HorizontalDivider()
         }
     }
     jobs.firstOrNull{it.id==detail}?.let{job->
-        AlertDialog(onDismissRequest={detail=null},title={Text("任务明细")},text={
-            LazyColumn(Modifier.heightIn(max=400.dp)){items(job.results,key={it.cid}){r->Text(r.name+" · "+r.message,Modifier.padding(vertical=5.dp))}}
-        },confirmButton={TextButton(onClick={detail=null}){Text("关闭")}})
+        AlertDialog(onDismissRequest={detail=null},title={Text("批量分类任务")},text={CategoryJobProgress(job,store,details=true)},
+            confirmButton={TextButton(onClick={detail=null}){Text("关闭")}})
     }
 }

@@ -16,6 +16,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import github.zerorooot.nap511.y115.CategoryForegroundHost
 import androidx.core.util.Consumer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -214,6 +221,7 @@ fun MainScreen(
         ) {
             Y115Navigation(currentRoute, settingUiState.uid.isNotBlank() && settingUiState.cookie.isNotBlank() &&
                 !(currentRoute==Route.MyFile && selecting), onNavigate={navigateTo(it)}) {
+            Box(Modifier.fillMaxSize()) {
             AppNavHost(
                 backStack = backStack,
                 onNavigate = { navigateTo(it) },
@@ -228,6 +236,8 @@ fun MainScreen(
                 onCloseDrawer = { scope.launch { drawerState.close() } },
                 onSetGesturesEnabled = { navGesturesEnabled = it }
             )
+            CategoryForegroundHost(settingUiState.uid,Modifier.align(Alignment.BottomEnd).padding(end=16.dp,bottom=88.dp))
+            }
             }
         }
     }
