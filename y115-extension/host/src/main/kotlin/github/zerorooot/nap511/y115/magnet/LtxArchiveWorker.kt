@@ -44,18 +44,19 @@ class LtxArchiveWorker @AssistedInject constructor(
                 if(CategoryJobs.ownsArchive(applicationContext,account,record.cid))continue
                 store.markLtxArchiveAttempt(record)
                 val before=store.ltxJournal(record)
+                val destinationBefore=LtxDestinationNames.progress()
                 try{
                     val finished=withContext(MaintenanceBudget(account,false,24)+DirectoryBudget(24)){
                         service.archiveCompletedLtx(record,allowMove={safe()&&!CategoryJobs.ownsArchive(applicationContext,account,record.cid)})
                     }
                     if(!finished){
-                        val advanced=before!=store.ltxJournal(record)
+                        val advanced=before!=store.ltxJournal(record)||destinationBefore!=LtxDestinationNames.progress()
                         store.ltxArchiveProgress(record,advanced)
                         if(advanced)remaining=true
                     }
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){
-                    val advanced=before!=store.ltxJournal(record)
+                    val advanced=before!=store.ltxJournal(record)||destinationBefore!=LtxDestinationNames.progress()
                     store.ltxArchiveProgress(record,advanced)
                     if(DirectoryRequestGuard.blocked()||AccountLoginGate.isRejection(e))throw e
                     if(DirectoryRequestGuard.stop(e))remaining=true

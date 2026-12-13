@@ -190,6 +190,7 @@ internal object CategoryForegroundRunner{
                             var archiveError:String?=null
                             while(safe()&&!finished){
                                 val before=store.ltxJournal(record)
+                                val destinationBefore=LtxDestinationNames.progress()
                                 try{
                                     finished=withContext(Dispatchers.IO+MaintenanceBudget(account,false,24)+DirectoryBudget(24)){
                                         service.archiveCompletedLtx(record,allowMove={safe()},onProgress={done,total->
@@ -204,7 +205,7 @@ internal object CategoryForegroundRunner{
                                     if(!DirectoryRequestGuard.stop(e))break
                                 }
                                 if(finished)break
-                                val advanced=before!=store.ltxJournal(record)
+                                val advanced=before!=store.ltxJournal(record)||destinationBefore!=LtxDestinationNames.progress()
                                 stalls=if(advanced)0 else stalls+1
                                 if(stalls>=2){archiveError=archiveError?:"归档连续两轮无进展，保留断点";break}
                                 delay(1000)

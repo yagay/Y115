@@ -579,40 +579,21 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val names=mutableMapOf<String,List<FileBean>>()
         val reserved=mutableSetOf<String>()
         fun key(name:String)=name.lowercase(java.util.Locale.ROOT)
+        // Reuse the direct target-directory snapshot. Never use fuzzy files/search here.
+        var destinationReady=false
         suspend fun named(name:String):List<FileBean>{
             val k=key(name)
             names[k]?.let{return it}
-            store.index.cachedLtxName(current.account,target,name)?.let{names[k]=it;return it}
-            val found=mutableListOf<FileBean>()
-            var offset=0
-            val seen=mutableSetOf<String>()
-            repeat(3){
-                check(allowMove()){"LTX 同名核实暂停"}
-                prepareBudget()
-                val response=DirectoryRequestGuard.auxiliary{repo.search(target,name,offset=offset,limit=100)}
-                session.requireValid()
-                check(response.isSuccess&&response.count>=0){"LTX 同名核实失败"}
-                val rows=response.fileBeanList
-                if(!rows.all{seen.add(it.fileId.ifBlank{it.categoryId})}){
-                    UnifiedLog.event("magnet","ltx_name_search_duplicate_page")
-                    error("LTX 同名分页重复，待核实")
-                }
-                for(file in rows.filter{it.name.equals(name,true)}){
-                    val belongs=if(file.fileId.isNotBlank())DirectoryScope.fileBelongs(target,file.parentId,file.categoryId)&&
-                        (file.parentId==target||file.categoryId==target) else file.parentId==target&&DirectoryScope.childFolder(target,file.categoryId,file.parentId)
-                    if(belongs)found.add(file)
-                    else check(file.parentId.isNotBlank()||file.categoryId.isNotBlank()){"LTX 同名结果归属不明确"}
-                }
-                offset+=rows.size
-                if(offset>=response.count){
-                    val exact=found.distinctBy{it.fileId.ifBlank{it.categoryId}}
-                    names[k]=exact;store.index.cacheLtxName(current.account,target,name,exact)
-                    return exact
-                }
-                check(rows.isNotEmpty()){"LTX 同名分页不完整"}
+            if(!destinationReady){
+                LtxDestinationNames.ensure(repo,current.account,target,allowMove,{
+                    prepareBudget()
+                })
+                destinationReady=true
             }
-            UnifiedLog.event("magnet","ltx_name_search_page_limit")
-            error("LTX 同名查询超过安全页数，待核实")
+            val exact=LtxDestinationNames.matches(current.account,target,name)
+                ?:throw LtxPreparationDeferred()
+            names[k]=exact
+            return exact
         }
         val mode=LtxConflictPolicy.normalize(layout.ltxConflict)
         for(entry in selected.sortedByDescending{it.file.fileId in journal.sent}.take(10)){
@@ -627,7 +608,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 val parent=parentOf(live,file.fileId)
                 if(parent==target){
                     store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",true)
-                    store.index.cacheLtxName(current.account,target,live.fileName,listOf(file.copy(name=live.fileName,parentId=target,categoryId=target)))
+                    LtxDestinationNames.confirm(current.account,target,file.copy(name=live.fileName,parentId=target,categoryId=target))
                     complete(file.fileId);continue
                 }
                 if(parent!=entry.parent||live.paths.none{it.fileId==current.cid}){
@@ -697,8 +678,15 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 session.requireValid()
                 val body=mutableMapOf("pid" to target)
                 ids.forEachIndexed{index,id->body["fid[$index]"]=id}
-                val moved=DirectoryRequestGuard.auxiliary{repo.move(body)}
-                session.requireValid();check(moved.state){"LTX 批量移动结果待核实"}
+                LtxDestinationNames.expectMove(current.account,target,batch.map{(entry,name)->
+                    entry.file.copy(name=name,parentId=target,categoryId=target)
+                })
+                try{
+                    val moved=DirectoryRequestGuard.auxiliary{repo.move(body)}
+                    session.requireValid();check(moved.state){"LTX 批量移动结果待核实"}
+                }finally{
+                    LtxDestinationNames.finishExpectedMove(current.account,target)
+                }
                 for((entry,name) in batch){
                     val file=entry.file
                     store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",false)
@@ -715,7 +703,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 session.requireValid()
                 if(live.pickCode==file.pickCode&&parentOf(live,file.fileId)==target&&live.fileName.isNotBlank()){
                     store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",true)
-                    store.index.cacheLtxName(current.account,target,live.fileName,listOf(file.copy(name=live.fileName,parentId=target,categoryId=target)))
+                    LtxDestinationNames.confirm(current.account,target,file.copy(name=live.fileName,parentId=target,categoryId=target))
                     complete(file.fileId)
                 }
             }

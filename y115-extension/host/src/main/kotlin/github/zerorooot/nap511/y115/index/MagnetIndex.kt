@@ -469,11 +469,13 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         fun sessionChanged(){appContext?.let{runCatching{it.contentResolver.notifyChange(URI,null)}}}
         fun get(context:Context):MagnetIndex=instance?:synchronized(this){instance?:MagnetIndex(context.applicationContext).also{instance=it}}
         fun invalidateArchiveNames(account:String,folder:String?=null){
+            LtxDestinationNames.invalidate(account,folder)
             val app=appContext?:return
             if(!app.getDatabasePath("y115_magnet_index.db").exists())return
             runCatching{get(app).invalidateLtxNames(account,folder)}.onFailure{UnifiedLog.event("magnet_index","ltx_name_invalidate_failed",error=it)}
         }
         fun relocateRemote(account:String,ids:Collection<String>,destination:String){
+            LtxDestinationNames.onMove(account,ids,destination)
             val app=appContext?:return
             if(!app.getDatabasePath("y115_magnet_index.db").exists())return
             mutationEpoch.incrementAndGet()
@@ -483,6 +485,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             }
         }
         fun invalidateRemote(account:String,ids:Collection<String>){
+            LtxDestinationNames.invalidate(account)
             val app=appContext?:return
             if(!app.getDatabasePath("y115_magnet_index.db").exists())return
             mutationEpoch.incrementAndGet()
