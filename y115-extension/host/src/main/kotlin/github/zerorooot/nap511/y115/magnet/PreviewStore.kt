@@ -195,7 +195,7 @@ class PreviewStore(context: Context) {
         val completed=index.cloudHistory(account,resource=cid,completedOnly=true).map{it.task}.filter{it.status==2&&it.fileId==cid&&it.wpPathId!=cid&&it.infoHash.lowercase(java.util.Locale.ROOT).matches(Regex("[0-9a-f]{40}"))}
         val hashes=completed.map{it.infoHash.lowercase(java.util.Locale.ROOT)}.distinct()
         if(hashes.size!=1){
-            if(existing!=null&&existing.submitted&&existing.completedProof&&existing.name==name)return@synchronized existing
+            if(hashes.isEmpty()&&existing!=null&&existing.submitted&&existing.completedProof&&existing.name==name)return@synchronized existing
             UnifiedLog.event("magnet",if(hashes.isEmpty())"ltx_cid_repair_no_exact_history" else "ltx_cid_repair_ambiguous")
             return@synchronized null
         }
@@ -203,8 +203,8 @@ class PreviewStore(context: Context) {
         if(existing!=null&&existing.hash!=hash)return@synchronized null
         val task=completed.first()
         val now=System.currentTimeMillis()
-        val repaired=existing?.copy(name=name,parent=parent,touched=now,submitted=true,completedProof=true,observedLtx=true,magnetName=MagnetTitlePolicy.valid(hash,task.name)?:existing.magnetName)
-            ?:PreviewRecord(account,java.util.UUID.randomUUID().toString(),hash,cid,parent,name,now,now,submitted=true,completedProof=true,observedLtx=true,magnetName=MagnetTitlePolicy.valid(hash,task.name))
+        val repaired=existing?.copy(name=name,parent=parent,touched=now,submitted=true,completedProof=true,magnetName=MagnetTitlePolicy.valid(hash,task.name)?:existing.magnetName)
+            ?:PreviewRecord(account,java.util.UUID.randomUUID().toString(),hash,cid,parent,name,now,now,submitted=true,completedProof=true,magnetName=MagnetTitlePolicy.valid(hash,task.name))
         database.putRecord(repaired)
         index.rememberReverseTask(account,cid,hash,task.name)
         index.recordCompleted(account,listOf(hash))

@@ -574,7 +574,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             onProgress(eligible.count{it.file.fileId in journal.done},eligible.size)
         }
         fun verified(file:FileBean,live:FileInfo){
-            store.index.confirmLtxVideo(current.account,current.hash,current.cid,target,file.copy(name=live.fileName,sha1=live.sha1.ifBlank{file.sha1},size=live.size.ifBlank{file.size}),layout.ltxMinMb)
+            store.index.confirmLtxVideo(current.account,current.hash,current.cid,target,file.copy(name=live.fileName,sha1=live.sha1.ifBlank{file.sha1},size=live.size.takeIf{it.toLongOrNull()?.let{n->n>0}==true}?:file.size),layout.ltxMinMb)
             LtxDestinationNames.confirm(current.account,target,file.copy(name=live.fileName,parentId=target,categoryId=target))
             complete(file.fileId)
             UnifiedLog.event("magnet","ltx_file_move_verified")
@@ -673,7 +673,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                         val live=info(duplicate.fileId)
                         if(live.pickCode==duplicate.pickCode&&parentOf(live,duplicate.fileId)==target&&
                             LtxConflictPolicy.sameContent(sourceSha,live.sha1,file.size,live.size)){
-                            store.index.confirmLtxVideo(current.account,current.hash,current.cid,target,duplicate.copy(name=live.fileName,sha1=live.sha1,size=live.size.ifBlank{duplicate.size}),layout.ltxMinMb,sourceFile=file)
+                            store.index.confirmLtxVideo(current.account,current.hash,current.cid,target,duplicate.copy(name=live.fileName,sha1=live.sha1,size=live.size.takeIf{it.toLongOrNull()?.let{n->n>0}==true}?:duplicate.size),layout.ltxMinMb,sourceFile=file)
                             complete(file.fileId)
                             UnifiedLog.event("magnet","ltx_duplicate_linked")
                             continue
