@@ -493,7 +493,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     }
 
     /** Classify first; then archive bounded batches with persistent per-file progress. */
-    suspend fun archiveCompletedLtx(item:PreviewRecord,allowMove:suspend ()->Boolean={true}):Boolean=submitLock.withLock{
+    suspend fun archiveCompletedLtx(item:PreviewRecord,allowMove:suspend ()->Boolean={true},onProgress:(Int,Int)->Unit={_,_->}):Boolean=submitLock.withLock{
         val current=store.latest(item)?:return@withLock false
         if(!store.ltxArchivePending(current))return@withLock true
         if(!layout.classifyTemp||!current.submitted||!current.completedProof||current.superseded||!allowMove()||PreviewUse.busy())return@withLock false
@@ -548,8 +548,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             if(!verified)return@withLock false
         }else store.categoryUpdate(current,categoryTarget,true,current.magnetName,null)
         if(!layout.archiveLtx){store.finishLtxArchive(current);return@withLock true}
-        val selected=journal.files.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1,layout.ltxMinMb)&&
-            DirectoryScope.validId(it.file.fileId)&&it.file.fileId!="0"&&it.file.pickCode.isNotBlank()&&it.file.fileId !in journal.done}
+        val eligible=journal.files.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1,layout.ltxMinMb)&&
+            DirectoryScope.validId(it.file.fileId)&&it.file.fileId!="0"&&it.file.pickCode.isNotBlank()}
+        val selected=eligible.filter{it.file.fileId !in journal.done}
+        onProgress(eligible.count{it.file.fileId in journal.done},eligible.size)
         if(selected.isEmpty()){store.finishLtxArchive(current);return@withLock true}
         val target=cloud.ltxArchive(current.account,layout).cid
         session.requireValid()
@@ -572,6 +574,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         fun complete(id:String){
             journal=journal.copy(done=journal.done+id,sent=journal.sent-id)
             store.saveLtxJournal(current,journal)
+            onProgress(eligible.count{it.file.fileId in journal.done},eligible.size)
         }
         val names=mutableMapOf<String,List<FileBean>>()
         val reserved=mutableSetOf<String>()
@@ -590,7 +593,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 session.requireValid()
                 check(response.isSuccess&&response.count>=0){"LTX 同名核实失败"}
                 val rows=response.fileBeanList
-                check(rows.all{seen.add(it.fileId.ifBlank{it.categoryId})}){"LTX 同名分页重复"}
+                if(!rows.all{seen.add(it.fileId.ifBlank{it.categoryId})}){
+                    UnifiedLog.event("magnet","ltx_name_search_duplicate_page")
+                    error("LTX 同名分页重复，待核实")
+                }
                 for(file in rows.filter{it.name.equals(name,true)}){
                     val belongs=if(file.fileId.isNotBlank())DirectoryScope.fileBelongs(target,file.parentId,file.categoryId)&&
                         (file.parentId==target||file.categoryId==target) else file.parentId==target&&DirectoryScope.childFolder(target,file.categoryId,file.parentId)
@@ -605,7 +611,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 }
                 check(rows.isNotEmpty()){"LTX 同名分页不完整"}
             }
-            error("LTX 同名查询超过安全页数")
+            UnifiedLog.event("magnet","ltx_name_search_page_limit")
+            error("LTX 同名查询超过安全页数，待核实")
         }
         val mode=LtxConflictPolicy.normalize(layout.ltxConflict)
         for(entry in selected.sortedByDescending{it.file.fileId in journal.sent}.take(10)){
@@ -801,7 +808,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return store.reverseMagnets(account,id,isFolder,pickCode)
     }
     /** Explicit single-folder operation. No history lookup or sibling directory traversal. */
-    suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,expectedParent:String?=null,allowMove:suspend ()->Boolean={true}):FolderCategoryResult=submitLock.withLock{
+    suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,expectedParent:String?=null,allowMove:suspend ()->Boolean={true},scheduleArchive:Boolean=true):FolderCategoryResult=submitLock.withLock{
         require(DirectoryScope.validId(cid)&&cid!="0"&&name !in TempCategoryPolicy.categories)
         val session=SessionGuard.capture(account)
         layout.validate()
@@ -824,7 +831,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val manual=store.manualCategory(account,cid,match?.hash?:record?.hash)
             val alreadyLtx=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX}
             if(alreadyLtx&&manual!=TempCategoryPolicy.OTHER&&layout.archiveLtx&&layout.classifyTemp){
-                if(record!=null)store.enqueueExistingLtx(record)
+                if(record!=null)store.enqueueExistingLtx(record,scheduleArchive)
                 else UnifiedLog.event("magnet","ltx_existing_no_record")
             }
             // Return before target resolution or move; no category directory is created for skipped items.
@@ -876,7 +883,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             store.setManualCategory(account,cid,match?.hash?:record?.hash,category)
         }
         if(selected==TempCategoryPolicy.LTX&&layout.classifyTemp&&layout.archiveLtx){
-            if(record!=null)store.enqueueExistingLtx(record)
+            if(record!=null)store.enqueueExistingLtx(record,scheduleArchive)
             else UnifiedLog.event("magnet","ltx_existing_no_record")
         }
         UnifiedLog.event("magnet","manual_category_done")

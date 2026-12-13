@@ -75,12 +75,19 @@ private fun CategoryJobProgress(job:CategoryJob,store:CategoryJobs,details:Boole
         Text(categoryCounts(job),style=MaterialTheme.typography.bodySmall)
         if(job.current.isNotBlank())Text("当前："+job.current,style=MaterialTheme.typography.bodySmall)
         if(job.notice.isNotBlank())Text(job.notice,style=MaterialTheme.typography.bodySmall)
+        job.archiveTotal?.let{total->
+            Text("当前目录视频归档：${job.archiveDone?:0}/$total")
+            LinearProgressIndicator(progress={(job.archiveDone?:0).toFloat()/total.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
+        }
         Row{
             if(!job.terminal){
                 TextButton(onClick={store.control(job.account,job.id,if(job.state=="paused")"queued" else "paused")}){Text(if(job.state=="paused")"继续" else "暂停")}
                 TextButton(onClick={store.control(job.account,job.id,"cancelled")}){Text("停止")}
             }
             if(!job.active&&(job.unresolved>0||job.remaining>0))TextButton(onClick={store.retryUnresolved(job.account,job.id)}){Text("重试未完成")}
+        }
+        if(!job.active&&job.layout.archiveLtx&&job.category!=TempCategoryPolicy.OTHER&&job.results.any{it.status in listOf("success","moved","already","archive_pending")||it.status=="skipped"&&it.message.contains("已在 LTX")}){
+            TextButton(onClick={store.recheckArchive(job.account,job.id)}){Text("复核已有 LTX 视频归档")}
         }
         if(details)LazyColumn(Modifier.heightIn(max=260.dp)){
             items(job.folders,key={it.cid}){folder->

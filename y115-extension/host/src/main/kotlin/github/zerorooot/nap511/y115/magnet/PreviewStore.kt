@@ -188,7 +188,7 @@ class PreviewStore(context: Context) {
         prefs.edit().putInt(ltxFailureKey(item),failures).putLong(ltxRetryKey(item),System.currentTimeMillis()+delay).apply()
     }
     fun ltxArchivePending(item:PreviewRecord)=prefs.getBoolean("ltx_archive_pending_"+item.account+"_"+item.key,false)
-    fun enqueueExistingLtx(item:PreviewRecord):Boolean=synchronized(lock){
+    fun enqueueExistingLtx(item:PreviewRecord,schedule:Boolean=true):Boolean=synchronized(lock){
         val current=latest(item)?:return@synchronized false
         if(current.superseded||!current.submitted)return@synchronized false
         val proof=current.completedProof||index.cloudHistory(current.account,hash=current.hash,completedOnly=true).any{it.task.status==2&&(it.task.fileId==current.cid||it.task.wpPathId==current.cid)}
@@ -200,7 +200,7 @@ class PreviewStore(context: Context) {
         if(!current.observedLtx)observeLtx(current)
         queueLtxArchive(current)
         prefs.edit().remove(ltxRetryKey(current)).remove(ltxFailureKey(current)).apply()
-        LtxArchiveWorker.schedule(app,current.account,true)
+        if(schedule)LtxArchiveWorker.schedule(app,current.account,true)
         UnifiedLog.event("magnet","ltx_existing_queued")
         true
     }

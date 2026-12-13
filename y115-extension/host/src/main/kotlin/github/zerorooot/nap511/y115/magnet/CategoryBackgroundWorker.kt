@@ -20,11 +20,12 @@ import kotlinx.coroutines.sync.withLock
 
 internal data class CategoryJobFolder(val cid:String,val name:String,val recheck:Boolean?=null)
 internal data class CategoryJobResult(val cid:String,val name:String,val status:String,val message:String){
-    val needsReview get()=status=="failed"||status=="unverified"||(status=="skipped"&&message.contains("未发现 LTX"))
+    val needsReview get()=status=="archive_pending"||status=="failed"||status=="unverified"||(status=="skipped"&&message.contains("未发现 LTX"))
 }
 internal data class CategoryJob(val id:String,val account:String,val parent:String,val layout:CloudDirectoryLayout,
     val category:String?,val folders:List<CategoryJobFolder>,val results:List<CategoryJobResult> = emptyList(),
-    val state:String="queued",val current:String="",val currentCid:String="",val notice:String=""){
+    val state:String="queued",val current:String="",val currentCid:String="",val notice:String="",
+    val archiveDone:Int?=null,val archiveTotal:Int?=null){
     val terminal get()=state=="done"||state=="review"||state=="cancelled"
     val active get()=state=="queued"||state=="running"
     val unresolved get()=results.count{it.needsReview}
@@ -75,6 +76,16 @@ internal class CategoryJobs(private val context:Context){
             CategoryForegroundService.start(context,account)
         }
     }
+    fun recheckArchive(account:String,id:String){
+        update(account,id){job->
+            if(job.active||!job.layout.archiveLtx||job.category==TempCategoryPolicy.OTHER)return@update job
+            val retry=job.results.filter{it.status in listOf("success","moved","already","archive_pending")||it.status=="skipped"&&it.message.contains("已在 LTX")}.map{it.cid}.toSet()
+            if(retry.isEmpty())return@update job
+            job.copy(state="queued",results=job.results.filterNot{it.cid in retry},folders=job.folders.map{if(it.cid in retry)it.copy(recheck=true)else it},notice="重新核实旧版 LTX 视频归档",archiveDone=null,archiveTotal=null)
+        }
+        opened.value=id
+        if(list(account).any{it.id==id&&it.active})CategoryForegroundService.start(context,account)
+    }
     fun retryUnresolved(account:String,id:String){
         update(account,id){job->
             if(job.active)return@update job
@@ -90,6 +101,9 @@ internal class CategoryJobs(private val context:Context){
         private val lock=Any()
         val changes=MutableStateFlow(0L)
         val opened=MutableStateFlow<String?>(null)
+        fun ownsArchive(context:Context,account:String,cid:String):Boolean=CategoryJobs(context).list(account).any{job->
+            job.active&&job.layout.archiveLtx&&job.category!=TempCategoryPolicy.OTHER&&job.folders.any{it.cid==cid}&&job.results.none{it.cid==cid}
+        }
         fun retireLegacy(context:Context,account:String){
             if(account.isBlank())return
             CategoryJobs(context).migrate(account)
@@ -150,19 +164,61 @@ internal object CategoryForegroundRunner{
                     continue
                 }
                 val resumed=current()?.currentCid==folder.cid||folder.recheck==true
-                jobs.update(account,job.id){if(it.active)it.copy(current=folder.name,currentCid=folder.cid,notice="正在核实目录并分类")else it}
-                val service=PreviewRepository(repo,PreviewStore(context)).apply{layout=job.layout}
+                jobs.update(account,job.id){if(it.active)it.copy(current=folder.name,currentCid=folder.cid,notice="正在核实目录并分类",archiveDone=null,archiveTotal=null)else it}
+                val store=PreviewStore(context)
+                val service=PreviewRepository(repo,store).apply{layout=job.layout}
                 try{
                     val result=withContext(Dispatchers.IO+MaintenanceBudget(account,false,24)+DirectoryBudget(24)){
-                        service.classifySelectedFolder(account,folder.cid,folder.name,job.category,expectedParent=if(resumed)null else job.parent,allowMove={safe()})
+                        service.classifySelectedFolder(account,folder.cid,folder.name,job.category,expectedParent=if(resumed)null else job.parent,allowMove={safe()},scheduleArchive=false)
                     }
-                    val status=when(result.skipped){
+                    var status=when(result.skipped){
                         CategorySkip.NO_LTX_EVIDENCE->"unverified"
                         CategorySkip.ALREADY_LTX->"already"
                         CategorySkip.MANUAL->"skipped"
                         null->if(result.moved)"moved" else "already"
                     }
-                    jobs.update(account,job.id){it.copy(current="",currentCid="",notice="",results=(it.results+CategoryJobResult(folder.cid,folder.name,status,result.message)).distinctBy{r->r.cid})}
+                    var message=result.message
+                    val wantsArchive=job.layout.classifyTemp&&job.layout.archiveLtx&&(result.category==TempCategoryPolicy.LTX||result.skipped==CategorySkip.ALREADY_LTX)
+                    if(wantsArchive){
+                        note("running","文件夹已分类，正在归档视频")
+                        val record=store.activeRecords(account).firstOrNull{it.cid==folder.cid&&it.name==folder.name}
+                        if(record==null||!store.enqueueExistingLtx(record,schedule=false)){
+                            status="archive_pending";message+="；视频归档待核实：缺少可靠磁力关联或完成凭证"
+                        }else{
+                            var stalls=0
+                            var finished=false
+                            var archiveError:String?=null
+                            while(safe()&&!finished){
+                                val before=store.ltxJournal(record)
+                                try{
+                                    finished=withContext(Dispatchers.IO+MaintenanceBudget(account,false,24)+DirectoryBudget(24)){
+                                        service.archiveCompletedLtx(record,allowMove={safe()},onProgress={done,total->
+                                            jobs.update(account,job.id){it.copy(archiveDone=done,archiveTotal=total,notice="正在核实视频归档 $done/$total")}
+                                        })
+                                    }
+                                }catch(e:CancellationException){throw e}
+                                catch(e:Exception){
+                                    if(DirectoryRequestGuard.blocked()||AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred||!safe())throw e
+                                    archiveError=e.message?.take(150)?:LogSafety.errorType(e)
+                                    UnifiedLog.event("magnet","category_archive_deferred",error=e)
+                                    if(!DirectoryRequestGuard.stop(e))break
+                                }
+                                if(finished)break
+                                val advanced=before!=store.ltxJournal(record)
+                                stalls=if(advanced)0 else stalls+1
+                                if(stalls>=2){archiveError=archiveError?:"归档连续两轮无进展，保留断点";break}
+                                delay(1000)
+                            }
+                            if(!safe())throw DirectoryScanStopped("归档已暂停，返回后继续")
+                            if(finished){
+                                val snapshot=current()
+                                message+="；视频归档已核实 ${snapshot?.archiveDone?:0}/${snapshot?.archiveTotal?:0}（含已存在或按冲突策略处理）"
+                            }else{
+                                status="archive_pending";message+="；视频归档未完成："+(archiveError?:"待继续核实")
+                            }
+                        }
+                    }
+                    jobs.update(account,job.id){it.copy(current="",currentCid="",notice="",archiveDone=null,archiveTotal=null,results=(it.results+CategoryJobResult(folder.cid,folder.name,status,message)).distinctBy{r->r.cid})}
                     UnifiedLog.event("magnet","category_foreground_processed")
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){
