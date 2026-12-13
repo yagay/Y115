@@ -705,6 +705,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     store.index.recordMove(current.account,current.hash,current.cid,target,file.fileId,file.pickCode,"saved",true)
                     LtxDestinationNames.confirm(current.account,target,file.copy(name=live.fileName,parentId=target,categoryId=target))
                     complete(file.fileId)
+                    UnifiedLog.event("magnet","ltx_file_move_verified")
+                }else{
+                    LtxDestinationNames.invalidate(current.account,target)
+                    UnifiedLog.event("magnet","ltx_file_move_unverified")
                 }
             }
         }

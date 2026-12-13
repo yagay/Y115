@@ -38,20 +38,20 @@ internal object LtxDestinationNames {
     private fun current(account:String,target:String):Snapshot?=snapshot?.takeIf{
         it.account==account&&it.target==target&&it.revision==UserSessionManager.revision.value
     }
-    fun invalidate(account:String,folder:String?=null)=synchronized(lock){
+    fun invalidate(account:String,folder:String?=null):Unit=synchronized(lock){
         if(snapshot?.let{it.account==account&&(folder==null||it.target==folder)}==true)snapshot=null
     }
-    fun expectMove(account:String,target:String,rows:List<FileBean>)=synchronized(lock){
+    fun expectMove(account:String,target:String,rows:List<FileBean>):Unit=synchronized(lock){
         expected=Expected(account,target,rows)
     }
-    fun finishExpectedMove(account:String,target:String)=synchronized(lock){
+    fun finishExpectedMove(account:String,target:String):Unit=synchronized(lock){
         if(expected?.let{it.account==account&&it.target==target}==true){
             // No successful mutation callback: a remote move may still have taken place.
             expected=null
             invalidate(account,target)
         }
     }
-    fun onMove(account:String,ids:Collection<String>,destination:String)=synchronized(lock){
+    fun onMove(account:String,ids:Collection<String>,destination:String):Unit=synchronized(lock){
         val plan=expected?.takeIf{it.account==account&&it.target==destination&&it.rows.map{row->row.fileId}.toSet()==ids.toSet()}
         if(plan!=null)expected=null
         val s=snapshot?.takeIf{it.account==account}?:return@synchronized
@@ -66,7 +66,7 @@ internal object LtxDestinationNames {
         // If a direct child not yet seen during a scan was moved, next-page count
         // mismatch forces a safe restart instead of treating a partial index as complete.
     }
-    fun confirm(account:String,target:String,file:FileBean)=synchronized(lock){
+    fun confirm(account:String,target:String,file:FileBean):Unit=synchronized(lock){
         val s=current(account,target)?:return@synchronized
         if(!s.complete)return@synchronized
         if(file.fileId !in s.rows){snapshot=null;return@synchronized}
