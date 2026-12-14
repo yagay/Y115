@@ -29,7 +29,7 @@ internal enum class BatchCategoryScope(val label:String){
 private enum class BatchCategoryTarget(val label:String,val category:String?){
     LTX("移动到 LTX",TempCategoryPolicy.LTX),
     OTHER("移动到其他",TempCategoryPolicy.OTHER),
-    AUTO("自动分类（仅 LTX）",null)
+    AUTO("自动检测 LTX（含磁力名称及子目录）",null)
 }
 @Composable
 internal fun BatchCategoryDialog(
@@ -39,6 +39,7 @@ internal fun BatchCategoryDialog(
     val context=LocalContext.current.applicationContext
     var target by remember(request){mutableStateOf(BatchCategoryTarget.AUTO)}
     var notice by remember(request){mutableStateOf("")}
+    var recheckManual by remember(request){mutableStateOf(false)}
     var scope by remember(request){mutableStateOf(if(request.folders.isEmpty())BatchCategoryScope.ALL else BatchCategoryScope.SELECTED)}
     val folders=request.folders.distinctBy{it.categoryId}
     AlertDialog(onDismissRequest=onDismiss,title={Text("批量重新分类")},text={
@@ -52,6 +53,9 @@ internal fun BatchCategoryDialog(
             BatchCategoryTarget.entries.forEach{choice->
                 Row(verticalAlignment=Alignment.CenterVertically){RadioButton(target==choice,{target=choice});Text(choice.label)}
             }
+            if(target==BatchCategoryTarget.AUTO)Row(verticalAlignment=Alignment.CenterVertically){
+                Checkbox(checked=recheckManual,onCheckedChange={recheckManual=it});Text("重新检测手动分类的文件夹（仅有明确 LTX 证据时改类）")
+            }
             Text("使用独立前台服务顺序分类，可缩小窗口、切换其他应用；通知栏显示进度。")
             if(scope==BatchCategoryScope.SELECTED)LazyColumn(Modifier.heightIn(max=120.dp)){items(folders,key={it.categoryId}){Text(it.name,Modifier.padding(vertical=3.dp))}}
             if(notice.isNotBlank())Text(notice)
@@ -59,7 +63,7 @@ internal fun BatchCategoryDialog(
     },confirmButton={TextButton(onClick={
         if(!stillCurrent()){notice="账号或当前目录已变化";return@TextButton}
         try{
-            val job=CategoryJobs(context).submit(request,target.category,scope)
+            val job=CategoryJobs(context).submit(request,target.category,scope,recheckManual&&target==BatchCategoryTarget.AUTO)
             if(job==null){notice="没有可登记的文件夹，或当前目录已有未结束任务";return@TextButton}
             CategoryForegroundService.start(context,request.account)
             onFinished()
@@ -72,7 +76,7 @@ private fun categoryState(job:CategoryJob)=when(job.state){
     "queued"->"等待";"running"->"分类中";"paused"->"已暂停";"cancelled"->"已取消";"review"->"有未完成项目"
     else->if(job.unresolved>0||job.remaining>0)"有未完成项目" else "本轮结束"
 }
-private fun categoryCounts(job:CategoryJob)="实际移动 ${job.results.count{it.status=="moved"}} · 已在目标 ${job.results.count{it.status=="already"}} · 旧版确认 ${job.results.count{it.status=="success"}} · 跳过 ${job.results.count{it.status=="skipped"&&!it.needsReview}} · 待核实 ${job.unresolved} · 未检查 ${job.remaining}"
+private fun categoryCounts(job:CategoryJob)="实际移动 ${job.results.count{it.status=="moved"}} · 已在目标 ${job.results.count{it.status=="already"}} · 旧版确认 ${job.results.count{it.status=="success"}} · 跳过 ${job.results.count{it.status=="skipped"&&!it.needsReview}} · 待磁力/视频归档 ${job.results.count{it.status=="archive_pending"}} · 其他待核实 ${job.unresolved-job.results.count{it.status=="archive_pending"}} · 未检查 ${job.remaining}"
 
 @Composable
 private fun CategoryJobProgress(job:CategoryJob,store:CategoryJobs,details:Boolean=false){

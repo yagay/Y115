@@ -10,6 +10,9 @@ import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 private class LtxPreparationDeferred:Exception()
+internal data class CategoryEvidenceScan(val queue:List<LtxScanCursor>,val parent:String,val name:String,
+    val visited:Set<String> = emptySet(),val seen:Set<String> = emptySet(),val started:Long=System.currentTimeMillis(),val total:Int?=null)
+private enum class CategoryEvidence{POSITIVE,NEGATIVE,INCOMPLETE}
 data class PreviewEntry(val file: FileBean, val parent: String, val path: String)
 data class PreviewScan(val files: List<PreviewEntry>, val truncated: Boolean)
 data class PreviewTaskState(val task: OfflineTask, val type: OfflineTaskType, val sourcePage:Int=1)
@@ -817,7 +820,47 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return store.reverseMagnets(account,id,isFolder,pickCode)
     }
     /** Explicit single-folder operation. No history lookup or sibling directory traversal. */
-    suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,expectedParent:String?=null,allowMove:suspend ()->Boolean={true},scheduleArchive:Boolean=true):FolderCategoryResult=submitLock.withLock{
+    /** Only the selected task subtree; save each page and resume under the same bounded request budget. */
+    private suspend fun inspectCategoryEvidence(account:String,cid:String,name:String,parent:String,scope:String,allowMove:suspend ()->Boolean):CategoryEvidence{
+        val session=SessionGuard.capture(account)
+        var state=store.categoryEvidence(account,cid,scope)?.takeIf{it.parent==parent&&it.name==name&&System.currentTimeMillis()-it.started<24L*60*60*1000}
+            ?:CategoryEvidenceScan(listOf(LtxScanCursor(cid)),parent,name)
+        fun incomplete():CategoryEvidence{store.clearCategoryEvidence(account,cid,scope);return CategoryEvidence.INCOMPLETE}
+        repeat(6){
+            if(state.queue.isEmpty()){store.clearCategoryEvidence(account,cid,scope);return CategoryEvidence.NEGATIVE}
+            if(!allowMove()||PreviewUse.busy())throw DirectoryScanStopped("分类内容检查已暂停")
+            val cursor=state.queue.first()
+            val page=repo.getFiles(cid=cursor.cid,limit=200,offset=cursor.offset,fcMix=1,order="file_name",asc=1)
+            session.requireValid()
+            val path=page.path
+            val root=path.firstOrNull{it.cid==cid}
+            if(!page.isSuccess||!DirectoryScope.matches(cursor.cid,page.cid,path.lastOrNull()?.cid)||root?.pid!=parent||root?.name!=name)return incomplete()
+            val rows=page.fileBeanList
+            val keys=rows.map{if(it.fileId.isNotBlank())"f:"+it.fileId else "d:"+it.categoryId}
+            val next=cursor.offset+rows.size
+            if(page.count<0||next>page.count||(state.total!=null&&state.total!=page.count)||(rows.isEmpty()&&next<page.count)||keys.distinct().size!=keys.size||keys.any{it in state.seen})return incomplete()
+            val children=mutableListOf<LtxScanCursor>()
+            var positive=false
+            for(row in rows){
+                if(row.fileId.isBlank()){
+                    if(!DirectoryScope.childFolder(cursor.cid,row.categoryId,row.parentId)||row.categoryId==cid||row.categoryId in state.visited||state.queue.any{it.cid==row.categoryId})return incomplete()
+                    children.add(LtxScanCursor(row.categoryId))
+                }else if(!DirectoryScope.validId(row.fileId)||row.fileId=="0"||!DirectoryScope.fileBelongs(cursor.cid,row.parentId,row.categoryId))return incomplete()
+                if(row.name.contains("LTX",true))positive=true
+            }
+            if(positive){store.clearCategoryEvidence(account,cid,scope);UnifiedLog.event("magnet","category_recursive_ltx_found");return CategoryEvidence.POSITIVE}
+            val rest=state.queue.drop(1)+children
+            val queue=if(next<page.count)listOf(cursor.copy(offset=next))+rest else rest
+            val visited=if(next>=page.count)state.visited+cursor.cid else state.visited
+            if(visited.size+queue.size>200||state.seen.size+keys.size>5000)return incomplete()
+            state=state.copy(queue=queue,visited=visited,seen=state.seen+keys,total=if(next<page.count)page.count else null)
+            store.saveCategoryEvidence(account,cid,scope,state)
+        }
+        if(state.queue.isEmpty()){store.clearCategoryEvidence(account,cid,scope);return CategoryEvidence.NEGATIVE}
+        if(scope=="single")return CategoryEvidence.INCOMPLETE
+        throw DirectoryScanStopped("分类内容分段检查，继续下一批")
+    }
+    suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,expectedParent:String?=null,allowMove:suspend ()->Boolean={true},scheduleArchive:Boolean=true,recheckManual:Boolean=false,evidenceScope:String="single"):FolderCategoryResult=submitLock.withLock{
         require(DirectoryScope.validId(cid)&&cid!="0"&&name !in TempCategoryPolicy.categories)
         val session=SessionGuard.capture(account)
         layout.validate()
@@ -838,35 +881,48 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val reverse=store.reverseMagnets(account,cid,true)
         check(reverse.size<=1){"该文件夹关联多个磁力，不能整体自动分类"}
         val match=reverse.singleOrNull()
+        val hash=match?.hash?:record?.hash.orEmpty()
+        val manual=store.manualCategory(account,cid,hash)
+        val alreadyLtx=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX}
+        val alreadyOther=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==TempCategoryPolicy.OTHER}
         val selected=if(category!=null)category else {
-            val manual=store.manualCategory(account,cid,match?.hash?:record?.hash)
-            val alreadyLtx=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX}
-            if(alreadyLtx&&manual!=TempCategoryPolicy.OTHER&&layout.archiveLtx&&layout.classifyTemp){
-                if(record!=null){if(scheduleArchive)store.enqueueExistingLtx(record,layout=layout)}
-                else UnifiedLog.event("magnet","ltx_existing_no_record")
+            if(alreadyLtx&&manual!=TempCategoryPolicy.OTHER){
+                if(layout.archiveLtx&&layout.classifyTemp){
+                    if(record!=null){if(scheduleArchive)store.enqueueExistingLtx(record,layout=layout)}
+                    else UnifiedLog.event("magnet","ltx_existing_no_record")
+                }
+                return@withLock FolderCategoryResult(skipped=CategorySkip.ALREADY_LTX)
             }
-            // Return before target resolution or move; no category directory is created for skipped items.
-            val initialSkip=TempCategoryPolicy.automaticSkip(manual,alreadyLtx,true)
-            if(initialSkip!=null)return@withLock FolderCategoryResult(skipped=initialSkip)
-            val hash=match?.hash?:record?.hash.orEmpty()
-            val title=match?.name?:record?.magnetName?.let{MagnetTitlePolicy.valid(hash,it)}
-            var positive=match?.category==TempCategoryPolicy.LTX||record?.observedLtx==true||
-                store.index.hasLtx(account,hash)||title?.contains("LTX",true)==true||
-                (!name.startsWith("Y115-preview-",true)&&name.contains("LTX",true))
+            if(manual!=null&&!recheckManual)return@withLock FolderCategoryResult(skipped=CategorySkip.MANUAL)
+            // Every exact magnet title is independent positive evidence. Do not let a preferred
+            // display title hide an LTX marker in a different locally confirmed title.
+            val exactHistory=store.index.cloudHistory(account,resource=cid,completedOnly=true).map{it.task}
+                .filter{it.status==2&&it.fileId==cid&&it.wpPathId!=cid&&(hash.isBlank()||it.infoHash.equals(hash,true))}
+            val titleCandidates=buildList<String>{
+                match?.name?.let{add(it)}
+                record?.magnetName?.let{add(it)}
+                if(hash.isNotBlank()){
+                    store.categoryCachedTitle(account,hash)?.let{add(it)}
+                    store.index.reverseTasks(account,cid).filter{it.hash.equals(hash,true)}.mapNotNullTo(this){it.name}
+                    store.index.cloudHistory(account,hash=hash).mapTo(this){it.task.name}
+                }
+                exactHistory.mapTo(this){it.name}
+            }
+            val magnetPositive=titleCandidates.any{it.contains("LTX",true)}
+            var positive=magnetPositive||match?.category==TempCategoryPolicy.LTX||record?.observedLtx==true||
+                store.index.hasLtx(account,hash)||(!name.startsWith("Y115-preview-",true)&&name.contains("LTX",true))
+            if(magnetPositive)UnifiedLog.event("magnet","category_magnet_title_ltx")
             if(!positive){
-                // Bounded inspection: missing/partial evidence is never grounds to move to OTHER.
-                val listing=repo.getFiles(cid=cid,limit=200,offset=0,fcMix=1)
-                session.requireValid()
-                check(listing.isSuccess&&DirectoryScope.matches(cid,listing.cid,listing.path.lastOrNull()?.cid)){"无法核实当前文件夹"}
-                val names=listing.fileBeanList.map{it.name}
-                positive=names.any{it.contains("LTX",true)}
-                if(positive){
-                    if(record!=null)store.observeLtx(record)
-                    if(hash.isNotBlank())store.index.recordLtx(account,hash,names)
+                when(inspectCategoryEvidence(account,cid,name,actual,evidenceScope,allowMove)){
+                    CategoryEvidence.POSITIVE->positive=true
+                    CategoryEvidence.NEGATIVE->if(alreadyOther)return@withLock FolderCategoryResult(category=TempCategoryPolicy.OTHER)
+                    CategoryEvidence.INCOMPLETE->UnifiedLog.event("magnet","category_recursive_incomplete")
                 }
             }
-            val skip=TempCategoryPolicy.automaticSkip(store.manualCategory(account,cid,match?.hash?:record?.hash),alreadyLtx,positive)
-            if(skip!=null)return@withLock FolderCategoryResult(skipped=skip)
+            if(!positive)return@withLock FolderCategoryResult(skipped=CategorySkip.NO_LTX_EVIDENCE)
+            if(record!=null)store.observeLtx(record)
+            if(hash.isNotBlank())store.index.recordLtx(account,hash,titleCandidates+listOf("LTX"))
+            store.clearCategoryEvidence(account,cid,evidenceScope)
             TempCategoryPolicy.LTX
         }
         require(selected in TempCategoryPolicy.categories)
@@ -891,7 +947,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }else if(record!=null)store.categoryUpdate(record,actual,true,record.magnetName,null)
         session.requireValid()
         if(category!=null&&category!=TempCategoryPolicy.UNKNOWN){
-            store.setManualCategory(account,cid,match?.hash?:record?.hash,category)
+            store.setManualCategory(account,cid,hash,category)
+        }else if(recheckManual&&manual==TempCategoryPolicy.OTHER&&selected==TempCategoryPolicy.LTX){
+            // Change only this directory's override, after its new location was verified.
+            store.setManualCategory(account,cid,null,TempCategoryPolicy.LTX)
         }
         if(selected==TempCategoryPolicy.LTX&&layout.classifyTemp&&layout.archiveLtx){
             if(record!=null){if(scheduleArchive)store.enqueueExistingLtx(record,layout=layout)}

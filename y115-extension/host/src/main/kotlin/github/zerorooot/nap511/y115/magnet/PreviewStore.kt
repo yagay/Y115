@@ -178,6 +178,13 @@ class PreviewStore(context: Context) {
         }
         check(editor.commit()){"手动分类保存失败"}
     }
+    internal fun categoryCachedTitle(account:String,hash:String):String?=MagnetParseQueue(app).cachedTitle(account,hash)
+    internal fun categoryEvidence(account:String,cid:String,scope:String):CategoryEvidenceScan?=
+        prefs.getString("category_evidence_v1_${account}_${cid}_$scope",null)?.let{raw->runCatching{gson.fromJson(raw,CategoryEvidenceScan::class.java)}.getOrNull()}
+    internal fun saveCategoryEvidence(account:String,cid:String,scope:String,scan:CategoryEvidenceScan){
+        check(prefs.edit().putString("category_evidence_v1_${account}_${cid}_$scope",gson.toJson(scan)).commit()){"分类内容检查断点保存失败"}
+    }
+    internal fun clearCategoryEvidence(account:String,cid:String,scope:String){prefs.edit().remove("category_evidence_v1_${account}_${cid}_$scope").apply()}
     fun ltxArchiveAttempt(item:PreviewRecord)=prefs.getLong("ltx_attempt_"+item.account+"_"+item.key,0L)
     fun markLtxArchiveAttempt(item:PreviewRecord){prefs.edit().putLong("ltx_attempt_"+item.account+"_"+item.key,System.currentTimeMillis()).apply()}
     private fun ltxRetryKey(item:PreviewRecord)="ltx_retry_"+item.account+"_"+item.key

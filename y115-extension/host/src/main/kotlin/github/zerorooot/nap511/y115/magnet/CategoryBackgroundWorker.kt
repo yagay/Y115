@@ -29,7 +29,7 @@ internal data class CategoryJobResult(val cid:String,val name:String,val status:
 internal data class CategoryJob(val id:String,val account:String,val parent:String,val layout:CloudDirectoryLayout,
     val category:String?,val folders:List<CategoryJobFolder>,val results:List<CategoryJobResult> = emptyList(),
     val state:String="queued",val current:String="",val currentCid:String="",val notice:String="",
-    val archiveDone:Int?=null,val archiveTotal:Int?=null,val discovery:CategoryDiscovery?=null,val registration:CategoryRegistration?=null){
+    val archiveDone:Int?=null,val archiveTotal:Int?=null,val discovery:CategoryDiscovery?=null,val registration:CategoryRegistration?=null,val recheckManual:Boolean?=null){
     val discovering get()=discovery?.complete==false
     val terminal get()=state=="done"||state=="review"||state=="cancelled"
     val active get()=state=="queued"||state=="running"
@@ -62,7 +62,7 @@ internal class CategoryJobs(private val context:Context){
     private fun occupied(rows:List<CategoryJob>,except:String?=null):Set<String> = rows.filter{!it.terminal&&it.id!=except}.flatMap{job->
         val finished=job.results.map{it.cid}.toHashSet();job.folders.filter{it.cid !in finished}.map{it.cid}
     }.toSet()
-    fun submit(request:BatchCategoryRequest,category:String?,scope:BatchCategoryScope=BatchCategoryScope.SELECTED):CategoryJob?=synchronized(lock){
+    fun submit(request:BatchCategoryRequest,category:String?,scope:BatchCategoryScope=BatchCategoryScope.SELECTED,recheckManual:Boolean=false):CategoryJob?=synchronized(lock){
         migrate(request.account)
         val rows=list(request.account)
         if(scope!=BatchCategoryScope.SELECTED&&rows.any{!it.terminal&&it.parent==request.parentCid})return@synchronized null
@@ -72,10 +72,10 @@ internal class CategoryJobs(private val context:Context){
         val selected=valid.filter{it.categoryId !in occupied}.map{CategoryJobFolder(it.categoryId,it.name)}
         val full=scope!=BatchCategoryScope.SELECTED
         if(!full&&selected.isEmpty())return@synchronized null
-        val checked=if(scope==BatchCategoryScope.MISSING)rows.filter{it.parent==request.parentCid&&it.layout==request.layout&&it.category==category}.flatMap{it.results}.map{it.cid}.toSet() else emptySet()
+        val checked=if(scope==BatchCategoryScope.MISSING)rows.filter{it.parent==request.parentCid&&it.layout==request.layout&&it.category==category}.flatMap{it.results}.filter{!it.needsReview&&!(recheckManual&&it.status=="skipped")}.map{it.cid}.toSet() else emptySet()
         val job=CategoryJob(java.util.UUID.randomUUID().toString(),request.account,request.parentCid,request.layout,category,
             if(full)emptyList() else selected,discovery=if(full)CategoryDiscovery(checkedIds=checked) else null,
-            registration=if(full)null else CategoryRegistration(request.folders.size+request.excluded,request.excluded,request.folders.size-unique.size,unique.size-valid.size,valid.size-selected.size))
+            registration=if(full)null else CategoryRegistration(request.folders.size+request.excluded,request.excluded,request.folders.size-unique.size,unique.size-valid.size,valid.size-selected.size),recheckManual=recheckManual)
         save(request.account,listOf(job)+rows)
         opened.value=job.id
         job
@@ -83,7 +83,7 @@ internal class CategoryJobs(private val context:Context){
     fun supplement(account:String,id:String){
         val old=list(account).firstOrNull{it.id==id}?:return
         if(!old.terminal)return
-        val job=submit(BatchCategoryRequest(account,old.parent,old.layout,emptyList(),0),old.category,BatchCategoryScope.MISSING)
+        val job=submit(BatchCategoryRequest(account,old.parent,old.layout,emptyList(),0),old.category,BatchCategoryScope.MISSING,old.recheckManual==true)
         if(job!=null)CategoryForegroundService.start(context,account)
         else update(account,id){it.copy(notice="当前目录已有未结束任务，请先继续或停止该任务")}
     }
@@ -250,7 +250,7 @@ internal object CategoryForegroundRunner{
                 val service=PreviewRepository(repo,store).apply{layout=job.layout}
                 try{
                     val result=withContext(Dispatchers.IO+MaintenanceBudget(account,false,24)+DirectoryBudget(24)){
-                        service.classifySelectedFolder(account,folder.cid,folder.name,job.category,expectedParent=if(resumed)null else job.parent,allowMove={safe()},scheduleArchive=false)
+                        service.classifySelectedFolder(account,folder.cid,folder.name,job.category,expectedParent=if(resumed)null else job.parent,allowMove={safe()},scheduleArchive=false,recheckManual=job.recheckManual==true,evidenceScope=job.id)
                     }
                     var status=when(result.skipped){
                         CategorySkip.NO_LTX_EVIDENCE->"unverified"
