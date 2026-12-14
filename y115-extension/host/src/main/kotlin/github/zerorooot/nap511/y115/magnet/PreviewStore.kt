@@ -209,7 +209,7 @@ class PreviewStore(context: Context) {
         val repaired=existing?.copy(name=name,parent=parent,touched=now,submitted=true,completedProof=true,magnetName=MagnetTitlePolicy.valid(hash,title)?:existing.magnetName)
             ?:PreviewRecord(account,java.util.UUID.randomUUID().toString(),hash,cid,parent,name,now,now,submitted=true,completedProof=true,magnetName=MagnetTitlePolicy.valid(hash,title))
         database.putRecord(repaired)
-        index.rememberReverseTask(account,cid,hash,task.name)
+        index.rememberReverseTask(account,cid,hash,repaired.magnetName)
         index.recordCompleted(account,listOf(hash))
         UnifiedLog.event("magnet",if(historyHashes.isEmpty())"ltx_cid_repair_archived_identity" else "ltx_cid_repair_exact_history")
         repaired
