@@ -578,8 +578,12 @@ fun FileScreen(
         val state=fileViewModel.contentState.value
         val folders=state.fileBeanList.filter{it.uniqueId in state.selectedFileIds&&canClassify(it)}
             .distinctBy{it.categoryId}
-        if(folders.isEmpty()){
-            toastProvider.showToast("请选择临时目录下的独立任务文件夹")
+        val layout=cfg.cloudLayout()
+        val path=state.pathList
+        val temp=path.firstOrNull{it.name==layout.temp&&path.any{root->root.cid==it.pid&&root.name==layout.root&&root.pid=="0"}}
+        if(state.isQueryState||state.source !is FileListSource.Folder||temp==null||
+            (state.currentCid!=temp.cid&&path.none{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})){
+            toastProvider.showToast("请在临时分类目录内执行批量分类")
             return
         }
         batchCategory=github.zerorooot.nap511.y115.BatchCategoryRequest(

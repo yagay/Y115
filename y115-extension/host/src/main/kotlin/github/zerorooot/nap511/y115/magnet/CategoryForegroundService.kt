@@ -89,7 +89,7 @@ class CategoryForegroundService:Service(){
         val manager=getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL,"Y115 批量分类",NotificationManager.IMPORTANCE_LOW))
         val job=jobs.list(uid).lastOrNull{it.active}
-        val text=if(job==null)"正在结束分类服务" else "已检查 "+job.results.size+"/"+job.folders.size+" · "+(job.notice.takeIf{it.isNotBlank()}?:"分类中")
+        val text=if(job==null)"正在结束分类服务" else if(job.discovering)"读取目录 "+job.discovery?.offset+"/"+(job.discovery?.total?:"?")+" · "+job.notice else "已检查 "+job.results.size+"/"+job.folders.size+" · "+(job.notice.takeIf{it.isNotBlank()}?:"分类中")
         val open=PendingIntent.getActivity(this,NOTIFICATION,Intent(this,MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val pause=PendingIntent.getService(this,NOTIFICATION+1,Intent(this,CategoryForegroundService::class.java)
@@ -97,7 +97,7 @@ class CategoryForegroundService:Service(){
         return NotificationCompat.Builder(this,CHANNEL).setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Y115 批量分类").setContentText(text).setContentIntent(open)
             .setOnlyAlertOnce(true).setOngoing(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setProgress(job?.folders?.size?:0,job?.results?.size?:0,job==null)
+            .setProgress(if(job?.discovering==true)job.discovery?.total?:0 else job?.folders?.size?:0,if(job?.discovering==true)job.discovery?.offset?:0 else job?.results?.size?:0,job==null||job.discovering&&job.discovery?.total==null)
             .addAction(0,"暂停",pause).build()
     }
     // Android 15+ limits dataSync foreground services. Preserve the checkpoint and stop promptly.

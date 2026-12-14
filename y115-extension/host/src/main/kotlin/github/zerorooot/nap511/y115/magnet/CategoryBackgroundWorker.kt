@@ -18,6 +18,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+internal data class CategoryDiscovery(val offset:Int=0,val total:Int?=null,val seen:Set<String> = emptySet(),
+    val files:Int=0,val excluded:Int=0,val invalid:Int=0,val occupied:Int=0,val previouslyChecked:Int=0,
+    val checkedIds:Set<String> = emptySet(),val complete:Boolean=false,val restartRequired:Boolean=false)
+internal data class CategoryRegistration(val requested:Int,val excluded:Int,val duplicate:Int,val invalid:Int,val occupied:Int)
 internal data class CategoryJobFolder(val cid:String,val name:String,val recheck:Boolean?=null)
 internal data class CategoryJobResult(val cid:String,val name:String,val status:String,val message:String){
     val needsReview get()=status=="archive_pending"||status=="failed"||status=="unverified"||(status=="skipped"&&message.contains("未发现 LTX"))
@@ -25,7 +29,8 @@ internal data class CategoryJobResult(val cid:String,val name:String,val status:
 internal data class CategoryJob(val id:String,val account:String,val parent:String,val layout:CloudDirectoryLayout,
     val category:String?,val folders:List<CategoryJobFolder>,val results:List<CategoryJobResult> = emptyList(),
     val state:String="queued",val current:String="",val currentCid:String="",val notice:String="",
-    val archiveDone:Int?=null,val archiveTotal:Int?=null){
+    val archiveDone:Int?=null,val archiveTotal:Int?=null,val discovery:CategoryDiscovery?=null,val registration:CategoryRegistration?=null){
+    val discovering get()=discovery?.complete==false
     val terminal get()=state=="done"||state=="review"||state=="cancelled"
     val active get()=state=="queued"||state=="running"
     val unresolved get()=results.count{it.needsReview}
@@ -54,23 +59,74 @@ internal class CategoryJobs(private val context:Context){
         save(account,rows)
         check(prefs.edit().putBoolean("foreground_v3_"+account,true).commit())
     }
-    fun submit(request:BatchCategoryRequest,category:String?):CategoryJob?=synchronized(lock){
+    private fun occupied(rows:List<CategoryJob>,except:String?=null):Set<String> = rows.filter{!it.terminal&&it.id!=except}.flatMap{job->
+        val finished=job.results.map{it.cid}.toHashSet();job.folders.filter{it.cid !in finished}.map{it.cid}
+    }.toSet()
+    fun submit(request:BatchCategoryRequest,category:String?,scope:BatchCategoryScope=BatchCategoryScope.SELECTED):CategoryJob?=synchronized(lock){
         migrate(request.account)
         val rows=list(request.account)
-        val occupied=rows.filterNot{it.terminal}.flatMap{job->job.folders.filter{f->job.results.none{it.cid==f.cid}}}.map{it.cid}.toSet()
-        val folders=request.folders.distinctBy{it.categoryId}.filter{it.categoryId !in occupied&&DirectoryScope.validId(it.categoryId)&&it.categoryId!="0"}.map{CategoryJobFolder(it.categoryId,it.name)}
-        if(folders.isEmpty())return@synchronized null
-        val job=CategoryJob(java.util.UUID.randomUUID().toString(),request.account,request.parentCid,request.layout,category,folders)
+        if(scope!=BatchCategoryScope.SELECTED&&rows.any{!it.terminal&&it.parent==request.parentCid})return@synchronized null
+        val occupied=occupied(rows)
+        val unique=request.folders.distinctBy{it.categoryId}
+        val valid=unique.filter{DirectoryScope.validId(it.categoryId)&&it.categoryId!="0"}
+        val selected=valid.filter{it.categoryId !in occupied}.map{CategoryJobFolder(it.categoryId,it.name)}
+        val full=scope!=BatchCategoryScope.SELECTED
+        if(!full&&selected.isEmpty())return@synchronized null
+        val checked=if(scope==BatchCategoryScope.MISSING)rows.filter{it.parent==request.parentCid&&it.layout==request.layout&&it.category==category}.flatMap{it.results}.map{it.cid}.toSet() else emptySet()
+        val job=CategoryJob(java.util.UUID.randomUUID().toString(),request.account,request.parentCid,request.layout,category,
+            if(full)emptyList() else selected,discovery=if(full)CategoryDiscovery(checkedIds=checked) else null,
+            registration=if(full)null else CategoryRegistration(request.folders.size+request.excluded,request.excluded,request.folders.size-unique.size,unique.size-valid.size,valid.size-selected.size))
         save(request.account,listOf(job)+rows)
         opened.value=job.id
         job
+    }
+    fun supplement(account:String,id:String){
+        val old=list(account).firstOrNull{it.id==id}?:return
+        if(!old.terminal)return
+        val job=submit(BatchCategoryRequest(account,old.parent,old.layout,emptyList(),0),old.category,BatchCategoryScope.MISSING)
+        if(job!=null)CategoryForegroundService.start(context,account)
+        else update(account,id){it.copy(notice="当前目录已有未结束任务，请先继续或停止该任务")}
+    }
+    fun discoverPage(account:String,id:String,expected:CategoryDiscovery,page:github.zerorooot.nap511.data.model.FilesBean):CategoryJob?=synchronized(lock){
+        update(account,id){job->
+            if(!job.active||job.discovery!=expected)return@update job
+            val rows=page.fileBeanList
+            val total=page.count
+            // Use the raw server cursor if supplied. A mismatch means we cannot prove full coverage.
+            val next=expected.offset+rows.size
+            val keys=rows.map{if(it.fileId.isNotBlank())"f:"+it.fileId else "d:"+it.categoryId}
+            val validPage=total>=0&&(expected.total==null||expected.total==total)&&next<=total&&
+                (rows.isNotEmpty()||next==total)&&keys.distinct().size==keys.size&&keys.none{it in expected.seen}&&
+                (page.physicalOffset<=0||page.physicalOffset==next)
+            if(!validPage)return@update job.copy(state="paused",notice="目录分页数量或内容已变化，未开始移动；请重新读取目录",discovery=expected.copy(restartRequired=true))
+            val blockedIds=occupied(list(account),id)
+            val additions=mutableListOf<CategoryJobFolder>()
+            var files=expected.files;var excluded=expected.excluded;var invalid=expected.invalid;var busy=expected.occupied;var checked=expected.previouslyChecked
+            for(row in rows){
+                when{
+                    row.fileId.isNotBlank()->files++
+                    !DirectoryScope.childFolder(job.parent,row.categoryId,row.parentId)->invalid++
+                    row.name in TempCategoryPolicy.categories||row.name.startsWith("Y115-batch-",true)->excluded++
+                    row.categoryId in expected.checkedIds->checked++
+                    row.categoryId in blockedIds->busy++
+                    else->additions.add(CategoryJobFolder(row.categoryId,row.name))
+                }
+            }
+            val done=next==total
+            val scan=expected.copy(offset=next,total=total,seen=expected.seen+keys,files=files,excluded=excluded,invalid=invalid,occupied=busy,previouslyChecked=checked,complete=done)
+            job.copy(folders=job.folders+additions,discovery=scan,notice=if(done)"目录清单读取完成，开始分类" else "正在读取目录清单 $next/$total")
+        }
     }
     fun update(account:String,id:String,change:(CategoryJob)->CategoryJob):CategoryJob?=synchronized(lock){
         val rows=list(account);val index=rows.indexOfFirst{it.id==id};if(index<0)return@synchronized null
         val updated=change(rows[index]);if(updated!=rows[index])save(account,rows.toMutableList().apply{set(index,updated)});updated
     }
     fun control(account:String,id:String,state:String){
-        update(account,id){if(it.terminal)it else it.copy(state=state,notice=when(state){"paused"->"暂停：当前移动核实结束后生效";"cancelled"->"已取消，已完成移动保留";else->""})}
+        update(account,id){job->
+            if(job.terminal)job else if(state=="queued"&&job.discovery?.restartRequired==true){
+                job.copy(state=state,folders=emptyList(),discovery=CategoryDiscovery(checkedIds=job.discovery.checkedIds),notice="重新读取目录清单")
+            }else job.copy(state=state,notice=when(state){"paused"->"暂停：当前操作结束后生效";"cancelled"->"已取消，已完成移动保留";else->""})
+        }
         if(state=="queued"){
             opened.value=id
             CategoryForegroundService.start(context,account)
@@ -90,7 +146,7 @@ internal class CategoryJobs(private val context:Context){
         update(account,id){job->
             if(job.active)return@update job
             val retry=job.results.filter{it.needsReview}.map{it.cid}.toSet()
-            if(retry.isEmpty()&&job.remaining==0)return@update job
+            if(retry.isEmpty()&&job.remaining==0&&!job.discovering)return@update job
             job.copy(state="queued",results=job.results.filterNot{it.cid in retry},
                 folders=job.folders.map{if(it.cid in retry)it.copy(recheck=true)else it},notice="重新核实未完成项目")
         }
@@ -158,9 +214,34 @@ internal object CategoryForegroundRunner{
                     continue
                 }
                 note("running","正在核实目录")
-                val folder=current()?.let{j->j.folders.firstOrNull{f->j.results.none{it.cid==f.cid}}}
+                val discovery=current()?.discovery
+                if(discovery!=null&&!discovery.complete){
+                    try{
+                        val session=SessionGuard.capture(account)
+                        val page=withContext(Dispatchers.IO+MaintenanceBudget(account,false,4)+DirectoryBudget(4)){
+                            repo.getFiles(cid=job.parent,limit=200,offset=discovery.offset,fcMix=1,order="file_name",asc=1)
+                        }
+                        session.requireValid()
+                        if(!safe())continue
+                        val path=page.path
+                        val temp=path.firstOrNull{it.name==job.layout.temp&&path.any{root->root.cid==it.pid&&root.name==job.layout.root&&root.pid=="0"}}
+                        check(page.isSuccess&&DirectoryScope.matches(job.parent,page.cid,path.lastOrNull()?.cid)&&temp!=null&&
+                            (job.parent==temp.cid||path.any{it.cid==job.parent&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})){"目录读取失败或已离开临时分类范围"}
+                        jobs.discoverPage(account,job.id,discovery,page)
+                        UnifiedLog.event("magnet","category_discovery_page",code=page.fileBeanList.size)
+                    }catch(e:CancellationException){throw e}
+                    catch(e:Exception){
+                        if(current()?.active!=true)continue
+                        if(AccountLoginGate.isRejection(e)){note("paused","登录失效，登录后继续读取目录")}
+                        else if(DirectoryRequestGuard.stop(e)||e is MagnetPriorityDeferred){note("queued","等待目录接口恢复");delay(3000)}
+                        else note("paused","目录读取暂停："+(e.message?.take(120)?:LogSafety.errorType(e)))
+                    }
+                    delay(750)
+                    continue
+                }
+                val folder=current()?.let{j->val done=j.results.map{it.cid}.toHashSet();j.folders.firstOrNull{it.cid !in done}}
                 if(folder==null){
-                    jobs.update(account,job.id){if(it.active)it.copy(state=if(it.unresolved>0)"review" else "done",current="",currentCid="",notice=if(it.unresolved>0)"本轮检查结束，仍有待核实或失败项目" else "本轮分类结束，请查看实际移动及跳过数量")else it}
+                    jobs.update(account,job.id){if(it.active)it.copy(state=if(it.unresolved>0||(it.discovery?.invalid?:0)>0||(it.discovery?.occupied?:0)>0||(it.registration?.invalid?:0)>0||(it.registration?.occupied?:0)>0)"review" else "done",current="",currentCid="",notice=if(it.unresolved>0||(it.discovery?.invalid?:0)>0||(it.discovery?.occupied?:0)>0||(it.registration?.invalid?:0)>0||(it.registration?.occupied?:0)>0)"本轮检查结束，仍有待核实或未登记项目" else "本轮已登记项目检查结束，请查看目录统计及实际移动数量")else it}
                     continue
                 }
                 val resumed=current()?.currentCid==folder.cid||folder.recheck==true

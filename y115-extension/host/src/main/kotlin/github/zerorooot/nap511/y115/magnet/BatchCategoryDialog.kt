@@ -23,6 +23,9 @@ internal data class BatchCategoryRequest(
     val account:String,val parentCid:String,val layout:CloudDirectoryLayout,
     val folders:List<FileBean>,val excluded:Int
 )
+internal enum class BatchCategoryScope(val label:String){
+    SELECTED("仅检测已选择文件夹"),ALL("检测当前目录全部文件夹"),MISSING("补充检测遗漏（跳过同目录同分类方式已检查项目）")
+}
 private enum class BatchCategoryTarget(val label:String,val category:String?){
     LTX("移动到 LTX",TempCategoryPolicy.LTX),
     OTHER("移动到其他",TempCategoryPolicy.OTHER),
@@ -36,23 +39,28 @@ internal fun BatchCategoryDialog(
     val context=LocalContext.current.applicationContext
     var target by remember(request){mutableStateOf(BatchCategoryTarget.AUTO)}
     var notice by remember(request){mutableStateOf("")}
+    var scope by remember(request){mutableStateOf(if(request.folders.isEmpty())BatchCategoryScope.ALL else BatchCategoryScope.SELECTED)}
     val folders=request.folders.distinctBy{it.categoryId}
     AlertDialog(onDismissRequest=onDismiss,title={Text("批量重新分类")},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text("已选择 ${folders.size} 个任务文件夹")
-            if(request.excluded>0)Text("另有 ${request.excluded} 项将跳过")
+            if(request.excluded>0)Text("另有 ${request.excluded} 个已选项目不符合分类条件")
+            BatchCategoryScope.entries.forEach{choice->
+                Row(verticalAlignment=Alignment.CenterVertically){RadioButton(scope==choice,{scope=choice},enabled=choice!=BatchCategoryScope.SELECTED||folders.isNotEmpty());Text(choice.label)}
+            }
+            if(scope!=BatchCategoryScope.SELECTED)Text("先完整分页读取当前目录，再开始分类；不会递归扫描整个网盘。")
             BatchCategoryTarget.entries.forEach{choice->
                 Row(verticalAlignment=Alignment.CenterVertically){RadioButton(target==choice,{target=choice});Text(choice.label)}
             }
             Text("使用独立前台服务顺序分类，可缩小窗口、切换其他应用；通知栏显示进度。")
-            LazyColumn(Modifier.heightIn(max=150.dp)){items(folders,key={it.categoryId}){Text(it.name,Modifier.padding(vertical=3.dp))}}
+            if(scope==BatchCategoryScope.SELECTED)LazyColumn(Modifier.heightIn(max=120.dp)){items(folders,key={it.categoryId}){Text(it.name,Modifier.padding(vertical=3.dp))}}
             if(notice.isNotBlank())Text(notice)
         }
     },confirmButton={TextButton(onClick={
         if(!stillCurrent()){notice="账号或当前目录已变化";return@TextButton}
         try{
-            val job=CategoryJobs(context).submit(request,target.category)
-            if(job==null){notice="所选目录已有未完成分类任务";return@TextButton}
+            val job=CategoryJobs(context).submit(request,target.category,scope)
+            if(job==null){notice="没有可登记的文件夹，或当前目录已有未结束任务";return@TextButton}
             CategoryForegroundService.start(context,request.account)
             onFinished()
             onDismiss()
@@ -70,8 +78,19 @@ private fun categoryCounts(job:CategoryJob)="实际移动 ${job.results.count{it
 private fun CategoryJobProgress(job:CategoryJob,store:CategoryJobs,details:Boolean=false){
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text(categoryState(job),style=MaterialTheme.typography.titleSmall)
-        LinearProgressIndicator(progress={job.results.size.toFloat()/job.folders.size.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
-        Text("已检查 ${job.results.size}/${job.folders.size}（不等于全部分类成功）")
+        if(job.discovering){
+            val scan=job.discovery!!
+            LinearProgressIndicator(progress={scan.offset.toFloat()/(scan.total?:1).coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
+            Text("读取目录清单 ${scan.offset}/${scan.total?.toString()?:"?"} · 尚未开始移动")
+        }else{
+            LinearProgressIndicator(progress={job.results.size.toFloat()/job.folders.size.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())
+            Text("已检查 ${job.results.size}/${job.folders.size}（已登记文件夹）")
+        }
+        job.discovery?.let{scan->
+            Text("目录文件夹 ${scan.offset-scan.files} · 普通文件 ${scan.files} · 登记 ${job.folders.size}",style=MaterialTheme.typography.bodySmall)
+            Text("已检查过 ${scan.previouslyChecked} · 特殊目录 ${scan.excluded} · 其他任务占用 ${scan.occupied} · 无效CID ${scan.invalid}",style=MaterialTheme.typography.bodySmall)
+        }
+        job.registration?.let{reg->Text("原选择 ${reg.requested} · 不符合 ${reg.excluded} · 重复 ${reg.duplicate} · 无效CID ${reg.invalid} · 其他任务占用 ${reg.occupied}",style=MaterialTheme.typography.bodySmall)}
         Text(categoryCounts(job),style=MaterialTheme.typography.bodySmall)
         if(job.current.isNotBlank())Text("当前："+job.current,style=MaterialTheme.typography.bodySmall)
         if(job.notice.isNotBlank())Text(job.notice,style=MaterialTheme.typography.bodySmall)
@@ -81,11 +100,12 @@ private fun CategoryJobProgress(job:CategoryJob,store:CategoryJobs,details:Boole
         }
         Row{
             if(!job.terminal){
-                TextButton(onClick={store.control(job.account,job.id,if(job.state=="paused")"queued" else "paused")}){Text(if(job.state=="paused")"继续" else "暂停")}
+                TextButton(onClick={store.control(job.account,job.id,if(job.state=="paused")"queued" else "paused")}){Text(if(job.state=="paused"){if(job.discovery?.restartRequired==true)"重新读取目录" else "继续"} else "暂停")}
                 TextButton(onClick={store.control(job.account,job.id,"cancelled")}){Text("停止")}
             }
             if(!job.active&&(job.unresolved>0||job.remaining>0))TextButton(onClick={store.retryUnresolved(job.account,job.id)}){Text("重试未完成")}
         }
+        if(job.terminal)TextButton(onClick={store.supplement(job.account,job.id)}){Text("补充检测遗漏文件夹")}
         if(!job.active&&job.layout.archiveLtx&&job.category!=TempCategoryPolicy.OTHER&&job.results.any{it.status in listOf("success","moved","already","archive_pending")||it.status=="skipped"&&it.message.contains("已在 LTX")}){
             TextButton(onClick={store.recheckArchive(job.account,job.id)}){Text("复核已有 LTX 视频归档")}
         }
@@ -133,7 +153,7 @@ fun CategoryForegroundHost(account:String,modifier:Modifier=Modifier){
         ElevatedCard(modifier=modifier,onClick={selected=job.id;expanded=true}){
             Column(Modifier.padding(horizontal=12.dp,vertical=8.dp)){
                 Text("批量分类 · "+categoryState(job),style=MaterialTheme.typography.labelMedium)
-                Text("${job.results.size}/${job.folders.size} · 待核实 ${job.unresolved}",style=MaterialTheme.typography.bodySmall)
+                Text(if(job.discovering)"读取目录 ${job.discovery?.offset}/${job.discovery?.total?:"?"}" else "${job.results.size}/${job.folders.size} · 待核实 ${job.unresolved}",style=MaterialTheme.typography.bodySmall)
                 LinearProgressIndicator(progress={job.results.size.toFloat()/job.folders.size.coerceAtLeast(1)},modifier=Modifier.width(120.dp))
             }
         }
