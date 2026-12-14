@@ -178,7 +178,7 @@ class PreviewStore(context: Context) {
         }
         check(editor.commit()){"手动分类保存失败"}
     }
-    internal fun categoryCachedTitle(account:String,hash:String):String?=MagnetParseQueue(app).cachedTitle(account,hash)
+    internal fun categoryCachedTitle(account:String,hash:String):String?=MagnetParseQueue(app).cachedTitle(account,hash)?.name
     internal fun categoryEvidence(account:String,cid:String,scope:String):CategoryEvidenceScan?=
         prefs.getString("category_evidence_v1_${account}_${cid}_$scope",null)?.let{raw->runCatching{gson.fromJson(raw,CategoryEvidenceScan::class.java)}.getOrNull()}
     internal fun saveCategoryEvidence(account:String,cid:String,scope:String,scan:CategoryEvidenceScan){
