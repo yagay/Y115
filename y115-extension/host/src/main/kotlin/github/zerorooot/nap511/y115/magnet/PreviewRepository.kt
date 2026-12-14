@@ -835,7 +835,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return FolderCategoryResult(category=TempCategoryPolicy.OTHER,moved=true)
     }
     /** Only the selected task subtree; save each page and resume under the same bounded request budget. */
-    private suspend fun inspectCategoryEvidence(account:String,cid:String,name:String,parent:String,scope:String,allowMove:suspend ()->Boolean):CategoryEvidence{
+    private suspend fun inspectCategoryEvidence(account:String,cid:String,name:String,parent:String,scope:String,expectedHash:String,allowMove:suspend ()->Boolean):CategoryEvidence{
         val session=SessionGuard.capture(account)
         var state=store.categoryEvidence(account,cid,scope)?.takeIf{it.parent==parent&&it.name==name&&System.currentTimeMillis()-it.started<24L*60*60*1000}
             ?:CategoryEvidenceScan(listOf(LtxScanCursor(cid)),parent,name)
@@ -863,7 +863,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if(row.name.contains("LTX",true))positive=true
                 if(row.fileId.isNotBlank()&&row.pickCode.isNotBlank()){
                     val linked=store.index.reverseHashes(account,row.fileId,false,row.pickCode)
-                    if(linked.size==1&&store.index.hasLtx(account,linked.single())){
+                    if(linked.size==1&&(expectedHash.isBlank()||linked.single()==expectedHash)&&store.index.hasLtx(account,linked.single())){
                         positive=true;UnifiedLog.event("magnet","category_exact_file_ltx_evidence")
                     }
                 }
@@ -935,7 +935,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 store.index.hasLtx(account,hash)||(!name.startsWith("Y115-preview-",true)&&name.contains("LTX",true))
             if(magnetPositive)UnifiedLog.event("magnet","category_magnet_title_ltx")
             if(!positive){
-                when(inspectCategoryEvidence(account,cid,name,actual,evidenceScope,allowMove)){
+                when(inspectCategoryEvidence(account,cid,name,actual,evidenceScope,hash,allowMove)){
                     CategoryEvidence.POSITIVE->positive=true
                     CategoryEvidence.NEGATIVE->{
                         // Full negative content scan plus exact completed magnet identity and a real title.

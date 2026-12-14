@@ -118,7 +118,7 @@ internal class CategoryJobs(private val context:Context){
         }
     }
     /** A container is inspected but never moved as a unit. Commit page cursor and children together. */
-    fun expandContainer(account:String,id:String,folder:CategoryJobFolder,expected:CategoryContainerScan,page:github.zerorooot.nap511.data.model.FilesBean,matchedFiles:Int):CategoryJob?=synchronized(lock){
+    fun expandContainer(account:String,id:String,folder:CategoryJobFolder,expected:CategoryContainerScan,page:github.zerorooot.nap511.data.model.FilesBean,matchedFiles:Int,directCategory:Boolean):CategoryJob?=synchronized(lock){
         update(account,id){job->
             if(!job.active||job.currentCid!=folder.cid)return@update job
             val rows=page.fileBeanList
@@ -129,7 +129,7 @@ internal class CategoryJobs(private val context:Context){
                 rows.all{if(it.fileId.isBlank())DirectoryScope.childFolder(folder.cid,it.categoryId,it.parentId)
                     else DirectoryScope.validId(it.fileId)&&it.fileId!="0"&&DirectoryScope.fileBelongs(folder.cid,it.parentId,it.categoryId)}
             if(!ok)return@update job.copy(state="paused",containerScan=null,notice="子目录清单发生变化，继续时从该容器首页重新读取")
-            val children=rows.filter{it.fileId.isBlank()}.map{CategoryJobFolder(it.categoryId,it.name,parent=folder.cid,nested=true)}
+            val children=rows.filter{it.fileId.isBlank()}.map{CategoryJobFolder(it.categoryId,it.name,parent=folder.cid,nested=!directCategory)}
             val scan=expected.copy(offset=next,total=page.count,seen=expected.seen+keys,children=expected.children+children,
                 files=expected.files+rows.count{it.fileId.isNotBlank()},matchedFiles=expected.matchedFiles+matchedFiles)
             if(next<page.count)return@update job.copy(containerScan=scan,notice="正在展开容器 $next/${page.count}")
@@ -318,7 +318,7 @@ internal object CategoryForegroundRunner{
                         val temp=path.firstOrNull{it.name==job.layout.temp&&path.any{root->root.cid==it.pid&&root.name==job.layout.root&&root.pid=="0"}}
                         check(page.isSuccess&&last!=null&&last.name==folder.name&&last.pid==parent&&temp!=null&&folder.cid!=temp.cid&&DirectoryScope.matches(folder.cid,page.cid,last.cid)){"容器位置无法核实，保留原位"}
                         val matched=page.fileBeanList.count{it.fileId.isNotBlank()&&it.pickCode.isNotBlank()&&store.index.reverseHashes(account,it.fileId,false,it.pickCode).size==1}
-                        jobs.expandContainer(account,job.id,folder,scan,page,matched)
+                        jobs.expandContainer(account,job.id,folder,scan,page,matched,last.pid==temp.cid&&last.name in TempCategoryPolicy.categories)
                         UnifiedLog.event("magnet","category_container_page",code=page.fileBeanList.size)
                         delay(750);continue
                     }
