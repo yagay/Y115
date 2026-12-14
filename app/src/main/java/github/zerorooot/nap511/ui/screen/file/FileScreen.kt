@@ -576,18 +576,19 @@ fun FileScreen(
         if(categoryBusy||batchCategory!=null)return
         val cfg=fileViewModel.settingUiStateFlow.value
         val state=fileViewModel.contentState.value
-        val folders=state.fileBeanList.filter{it.uniqueId in state.selectedFileIds&&canClassify(it)}
+        val folders=state.fileBeanList.filter{it.uniqueId in state.selectedFileIds&&it.isFolder}
             .distinctBy{it.categoryId}
         val layout=cfg.cloudLayout()
         val path=state.pathList
         val temp=path.firstOrNull{it.name==layout.temp&&path.any{root->root.cid==it.pid&&root.name==layout.root&&root.pid=="0"}}
         if(state.isQueryState||state.source !is FileListSource.Folder||temp==null||
-            (state.currentCid!=temp.cid&&path.none{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})){
+            path.none{it.cid==state.currentCid}||path.indexOfFirst{it.cid==state.currentCid}<path.indexOfFirst{it.cid==temp.cid}){
             toastProvider.showToast("请在临时分类目录内执行批量分类")
             return
         }
         batchCategory=github.zerorooot.nap511.y115.BatchCategoryRequest(
-            cfg.uid,state.currentCid,cfg.cloudLayout(),folders,state.selectedCount-folders.size)
+            cfg.uid,state.currentCid,cfg.cloudLayout(),folders,state.selectedCount-folders.size,
+            state.currentCid!=temp.cid&&path.none{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})
     }
     batchCategory?.let{request->
         github.zerorooot.nap511.y115.BatchCategoryDialog(

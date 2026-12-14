@@ -820,6 +820,20 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         return store.reverseMagnets(account,id,isFolder,pickCode)
     }
     /** Explicit single-folder operation. No history lookup or sibling directory traversal. */
+    private suspend fun moveCheckedOther(account:String,cid:String,name:String,actual:String,target:String,record:PreviewRecord?,session:SessionGuard,allowMove:suspend ()->Boolean):FolderCategoryResult{
+        session.requireValid();check(allowMove()&&!PreviewUse.busy()){"分类已暂停"}
+        if(record!=null)store.categoryUpdate(record,actual,false,record.magnetName,target)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){
+            session.requireValid();DirectoryRequestGuard.auxiliary{repo.move(mapOf("pid" to target,"fid[0]" to cid))};session.requireValid()
+            val after=repo.getFiles(cid=cid,limit=1,fcMix=1);session.requireValid();val last=after.path.lastOrNull()
+            check(after.isSuccess&&last!=null&&last.pid==target&&last.name==name&&DirectoryScope.matches(cid,after.cid,last.cid)){"移动到其他未核实"}
+            if(record!=null)store.categoryUpdate(record,target,true,record.magnetName,null)
+            github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(actual)
+            github.zerorooot.nap511.data.local.cache.FileCacheManager.notifyRemoteRefresh(target)
+        }
+        UnifiedLog.event("magnet","category_confirmed_non_ltx")
+        return FolderCategoryResult(category=TempCategoryPolicy.OTHER,moved=true)
+    }
     /** Only the selected task subtree; save each page and resume under the same bounded request budget. */
     private suspend fun inspectCategoryEvidence(account:String,cid:String,name:String,parent:String,scope:String,allowMove:suspend ()->Boolean):CategoryEvidence{
         val session=SessionGuard.capture(account)
@@ -847,6 +861,12 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     children.add(LtxScanCursor(row.categoryId))
                 }else if(!DirectoryScope.validId(row.fileId)||row.fileId=="0"||!DirectoryScope.fileBelongs(cursor.cid,row.parentId,row.categoryId))return incomplete()
                 if(row.name.contains("LTX",true))positive=true
+                if(row.fileId.isNotBlank()&&row.pickCode.isNotBlank()){
+                    val linked=store.index.reverseHashes(account,row.fileId,false,row.pickCode)
+                    if(linked.size==1&&store.index.hasLtx(account,linked.single())){
+                        positive=true;UnifiedLog.event("magnet","category_exact_file_ltx_evidence")
+                    }
+                }
             }
             if(positive){store.clearCategoryEvidence(account,cid,scope);UnifiedLog.event("magnet","category_recursive_ltx_found");return CategoryEvidence.POSITIVE}
             val rest=state.queue.drop(1)+children
@@ -861,7 +881,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         throw DirectoryScanStopped("分类内容分段检查，继续下一批")
     }
     suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,expectedParent:String?=null,allowMove:suspend ()->Boolean={true},scheduleArchive:Boolean=true,recheckManual:Boolean=false,evidenceScope:String="single"):FolderCategoryResult=submitLock.withLock{
-        require(DirectoryScope.validId(cid)&&cid!="0"&&name !in TempCategoryPolicy.categories)
+        require(DirectoryScope.validId(cid)&&cid!="0")
         val session=SessionGuard.capture(account)
         layout.validate()
         check(allowMove()&&!PreviewUse.busy()){"请先结束播放或传输"}
@@ -873,18 +893,21 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val temp=ancestors.firstOrNull{it.name==layout.temp&&ancestors.any{root->root.cid==it.pid&&root.name==layout.root&&root.pid=="0"}}?:error("不在Y115临时目录")
         val actual=last.pid
         check(expectedParent==null||actual==expectedParent){"文件夹已移动，请刷新列表后重选"}
-        check(actual==temp.cid||ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){"仅支持临时目录下的任务文件夹"}
+        check(cid!=temp.cid&&ancestors.indexOfFirst{it.cid==cid}>ancestors.indexOfFirst{it.cid==temp.cid}){"仅支持临时目录内部"}
+        val direct=actual==temp.cid||ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}
+        check(!(actual==temp.cid&&name in TempCategoryPolicy.categories)){"分类容器只检查内部任务，不整体移动"}
         val existingRecord=store.activeRecords(account).firstOrNull{it.cid==cid&&it.name==name}
         check(!name.startsWith("Y115-batch-",true)&&store.batchReceipts(account).none{it.root==cid}){"旧共用批次目录不支持整体分类，文件保留原位"}
-        val record=if(layout.archiveLtx&&category!=TempCategoryPolicy.OTHER&&existingRecord?.completedProof!=true)
+        val record=if(existingRecord?.completedProof!=true)
             store.recoverLtxRecord(account,cid,name,actual)?:existingRecord else existingRecord
         val reverse=store.reverseMagnets(account,cid,true)
         check(reverse.size<=1){"该文件夹关联多个磁力，不能整体自动分类"}
         val match=reverse.singleOrNull()
+        // Nested directories may be shared batch children. Moving them requires exact completed CID evidence.
+        val independent=direct||record?.let{it.cid==cid&&it.submitted&&it.completedProof}==true
         val hash=match?.hash?:record?.hash.orEmpty()
         val manual=store.manualCategory(account,cid,hash)
         val alreadyLtx=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX}
-        val alreadyOther=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==TempCategoryPolicy.OTHER}
         val selected=if(category!=null)category else {
             if(alreadyLtx&&manual!=TempCategoryPolicy.OTHER){
                 if(layout.archiveLtx&&layout.classifyTemp){
@@ -893,7 +916,6 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 }
                 return@withLock FolderCategoryResult(skipped=CategorySkip.ALREADY_LTX)
             }
-            if(manual!=null&&!recheckManual)return@withLock FolderCategoryResult(skipped=CategorySkip.MANUAL)
             // Every exact magnet title is independent positive evidence. Do not let a preferred
             // display title hide an LTX marker in a different locally confirmed title.
             val exactHistory=store.index.cloudHistory(account,resource=cid,completedOnly=true).map{it.task}
@@ -915,17 +937,30 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             if(!positive){
                 when(inspectCategoryEvidence(account,cid,name,actual,evidenceScope,allowMove)){
                     CategoryEvidence.POSITIVE->positive=true
-                    CategoryEvidence.NEGATIVE->if(alreadyOther)return@withLock FolderCategoryResult(category=TempCategoryPolicy.OTHER)
+                    CategoryEvidence.NEGATIVE->{
+                        // Full negative content scan plus exact completed magnet identity and a real title.
+                        val knownTitle=titleCandidates.any{MagnetTitlePolicy.valid(hash,it)!=null}
+                        if(independent&&hash.isNotBlank()&&knownTitle&&(record?.completedProof==true||exactHistory.any{it.infoHash.equals(hash,true)})){
+                            if(manual!=null&&!recheckManual)return@withLock FolderCategoryResult(skipped=CategorySkip.MANUAL)
+                            val target=cloud.tempCategory(account,layout.copy(classifyTemp=true),TempCategoryPolicy.OTHER)
+                            if(actual==target.cid)return@withLock FolderCategoryResult(category=TempCategoryPolicy.OTHER)
+                            // Leave automatic demotion of an existing LTX classification disabled.
+                            if(!alreadyLtx)return@withLock moveCheckedOther(account,cid,name,actual,target.cid,record,session,allowMove)
+                        }
+                    }
                     CategoryEvidence.INCOMPLETE->UnifiedLog.event("magnet","category_recursive_incomplete")
                 }
             }
             if(!positive)return@withLock FolderCategoryResult(skipped=CategorySkip.NO_LTX_EVIDENCE)
+            if(manual!=null&&!recheckManual)return@withLock FolderCategoryResult(skipped=CategorySkip.MANUAL)
+            if(!independent)return@withLock FolderCategoryResult(skipped=CategorySkip.NO_LTX_EVIDENCE)
             if(record!=null)store.observeLtx(record)
             if(hash.isNotBlank())store.index.recordLtx(account,hash,titleCandidates+listOf("LTX"))
             store.clearCategoryEvidence(account,cid,evidenceScope)
             TempCategoryPolicy.LTX
         }
         require(selected in TempCategoryPolicy.categories)
+        check(independent){"子目录缺少独立磁力完成凭证，已检查但保留原位"}
         val target=cloud.tempCategory(account,layout.copy(classifyTemp=true),selected)
         session.requireValid()
         check(allowMove()&&!PreviewUse.busy()){"分类条件已变化"}

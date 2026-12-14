@@ -21,7 +21,7 @@ import androidx.lifecycle.repeatOnLifecycle
 /** A snapshot of the explicit multi-selection, never a new cloud-download batch. */
 internal data class BatchCategoryRequest(
     val account:String,val parentCid:String,val layout:CloudDirectoryLayout,
-    val folders:List<FileBean>,val excluded:Int
+    val folders:List<FileBean>,val excluded:Int,val nested:Boolean=false
 )
 internal enum class BatchCategoryScope(val label:String){
     SELECTED("仅检测已选择文件夹"),ALL("检测当前目录全部文件夹"),MISSING("补充检测遗漏（跳过同目录同分类方式已检查项目）")
@@ -29,7 +29,7 @@ internal enum class BatchCategoryScope(val label:String){
 private enum class BatchCategoryTarget(val label:String,val category:String?){
     LTX("移动到 LTX",TempCategoryPolicy.LTX),
     OTHER("移动到其他",TempCategoryPolicy.OTHER),
-    AUTO("自动检测 LTX（含磁力名称及子目录）",null)
+    AUTO("自动检测分类（磁力名称、文件身份及子目录）",null)
 }
 @Composable
 internal fun BatchCategoryDialog(
@@ -39,13 +39,13 @@ internal fun BatchCategoryDialog(
     val context=LocalContext.current.applicationContext
     var target by remember(request){mutableStateOf(BatchCategoryTarget.AUTO)}
     var notice by remember(request){mutableStateOf("")}
-    var recheckManual by remember(request){mutableStateOf(false)}
+    var recheckManual by remember(request){mutableStateOf(true)}
     var scope by remember(request){mutableStateOf(if(request.folders.isEmpty())BatchCategoryScope.ALL else BatchCategoryScope.SELECTED)}
     val folders=request.folders.distinctBy{it.categoryId}
     AlertDialog(onDismissRequest=onDismiss,title={Text("批量重新分类")},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text("已选择 ${folders.size} 个任务文件夹")
-            if(request.excluded>0)Text("另有 ${request.excluded} 个已选项目不符合分类条件")
+            if(request.excluded>0)Text("另有 ${request.excluded} 个普通文件或未加载选项；可选择整个目录重新读取")
             BatchCategoryScope.entries.forEach{choice->
                 Row(verticalAlignment=Alignment.CenterVertically){RadioButton(scope==choice,{scope=choice},enabled=choice!=BatchCategoryScope.SELECTED||folders.isNotEmpty());Text(choice.label)}
             }
@@ -76,7 +76,7 @@ private fun categoryState(job:CategoryJob)=when(job.state){
     "queued"->"等待";"running"->"分类中";"paused"->"已暂停";"cancelled"->"已取消";"review"->"有未完成项目"
     else->if(job.unresolved>0||job.remaining>0)"有未完成项目" else "本轮结束"
 }
-private fun categoryCounts(job:CategoryJob)="实际移动 ${job.results.count{it.status=="moved"}} · 已在目标 ${job.results.count{it.status=="already"}} · 旧版确认 ${job.results.count{it.status=="success"}} · 跳过 ${job.results.count{it.status=="skipped"&&!it.needsReview}} · 待磁力/视频归档 ${job.results.count{it.status=="archive_pending"}} · 其他待核实 ${job.unresolved-job.results.count{it.status=="archive_pending"}} · 未检查 ${job.remaining}"
+private fun categoryCounts(job:CategoryJob)="实际移动 ${job.results.count{it.status=="moved"}} · 已在目标 ${job.results.count{it.status=="already"}} · 已展开容器 ${job.results.count{it.status=="expanded"||it.status=="container_pending"}} · 旧版确认 ${job.results.count{it.status=="success"}} · 跳过 ${job.results.count{it.status=="skipped"&&!it.needsReview}} · 待磁力/视频归档 ${job.results.count{it.status=="archive_pending"}} · 其他待核实 ${job.unresolved-job.results.count{it.status=="archive_pending"}} · 未检查 ${job.remaining}"
 
 @Composable
 private fun CategoryJobProgress(job:CategoryJob,store:CategoryJobs,details:Boolean=false){
@@ -92,9 +92,9 @@ private fun CategoryJobProgress(job:CategoryJob,store:CategoryJobs,details:Boole
         }
         job.discovery?.let{scan->
             Text("目录文件夹 ${scan.offset-scan.files} · 普通文件 ${scan.files} · 登记 ${job.folders.size}",style=MaterialTheme.typography.bodySmall)
-            Text("已检查过 ${scan.previouslyChecked} · 特殊目录 ${scan.excluded} · 其他任务占用 ${scan.occupied} · 无效CID ${scan.invalid}",style=MaterialTheme.typography.bodySmall)
+            Text("已检查过 ${scan.previouslyChecked} · 旧版排除 ${scan.excluded} · 其他任务占用 ${scan.occupied} · 无效CID ${scan.invalid}",style=MaterialTheme.typography.bodySmall)
         }
-        job.registration?.let{reg->Text("原选择 ${reg.requested} · 不符合 ${reg.excluded} · 重复 ${reg.duplicate} · 无效CID ${reg.invalid} · 其他任务占用 ${reg.occupied}",style=MaterialTheme.typography.bodySmall)}
+        job.registration?.let{reg->Text("原选择 ${reg.requested} · 普通文件或未加载 ${reg.excluded} · 重复 ${reg.duplicate} · 无效CID ${reg.invalid} · 其他任务占用 ${reg.occupied}",style=MaterialTheme.typography.bodySmall)}
         Text(categoryCounts(job),style=MaterialTheme.typography.bodySmall)
         if(job.current.isNotBlank())Text("当前："+job.current,style=MaterialTheme.typography.bodySmall)
         if(job.notice.isNotBlank())Text(job.notice,style=MaterialTheme.typography.bodySmall)
