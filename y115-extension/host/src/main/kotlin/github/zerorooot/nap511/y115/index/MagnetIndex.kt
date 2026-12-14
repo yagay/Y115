@@ -336,6 +336,10 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
     }
     fun hasLtx(account:String,hash:String):Boolean=validHash(hash)&&readableDatabase.rawQuery(
         "SELECT 1 FROM ltx_evidence WHERE account=? AND hash=? LIMIT 1",arrayOf(account,hash)).use{it.moveToFirst()}
+    internal fun archivedSourceHashes(account:String,source:String):Set<String> =
+        readableDatabase.rawQuery("SELECT DISTINCT p.hash FROM provenance p JOIN ltx_video_metadata v ON v.account=p.account AND v.file_id=p.file_id AND v.pick_code=p.pick_code WHERE p.account=? AND p.source=? AND p.location=\'saved\'",arrayOf(account,source)).use{c->
+            buildSet{while(c.moveToNext())c.getString(0).takeIf(::validHash)?.let{add(it)}}
+        }
     internal fun hasExactProvenance(account:String,hash:String,id:String,pick:String):Boolean=
         readableDatabase.rawQuery("SELECT 1 FROM provenance WHERE account=? AND hash=? AND file_id=? AND pick_code=? LIMIT 1",arrayOf(account,hash,id,pick)).use{it.moveToFirst()}
     fun tracked(account:String,location:String,hash:String?=null):List<IndexedFile>{

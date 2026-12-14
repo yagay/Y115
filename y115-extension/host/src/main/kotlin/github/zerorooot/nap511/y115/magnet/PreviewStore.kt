@@ -76,6 +76,7 @@ class PreviewStore(context: Context) {
     }
     fun remove(item: PreviewRecord) = synchronized(lock) {
         database.removeRecord(item.account,item.cid)
+        prefs.edit().remove(ltxCompletedKey(item)).apply()
         runCatching { index.invalidateSource(item.account,item.cid) }.onFailure { UnifiedLog.event("magnet_index","invalidate_failed",error=it) }
     }
     fun playedRoot(account:String):PlayedRoot?=synchronized(lock){
@@ -193,7 +194,9 @@ class PreviewStore(context: Context) {
         val existing=database.record(account,cid)
         if(existing?.superseded==true)return@synchronized null
         val completed=index.cloudHistory(account,resource=cid,completedOnly=true).map{it.task}.filter{it.status==2&&it.fileId==cid&&it.wpPathId!=cid&&it.infoHash.lowercase(java.util.Locale.ROOT).matches(Regex("[0-9a-f]{40}"))}
-        val hashes=completed.map{it.infoHash.lowercase(java.util.Locale.ROOT)}.distinct()
+        val historyHashes=completed.map{it.infoHash.lowercase(java.util.Locale.ROOT)}.toSet()
+        val archivedHashes=index.archivedSourceHashes(account,cid)
+        val hashes=historyHashes+archivedHashes
         if(hashes.size!=1){
             if(hashes.isEmpty()&&existing!=null&&existing.submitted&&existing.completedProof&&existing.name==name)return@synchronized existing
             UnifiedLog.event("magnet",if(hashes.isEmpty())"ltx_cid_repair_no_exact_history" else "ltx_cid_repair_ambiguous")
@@ -201,35 +204,47 @@ class PreviewStore(context: Context) {
         }
         val hash=hashes.single()
         if(existing!=null&&existing.hash!=hash)return@synchronized null
-        val task=completed.first()
+        val title=completed.firstOrNull()?.name?:index.reverseTasks(account,cid).firstOrNull{it.hash==hash}?.name
         val now=System.currentTimeMillis()
-        val repaired=existing?.copy(name=name,parent=parent,touched=now,submitted=true,completedProof=true,magnetName=MagnetTitlePolicy.valid(hash,task.name)?:existing.magnetName)
-            ?:PreviewRecord(account,java.util.UUID.randomUUID().toString(),hash,cid,parent,name,now,now,submitted=true,completedProof=true,magnetName=MagnetTitlePolicy.valid(hash,task.name))
+        val repaired=existing?.copy(name=name,parent=parent,touched=now,submitted=true,completedProof=true,magnetName=MagnetTitlePolicy.valid(hash,title)?:existing.magnetName)
+            ?:PreviewRecord(account,java.util.UUID.randomUUID().toString(),hash,cid,parent,name,now,now,submitted=true,completedProof=true,magnetName=MagnetTitlePolicy.valid(hash,title))
         database.putRecord(repaired)
         index.rememberReverseTask(account,cid,hash,task.name)
         index.recordCompleted(account,listOf(hash))
-        UnifiedLog.event("magnet","ltx_cid_repair_exact_history")
+        UnifiedLog.event("magnet",if(historyHashes.isEmpty())"ltx_cid_repair_archived_identity" else "ltx_cid_repair_exact_history")
         repaired
     }
     fun ltxArchivePending(item:PreviewRecord)=prefs.getBoolean("ltx_archive_pending_"+item.account+"_"+item.key,false)
-    fun enqueueExistingLtx(item:PreviewRecord,schedule:Boolean=true):Boolean=synchronized(lock){
+    private fun ltxCompletedKey(item:PreviewRecord)="ltx_archive_completed_v1_"+item.account+"_"+item.key
+    private fun ltxLayoutStamp(layout:CloudDirectoryLayout)=gson.toJson(layout)
+    fun ltxArchiveCompleted(item:PreviewRecord,layout:CloudDirectoryLayout):Boolean=
+        !ltxArchivePending(item)&&prefs.getString(ltxCompletedKey(item),null)==ltxLayoutStamp(layout)
+    fun enqueueExistingLtx(item:PreviewRecord,schedule:Boolean=true,layout:CloudDirectoryLayout?=null,recheck:Boolean=false):Boolean=synchronized(lock){
         val current=latest(item)?:return@synchronized false
         if(current.superseded||!current.submitted)return@synchronized false
-        val proof=current.completedProof||index.cloudHistory(current.account,hash=current.hash,completedOnly=true).any{it.task.status==2&&it.task.fileId==current.cid&&it.task.wpPathId!=current.cid}
+        val proof=current.completedProof||index.cloudHistory(current.account,hash=current.hash,completedOnly=true).any{it.task.status==2&&it.task.fileId==current.cid&&it.task.wpPathId!=current.cid}||index.archivedSourceHashes(current.account,current.cid)==setOf(current.hash)
         if(!proof||manualCategory(current.account,current.cid,current.hash)==TempCategoryPolicy.OTHER){
             UnifiedLog.event("magnet","ltx_existing_proof_missing")
             return@synchronized false
         }
         if(!current.completedProof)markCompleted(current)
         if(!current.observedLtx)observeLtx(current)
+        if(!recheck&&layout!=null&&ltxArchiveCompleted(current,layout)){
+            UnifiedLog.event("magnet","ltx_existing_already_archived")
+            return@synchronized true
+        }
+        if(ltxArchivePending(current)){
+            // Do not reset retry/backoff or the journal when another caller sees the same task.
+            if(schedule)LtxArchiveWorker.schedule(app,current.account,true)
+            return@synchronized true
+        }
         queueLtxArchive(current)
-        prefs.edit().remove(ltxRetryKey(current)).remove(ltxFailureKey(current)).apply()
         if(schedule)LtxArchiveWorker.schedule(app,current.account,true)
         UnifiedLog.event("magnet","ltx_existing_queued")
         true
     }
     fun queueLtxArchive(item:PreviewRecord){
-        check(prefs.edit().putBoolean("ltx_archive_pending_"+item.account+"_"+item.key,true).commit())
+        check(prefs.edit().remove(ltxCompletedKey(item)).putBoolean("ltx_archive_pending_"+item.account+"_"+item.key,true).commit())
     }
     private fun ltxJournalKey(item:PreviewRecord)="ltx_journal_"+item.account+"_"+item.key
     internal fun ltxJournal(item:PreviewRecord):LtxArchiveJournal?=
@@ -239,8 +254,11 @@ class PreviewStore(context: Context) {
     internal fun saveLtxJournal(item:PreviewRecord,journal:LtxArchiveJournal){
         check(prefs.edit().putString(ltxJournalKey(item),gson.toJson(journal)).commit()){"LTX 断点保存失败"}
     }
-    fun finishLtxArchive(item:PreviewRecord){
-        check(prefs.edit().remove("ltx_archive_pending_"+item.account+"_"+item.key).remove(ltxJournalKey(item)).remove(ltxRetryKey(item)).remove(ltxFailureKey(item)).remove("ltx_attempt_"+item.account+"_"+item.key).commit())
+    fun finishLtxArchive(item:PreviewRecord,completedLayout:CloudDirectoryLayout?=null)=synchronized(lock){
+        val editor=prefs.edit().remove("ltx_archive_pending_"+item.account+"_"+item.key).remove(ltxJournalKey(item)).remove(ltxRetryKey(item)).remove(ltxFailureKey(item)).remove("ltx_attempt_"+item.account+"_"+item.key)
+        if(completedLayout!=null)editor.putString(ltxCompletedKey(item),ltxLayoutStamp(completedLayout))
+        else editor.remove(ltxCompletedKey(item))
+        check(editor.commit()){"LTX 归档完成状态保存失败"}
     }
     fun categoryScanStamp(item:PreviewRecord):String?=prefs.getString("category_scan_"+item.account+"_"+item.key,null)
     fun rememberCategoryScan(item:PreviewRecord,stamp:String){prefs.edit().putString("category_scan_"+item.account+"_"+item.key,stamp).apply()}

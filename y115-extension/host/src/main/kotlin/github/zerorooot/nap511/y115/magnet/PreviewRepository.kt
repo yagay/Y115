@@ -553,7 +553,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             DirectoryScope.validId(it.file.fileId)&&it.file.fileId!="0"&&it.file.pickCode.isNotBlank()}
         val selected=eligible.filter{it.file.fileId !in journal.done}
         onProgress(eligible.count{it.file.fileId in journal.done},eligible.size)
-        if(selected.isEmpty()){store.finishLtxArchive(current);return@withLock true}
+        if(selected.isEmpty()){store.finishLtxArchive(current,layout);return@withLock true}
         val target=cloud.ltxArchive(current.account,layout).cid
         session.requireValid()
         val original=store.index.tracked(current.account,"temp",current.hash).associateBy{it.fileId}
@@ -574,7 +574,12 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             onProgress(eligible.count{it.file.fileId in journal.done},eligible.size)
         }
         fun verified(file:FileBean,live:FileInfo){
-            store.index.confirmLtxVideo(current.account,current.hash,current.cid,target,file.copy(name=live.fileName,sha1=live.sha1.ifBlank{file.sha1},size=live.size.takeIf{it.toLongOrNull()?.let{n->n>0}==true}?:file.size),layout.ltxMinMb)
+            try{
+                store.index.confirmLtxVideo(current.account,current.hash,current.cid,target,file.copy(name=live.fileName,sha1=live.sha1.ifBlank{file.sha1},size=live.size.takeIf{it.toLongOrNull()?.let{n->n>0}==true}?:file.size),layout.ltxMinMb)
+            }catch(e:Exception){
+                UnifiedLog.event("magnet","ltx_link_persist_failed",error=e)
+                throw e
+            }
             LtxDestinationNames.confirm(current.account,target,file.copy(name=live.fileName,parentId=target,categoryId=target))
             complete(file.fileId)
             UnifiedLog.event("magnet","ltx_file_move_verified")
@@ -609,9 +614,17 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }
             // A success response (or an ambiguous failure after a completed move)
             // is not proof until the original FID/pickcode is found at the target.
-            val live=DirectoryRequestGuard.auxiliary{repo.getFileInfo(file.fileId)}
+            var live=DirectoryRequestGuard.auxiliary{repo.getFileInfo(file.fileId)}
             session.requireValid()
-            check(live.pickCode==file.pickCode&&live.fileName.isNotBlank()){"LTX 移动后文件身份待核实"}
+            // Allow a short, bounded propagation window, never resubmit the move here.
+            if(moved.state&&(live.pickCode!=file.pickCode||live.fileName.isBlank()||parentOf(live,file.fileId)!=target)&&remaining()>3&&allowMove()){
+                kotlinx.coroutines.delay(1200)
+                if(allowMove()&&!PreviewUse.busy())live=info(file.fileId)
+            }
+            if(live.pickCode!=file.pickCode||live.fileName.isBlank()){
+                UnifiedLog.event("magnet","ltx_verify_identity_pending")
+                throw DirectoryScanStopped("LTX 移动后文件身份待核实")
+            }
             val parent=parentOf(live,file.fileId)
             if(parent==target){
                 verified(file,live)
@@ -643,17 +656,26 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 // Always verify a resumed mutation before attempting another one.
                 if(resumed||file.fileId in journal.sent||file.fileId in journal.conflicts.orEmpty()){
                     val live=info(file.fileId)
-                    check(live.pickCode==file.pickCode&&live.fileName.isNotBlank()){"LTX 源文件身份待核实"}
+                    if(live.pickCode!=file.pickCode||live.fileName.isBlank()){
+                        UnifiedLog.event("magnet","ltx_resume_identity_pending")
+                        throw DirectoryScanStopped("LTX 源文件身份待核实")
+                    }
                     val parent=parentOf(live,file.fileId)
                     if(parent==target){verified(file,live);continue}
-                    check(parent==entry.parent&&live.paths.any{it.fileId==current.cid}){"LTX 源文件位置变化，保留待处理"}
+                    if(parent!=entry.parent||live.paths.none{it.fileId==current.cid}){
+                        UnifiedLog.event("magnet","ltx_resume_location_pending")
+                        throw DirectoryScanStopped("LTX 源文件位置变化，保留待处理")
+                    }
                     file=file.copy(name=live.fileName,sha1=live.sha1.ifBlank{file.sha1},size=live.size.ifBlank{file.size})
                 }
                 val known=original[file.fileId]
                 if(known==null||known.pickCode!=file.pickCode){
                     store.index.recordScan(current.account,current.hash,current.cid,PreviewScan(listOf(PreviewEntry(file,entry.parent,entry.path)),true),MagnetIndex.epoch())
                 }
-                check((known?.pickCode==file.pickCode)||store.index.hasExactProvenance(current.account,current.hash,file.fileId,file.pickCode)){"LTX 文件关联尚未保存"}
+                if(known?.pickCode!=file.pickCode&&!store.index.hasExactProvenance(current.account,current.hash,file.fileId,file.pickCode)){
+                    UnifiedLog.event("magnet","ltx_source_provenance_missing")
+                    throw DirectoryScanStopped("LTX 文件关联尚未保存")
+                }
                 // Ordinary files take the direct move path, without searching/listing the archive.
                 if(file.fileId !in journal.conflicts.orEmpty()&&directMove(entry,file))continue
                 if(!allowMove()||PreviewUse.busy())return@withLock false
@@ -708,7 +730,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             }catch(e:LtxPreparationDeferred){break}
         }
         if(selected.any{it.file.fileId !in journal.done})return@withLock false
-        store.finishLtxArchive(current)
+        store.finishLtxArchive(current,layout)
         true
     }
     /** Reclassify only completed, app-owned tasks. Move the whole directory to preserve all file IDs. */
@@ -820,7 +842,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             val manual=store.manualCategory(account,cid,match?.hash?:record?.hash)
             val alreadyLtx=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX}
             if(alreadyLtx&&manual!=TempCategoryPolicy.OTHER&&layout.archiveLtx&&layout.classifyTemp){
-                if(record!=null)store.enqueueExistingLtx(record,scheduleArchive)
+                if(record!=null){if(scheduleArchive)store.enqueueExistingLtx(record,layout=layout)}
                 else UnifiedLog.event("magnet","ltx_existing_no_record")
             }
             // Return before target resolution or move; no category directory is created for skipped items.
@@ -872,7 +894,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             store.setManualCategory(account,cid,match?.hash?:record?.hash,category)
         }
         if(selected==TempCategoryPolicy.LTX&&layout.classifyTemp&&layout.archiveLtx){
-            if(record!=null)store.enqueueExistingLtx(record,scheduleArchive)
+            if(record!=null){if(scheduleArchive)store.enqueueExistingLtx(record,layout=layout)}
             else UnifiedLog.event("magnet","ltx_existing_no_record")
         }
         UnifiedLog.event("magnet","manual_category_done")
@@ -900,7 +922,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if(file.fileId.isNotBlank()) {skipped++;continue}
                 check(DirectoryScope.childFolder(category,file.categoryId,file.parentId)&&seen.add(file.categoryId)){"LTX 目录分页重复或归属异常"}
                 val record=records[file.categoryId]
-                if(record!=null&&record.name==file.name&&store.enqueueExistingLtx(record))queued++ else skipped++
+                if(record!=null&&record.name==file.name&&!store.ltxArchiveCompleted(record,layout)&&store.enqueueExistingLtx(record,layout=layout))queued++ else skipped++
             }
             offset+=rows.size
             onProgress("已检查 $offset / ${page.count}；已登记 $queued；待核实或跳过 $skipped")

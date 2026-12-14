@@ -182,7 +182,9 @@ internal object CategoryForegroundRunner{
                     if(wantsArchive){
                         note("running","文件夹已分类，正在归档视频")
                         val record=store.activeRecords(account).firstOrNull{it.cid==folder.cid&&it.name==folder.name}
-                        if(record==null||!store.enqueueExistingLtx(record,schedule=false)){
+                        if(record!=null&&folder.recheck!=true&&store.ltxArchiveCompleted(record,job.layout)){
+                            message+="；视频归档已完成（本地核验记录）"
+                        }else if(record==null||!store.enqueueExistingLtx(record,schedule=false,layout=job.layout,recheck=folder.recheck==true)){
                             status="archive_pending";message+=if(record==null)"；未找到精确下载资源 CID 对应磁力，已尝试本地历史修复；保留原视频" else "；磁力已知，但缺少该 CID 的下载完成凭证或存在手动其他分类"
                         }else{
                             var stalls=0
@@ -202,10 +204,23 @@ internal object CategoryForegroundRunner{
                                     if(DirectoryRequestGuard.blocked()||AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred||!safe())throw e
                                     archiveError=e.message?.take(150)?:LogSafety.errorType(e)
                                     UnifiedLog.event("magnet","category_archive_deferred",error=e)
+                                    val stage=when(e.message){
+                                        "LTX 移动后文件身份待核实"->"identity_after_move"
+                                        "LTX 源文件身份待核实"->"identity_resume"
+                                        "LTX 源文件位置变化，保留待处理"->"location_resume"
+                                        "LTX 文件关联身份无效"->"link_identity"
+                                        "LTX 视频大小待核实"->"link_size"
+                                        "LTX 视频元数据保存失败"->"link_database"
+                                        "LTX 断点保存失败"->"journal_write"
+                                        "LTX 归档完成状态保存失败"->"receipt_write"
+                                        else->"other"
+                                    }
+                                    UnifiedLog.event("magnet","category_archive_reason_"+stage,error=e)
                                     if(!DirectoryRequestGuard.stop(e))break
                                 }
                                 if(finished)break
                                 val advanced=before!=store.ltxJournal(record)||destinationBefore!=LtxDestinationNames.progress()
+                                if(advanced)archiveError=null
                                 stalls=if(advanced)0 else stalls+1
                                 if(stalls>=2){archiveError=archiveError?:"归档连续两轮无进展，保留断点";break}
                                 delay(1000)
