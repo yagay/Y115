@@ -32,6 +32,8 @@ object MagnetQueuePresentation {
             !item.cloudChecked -> MagnetActionReason.HISTORY_QUERY
             else -> MagnetActionReason.NO_RESOURCE
         }
+    /** Explicit retry uses the normal queue, including the current LTX and duplicate-download checks. */
+    fun canRestart(item:MagnetQueueItem):Boolean=item.state in setOf(MagnetQueueState.MANUAL,MagnetQueueState.FAILED,MagnetQueueState.LTX_UNVERIFIED,MagnetQueueState.SKIPPED)
     fun label(item:MagnetQueueItem):String = when(item.state){
         MagnetQueueState.MANUAL->"待解析 · 点击开始"
         MagnetQueueState.QUEUED->"等待解析"
@@ -39,6 +41,7 @@ object MagnetQueuePresentation {
         MagnetQueueState.LTX_UNVERIFIED->item.detail.ifBlank{"待验证 LTX · 点击重试"}+if(item.nextRetryAt>0)" · 自动重试 "+(item.retryCount+1)+"/"+MagnetTaskPolicy.MAX_AUTOMATIC_RETRIES else ""
         MagnetQueueState.RUNNING->"解析中 · "+item.detail
         MagnetQueueState.FAILED->"解析失败 · 点击重试"
+        MagnetQueueState.SKIPPED->item.detail.ifBlank{"已跳过"}+" · 点击重新加载"
         MagnetQueueState.ACTION->actionLabel(reason(item))
         MagnetQueueState.INDEXED->"已有索引资源 · 点击查看"
         MagnetQueueState.LOCAL_EXISTING->"本地已有 · 已下载历史 · 点击查看"

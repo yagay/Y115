@@ -6,6 +6,13 @@ import org.junit.Test
 class MagnetQueuePresentationTest {
     private fun item(state:MagnetQueueState,detail:String="",reason:MagnetActionReason?=null)=
         MagnetQueueItem("id","link","hash","title","0",state,detail,actionReason=reason)
+    @Test fun skippedTaskCanBeRestarted(){
+        val skipped=item(MagnetQueueState.SKIPPED,"已跳过 · 种子不含 LTX")
+        assertEquals(true,MagnetQueuePresentation.canRestart(skipped))
+        assertEquals("已跳过 · 种子不含 LTX · 点击重新加载",MagnetQueuePresentation.label(skipped))
+        assertEquals(false,MagnetQueuePresentation.canRestart(item(MagnetQueueState.RUNNING)))
+        assertEquals(false,MagnetQueuePresentation.canRestart(item(MagnetQueueState.MANAGED)))
+    }
     @Test fun typedActionReasons(){
         assertEquals(MagnetActionReason.HISTORY_LOCATION,MagnetQueuePresentation.unresolvedReason(true,true,3))
         assertEquals(MagnetActionReason.HISTORY_QUERY,MagnetQueuePresentation.unresolvedReason(false,false,3))

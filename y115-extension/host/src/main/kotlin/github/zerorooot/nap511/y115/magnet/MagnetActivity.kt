@@ -297,7 +297,6 @@ class MagnetActivity : ComponentActivity() {
     }
     private fun openQueueItem(item:MagnetQueueItem){
         if(busy||item.pending)return
-        if(item.state==MagnetQueueState.SKIPPED){message=item.detail;return}
         if(item.state==MagnetQueueState.WAITING_LOGIN){
             runTask {
                 message="正在重新验证当前账号"
@@ -315,7 +314,7 @@ class MagnetActivity : ComponentActivity() {
             }
             return
         }
-        if(item.state==MagnetQueueState.MANUAL||item.state==MagnetQueueState.FAILED||item.state==MagnetQueueState.LTX_UNVERIFIED){
+        if(MagnetQueuePresentation.canRestart(item)){
             parseQueue.start(account,item.id);refreshQueueView()
             lifecycleScope.launch{try{MagnetParseQueue.schedule(applicationContext,account)}catch(e:CancellationException){throw e}catch(e:Exception){message="后台调度失败，请重试"}}
             return
