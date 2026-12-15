@@ -8,6 +8,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -384,9 +385,9 @@ class MagnetActivity : ComponentActivity() {
         LazyColumn(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
             // Newest additions at the top; the persisted FIFO processing order is unchanged.
             items(shown,key={it.id}){item->
-                Card(onClick={openQueueItem(item)},modifier=Modifier.fillMaxWidth(),enabled=!item.pending&&!busy){
+                Card(modifier=Modifier.fillMaxWidth()){
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
-                        Column(Modifier.weight(1f)){
+                        Column(Modifier.weight(1f).clickable(enabled=!item.pending&&!busy){openQueueItem(item)}){
                             Text(item.title,style=MaterialTheme.typography.titleSmall,maxLines=2)
                             Text(MagnetQueuePresentation.label(item),style=MaterialTheme.typography.bodySmall,
                                 color=androidx.compose.ui.graphics.Color(MagnetQueuePresentation.color(
@@ -397,12 +398,32 @@ class MagnetActivity : ComponentActivity() {
                                 else LinearProgressIndicator(progress={percent/100f},modifier=Modifier.fillMaxWidth().padding(top=4.dp))
                             }
                         }
-                        if(item.state!=MagnetQueueState.RUNNING)TextButton(onClick={
-                            val uid=account
-                            cleanupConfirmation.request("移除磁力任务？",item.title+"\n仅移除本地任务记录，不删除网盘文件。"){
-                                if(account==uid){parseQueue.remove(uid,item.id);refreshQueueView()}
+                        var menu by remember(item.id,account){mutableStateOf(false)}
+                        Box{
+                            TextButton(onClick={menu=true}){Text("⋮",style=MaterialTheme.typography.titleLarge)}
+                            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                                MagnetQueuePresentation.actions(item).forEach{action->
+                                    DropdownMenuItem(text={Text(action.title)},onClick={
+                                        menu=false
+                                        val uid=account
+                                        if(uid.isNotBlank()&&UserSessionManager.uid==uid){
+                                            val current=parseQueue.find(uid,item.id)
+                                            if(current!=null&&current.hash==item.hash&&action in MagnetQueuePresentation.actions(current)){
+                                                if(!MagnetQueueActionSupport.perform(this@MagnetActivity,current,action)){
+                                                    when(action){
+                                                        MagnetQueueAction.RESTART,MagnetQueueAction.OPEN->openQueueItem(current)
+                                                        MagnetQueueAction.REMOVE->cleanupConfirmation.request("移除磁力任务？",current.title+"\n仅移除本地任务记录，不删除网盘文件。"){
+                                                            if(account==uid&&UserSessionManager.uid==uid){parseQueue.remove(uid,current.id);refreshQueueView()}
+                                                        }
+                                                        else->Unit
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    })
+                                }
                             }
-                        }){Text("移除")}
+                        }
                     }
                 }
             }

@@ -281,6 +281,39 @@ class MagnetFloatService:Service(){
             showFallback(this);UnifiedLog.event("magnet_float","open_item_failed",error=e)
         }
     }
+    private fun taskActions(id:String){
+        if(cleanupDialog!=null||account!=UserSessionManager.uid||!Settings.canDrawOverlays(this))return
+        val uid=account
+        val revision=UserSessionManager.revision.value
+        val item=queue.find(uid,id)?:return
+        val actions=MagnetQueuePresentation.actions(item)
+        val dialog=AlertDialog.Builder(this,if(dark)android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert)
+            .setTitle(item.title)
+            .setItems(actions.map{it.title}.toTypedArray()){whichDialog,which->
+                whichDialog.dismiss()
+                if(account==uid&&UserSessionManager.uid==uid&&UserSessionManager.revision.value==revision){
+                    val current=queue.find(uid,id)
+                    val action=actions[which]
+                    if(current!=null&&current.hash==item.hash&&action in MagnetQueuePresentation.actions(current)){
+                        if(!MagnetQueueActionSupport.perform(this,current,action)){
+                            when(action){
+                                MagnetQueueAction.RESTART,MagnetQueueAction.OPEN->openItem(id)
+                                MagnetQueueAction.REMOVE->{
+                                    // The menu has closed before opening the destructive confirmation.
+                                    if(cleanupDialog!=null)cleanupDialog=null
+                                    confirmCleanup("移除磁力任务？",current.title+"\n仅移除本地任务，不删除网盘文件。"){queue.remove(uid,id)}
+                                }
+                                else->Unit
+                            }
+                        }
+                    }
+                }
+            }.setNegativeButton("取消",null).create()
+        cleanupDialog=dialog
+        dialog.setOnDismissListener{if(cleanupDialog===dialog)cleanupDialog=null}
+        try{dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);dialog.show()}
+        catch(e:Exception){cleanupDialog=null;UnifiedLog.event("magnet_float","task_menu_failed",error=e)}
+    }
     private fun confirmCleanup(title:String,detail:String,action:()->Unit){
         if(cleanupDialog!=null||!Settings.canDrawOverlays(this))return
         val uid=account
@@ -335,10 +368,7 @@ class MagnetFloatService:Service(){
                 if(!item.pending)setOnClickListener{openItem(item.id)}
             }
             row.addView(body,LinearLayout.LayoutParams(0,-2,1f))
-            if(item.state!=MagnetQueueState.RUNNING)row.addView(smallButton("×"){
-                val uid=account
-                confirmCleanup("移除磁力任务？",item.title+"\n仅移除本地任务，不删除网盘文件。"){queue.remove(uid,item.id)}
-            }.apply{contentDescription="从列表移除任务，不删除网盘文件"},LinearLayout.LayoutParams(dp(36),dp(42)))
+            row.addView(smallButton("⋮"){taskActions(item.id)}.apply{contentDescription="更多磁力任务操作";textSize=20f},LinearLayout.LayoutParams(dp(42),dp(42)))
             return row
         }
     }

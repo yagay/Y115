@@ -6,6 +6,16 @@ import org.junit.Test
 class MagnetQueuePresentationTest {
     private fun item(state:MagnetQueueState,detail:String="",reason:MagnetActionReason?=null)=
         MagnetQueueItem("id","link","hash","title","0",state,detail,actionReason=reason)
+    @Test fun taskActionsKeepCopyAvailableDuringParsing(){
+        val running=MagnetQueuePresentation.actions(item(MagnetQueueState.RUNNING))
+        assertEquals(true,MagnetQueueAction.COPY_LINK in running)
+        assertEquals(true,MagnetQueueAction.COPY_HASH in running)
+        assertEquals(false,MagnetQueueAction.REMOVE in running)
+        assertEquals(false,MagnetQueueAction.RESTART in running)
+        val skipped=MagnetQueuePresentation.actions(item(MagnetQueueState.SKIPPED))
+        assertEquals(true,MagnetQueueAction.RESTART in skipped)
+        assertEquals(true,MagnetQueueAction.REMOVE in skipped)
+    }
     @Test fun skippedTaskCanBeRestarted(){
         val skipped=item(MagnetQueueState.SKIPPED,"已跳过 · 种子不含 LTX")
         assertEquals(true,MagnetQueuePresentation.canRestart(skipped))

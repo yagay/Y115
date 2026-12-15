@@ -34,6 +34,11 @@ object MagnetQueuePresentation {
         }
     /** Explicit retry uses the normal queue, including the current LTX and duplicate-download checks. */
     fun canRestart(item:MagnetQueueItem):Boolean=item.state in setOf(MagnetQueueState.MANUAL,MagnetQueueState.FAILED,MagnetQueueState.LTX_UNVERIFIED,MagnetQueueState.SKIPPED)
+    internal fun actions(item:MagnetQueueItem):List<MagnetQueueAction> = buildList{
+        add(MagnetQueueAction.COPY_LINK);add(MagnetQueueAction.COPY_NAME);add(MagnetQueueAction.COPY_HASH);add(MagnetQueueAction.COPY_STATUS);add(MagnetQueueAction.SHARE_LINK)
+        if(!item.pending)add(if(canRestart(item))MagnetQueueAction.RESTART else MagnetQueueAction.OPEN)
+        if(item.state!=MagnetQueueState.RUNNING)add(MagnetQueueAction.REMOVE)
+    }
     fun label(item:MagnetQueueItem):String = when(item.state){
         MagnetQueueState.MANUAL->"待解析 · 点击开始"
         MagnetQueueState.QUEUED->"等待解析"
@@ -67,5 +72,42 @@ object MagnetQueuePresentation {
         MagnetStatusTone.WARNING->if(dark)0xFFFFB86B.toInt() else 0xFFAA5300.toInt()
         MagnetStatusTone.ERROR->if(dark)0xFFFF8078.toInt() else 0xFFC62828.toInt()
         MagnetStatusTone.NORMAL->if(dark)0xFF9AA0A6.toInt() else 0xFF666A70.toInt()
+    }
+}
+
+
+internal enum class MagnetQueueAction(val title:String){
+    COPY_LINK("复制磁力链接"),COPY_NAME("复制磁力名称"),COPY_HASH("复制 Info Hash"),COPY_STATUS("复制任务状态"),
+    SHARE_LINK("分享磁力链接"),RESTART("重新加载"),OPEN("查看 / 处理任务"),REMOVE("移除任务")
+}
+internal object MagnetQueueActionSupport{
+    fun perform(context:android.content.Context,item:MagnetQueueItem,action:MagnetQueueAction):Boolean{
+        val value=when(action){
+            MagnetQueueAction.COPY_LINK->item.link
+            MagnetQueueAction.COPY_NAME->item.title
+            MagnetQueueAction.COPY_HASH->item.hash
+            MagnetQueueAction.COPY_STATUS->MagnetQueuePresentation.label(item)
+            MagnetQueueAction.SHARE_LINK->item.link
+            else->return false
+        }
+        try{
+            if(value.isBlank()){
+                android.widget.Toast.makeText(context,"没有可用内容",android.widget.Toast.LENGTH_SHORT).show();return true
+            }
+            if(action==MagnetQueueAction.SHARE_LINK){
+                val send=android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT,value)
+                val chooser=android.content.Intent.createChooser(send,"分享磁力链接")
+                if(context !is android.app.Activity)chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(chooser)
+            }else{
+                val clipboard=context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText(action.title,value))
+                android.widget.Toast.makeText(context,"已"+action.title,android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }catch(e:Exception){
+            UnifiedLog.event("magnet_queue","task_action_failed",error=e)
+            android.widget.Toast.makeText(context,"操作失败，请在完整列表重试",android.widget.Toast.LENGTH_SHORT).show()
+        }
+        return true
     }
 }
