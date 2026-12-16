@@ -32,6 +32,19 @@ class MagnetFloatService:Service(){
     private var params:WindowManager.LayoutParams?=null
     private var panel:LinearLayout?=null
     private var cleanupDialog:AlertDialog?=null
+    private var lastDialogDismissedAt=-1L
+
+    private fun trackPanelDialog(dialog:AlertDialog){
+        cleanupDialog=dialog
+        dialog.setOnDismissListener{
+            // ACTION_OUTSIDE can be delivered after the dialog's button handler.
+            lastDialogDismissedAt=android.os.SystemClock.uptimeMillis()
+            if(cleanupDialog===dialog)cleanupDialog=null
+        }
+    }
+    private fun canCollapseFromOutside(eventTime:Long)=
+        cleanupDialog==null && eventTime>lastDialogDismissedAt && !bubbleTouchActive
+
     private var panelParams:WindowManager.LayoutParams?=null
     private var listView:ListView?=null
     private var listAdapter:QueueAdapter?=null
@@ -121,7 +134,8 @@ class MagnetFloatService:Service(){
     private fun render(){
         if(account.isBlank()||UserSessionManager.uid!=account){stopSelf();return}
         val total=queue.count(account)
-        if(total==0){stopSelf();return}
+        // An open empty list is still in use. After collapse the normal idle timer retires the bubble.
+        if(total==0&&!expanded&&bubble==null){stopSelf();return}
         val items=queue.activeItems(account)
         if(!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return}
         val pending=items.count{it.active}
@@ -309,8 +323,7 @@ class MagnetFloatService:Service(){
                     }
                 }
             }.setNegativeButton("取消",null).create()
-        cleanupDialog=dialog
-        dialog.setOnDismissListener{if(cleanupDialog===dialog)cleanupDialog=null}
+        trackPanelDialog(dialog)
         try{dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);dialog.show()}
         catch(e:Exception){cleanupDialog=null;UnifiedLog.event("magnet_float","task_menu_failed",error=e)}
     }
@@ -323,8 +336,7 @@ class MagnetFloatService:Service(){
             .setPositiveButton("确认"){_,_->
                 if(account==uid&&UserSessionManager.uid==uid&&UserSessionManager.revision.value==revision)action()
             }.create()
-        cleanupDialog=dialog
-        dialog.setOnDismissListener{if(cleanupDialog===dialog)cleanupDialog=null}
+        trackPanelDialog(dialog)
         try{dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);dialog.show()}
         catch(e:Exception){cleanupDialog=null;UnifiedLog.event("magnet_float","cleanup_confirm_failed",error=e)}
     }
@@ -379,8 +391,9 @@ class MagnetFloatService:Service(){
                     // Observe a tap outside this window without consuming the underlying app's touch.
                     // Defer briefly so a tap on our own bubble remains a single toggle.
                     val observedPanel=this
-                    if(!bubbleTouchActive)postDelayed({
-                        if(panel===observedPanel&&expanded&&!bubbleTouchActive){
+                    val touchTime=event.eventTime
+                    if(canCollapseFromOutside(touchTime))postDelayed({
+                        if(panel===observedPanel&&expanded&&canCollapseFromOutside(touchTime)){
                             expanded=false
                             render()
                         }
@@ -504,7 +517,10 @@ class MagnetFloatService:Service(){
             button.setTextColor(if(active)Color.WHITE else if(dark)0xFFE8EAED.toInt() else 0xFF202124.toInt())
             button.background=surface(if(active)0xFF2969C9.toInt() else if(dark)0xFF36383D.toInt() else 0xFFECEEF1.toInt(),10)
         }
-        panelEmpty?.visibility=if(shown.isEmpty())View.VISIBLE else View.GONE
+        panelEmpty?.apply{
+            text=if(total==0)"暂无磁力任务" else "当前分类暂无任务"
+            visibility=if(shown.isEmpty())View.VISIBLE else View.GONE
+        }
         listAdapter?.submit(shown,renderedFilter!=selected)
         renderedFilter=selected
         positionPanel()
