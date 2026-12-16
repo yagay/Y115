@@ -187,14 +187,16 @@ class MagnetParseQueue(context:Context){
         updateRows(account,candidates.filter{it.waitingCloud||it.titleEvidence.rank<MagnetTitlePolicy.CLOUD}
             .filter{it.lastRefresh!=0L||it.refreshChecks!=0}.map{it.copy(lastRefresh=0,refreshChecks=0)})
     }
-    private val resolvedWhere="active=0 AND state NOT IN ('MANUAL','ACTION','FAILED','WAITING_LOGIN','LTX_UNVERIFIED')"
-    fun resolvedIds(account:String):Set<String> =synchronized(lock){
-        database.read(account,resolvedWhere).map{it.id}.toSet()
+    internal suspend fun cleanupSnapshot(account:String,filter:MagnetQueueFilter)=withContext(kotlinx.coroutines.Dispatchers.IO){
+        synchronized(lock){database.cleanupSnapshot(account,filter)}
     }
-    fun clearResolved(account:String,confirmedIds:Set<String>)=synchronized(lock){
-        var removed=0
-        for(id in confirmedIds)removed+=database.delete(account,"id=? AND ($resolvedWhere)",listOf(id))
-        if(removed>0)publish(account)
+    internal suspend fun clearSnapshot(plan:QueueCleanup)=withContext(kotlinx.coroutines.Dispatchers.IO){
+        synchronized(lock){
+            if(plan.account.isBlank()||UserSessionManager.uid!=plan.account)return@synchronized 0
+            val removed=database.clearSnapshot(plan)
+            if(removed>0)publish(plan.account)
+            removed
+        }
     }
     fun recoverInterrupted(account:String)=synchronized(lock){
         updateRows(account,database.read(account,"state='RUNNING'").map{it.copy(state=MagnetQueueState.QUEUED,stage=null,detail="等待恢复查询")})

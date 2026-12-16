@@ -90,6 +90,31 @@ internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOp
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
+    fun cleanupSnapshot(account:String,filter:MagnetQueueFilter):QueueCleanup{
+        val all=filter==MagnetQueueFilter.ALL
+        val query="SELECT category,seq FROM tasks WHERE account=? AND active=0"+if(all)"" else " AND category=?"
+        val args=if(all)arrayOf(account) else arrayOf(account,filter.name)
+        val rows=mutableMapOf<String,MutableList<Long>>()
+        db(account).rawQuery(query,args).use{cursor->
+            while(cursor.moveToNext())rows.getOrPut(cursor.getString(0)){mutableListOf()}.add(cursor.getLong(1))
+        }
+        return QueueCleanup(account,filter,rows)
+    }
+    fun clearSnapshot(plan:QueueCleanup):Int{
+        val db=db(plan.account)
+        var removed=0
+        db.beginTransaction()
+        try{
+            // Recheck category and activity even for ALL. A new row gets a new sequence.
+            for((category,ids) in plan.rows)for(batch in ids.chunked(400)){
+                val marks=batch.joinToString(","){"?"}
+                val args=listOf(plan.account,category)+batch.map{it.toString()}
+                removed+=db.delete("tasks","account=? AND category=? AND active=0 AND seq IN ($marks)",args.toTypedArray())
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return removed
+    }
     fun delete(account:String,where:String,args:List<String> = emptyList()):Int=
         db(account).delete("tasks","account=? AND ($where)",(listOf(account)+args).toTypedArray())
     companion object{

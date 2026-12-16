@@ -2,7 +2,38 @@ package github.zerorooot.nap511.y115
 
 import android.content.Context
 
-/** Display-only mutually exclusive status groups. Never used for worker or deletion decisions. */
+import android.widget.Toast
+import github.zerorooot.nap511.data.network.client.UserSessionManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+internal class QueueCleanup(val account:String,val filter:MagnetQueueFilter,val rows:Map<String,List<Long>>){
+    val count=rows.values.sumOf{it.size}
+}
+
+internal fun MagnetParseQueue.requestCleanup(context:Context,scope:CoroutineScope,uid:String,filter:MagnetQueueFilter,
+    confirm:(String,String,()->Unit)->Unit){
+    val revision=UserSessionManager.revision.value
+    fun valid()=uid.isNotBlank()&&UserSessionManager.uid==uid&&UserSessionManager.revision.value==revision
+    if(!valid())return
+    scope.launch{
+        val plan=cleanupSnapshot(uid,filter)
+        if(!valid())return@launch
+        if(plan.count==0){
+            Toast.makeText(context,"「${filter.label}」暂无可清理记录，进行中的任务会保留",Toast.LENGTH_SHORT).show()
+            return@launch
+        }
+        confirm("清理「${filter.label}」任务？",
+            "将移除该分类下全部页面的 ${plan.count} 条本地任务记录。保留排队、解析及云下载同步中的任务，不删除网盘文件或下载历史。"){
+            if(valid())scope.launch{
+                val removed=clearSnapshot(plan)
+                if(valid())Toast.makeText(context,"已清理 ${removed} 条任务记录",Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+}
+
+/** The list and long-press cleanup share the same mutually exclusive groups. */
 enum class MagnetQueueFilter(val label:String){
     ALL("全部"),
     ACTION("待确认"),

@@ -9,6 +9,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -362,7 +365,9 @@ class MagnetActivity : ComponentActivity() {
             }
         }
     }
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable private fun ColumnScope.QueueList(){
+        val cleanupScope=rememberCoroutineScope()
         val pending=remember(account,queueVersion){parseQueue.activeCount(account)}
         var filter by remember(account){mutableStateOf(MagnetQueueFilter.read(this@MagnetActivity,account))}
         var visibleLimit by remember(account,filter){mutableIntStateOf(100)}
@@ -373,10 +378,23 @@ class MagnetActivity : ComponentActivity() {
         Text("显示 "+shown.size+"/"+matching+" 个 · 共 "+total+" 个任务 · "+pending+" 个解析中或等待")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             MagnetQueueFilter.entries.forEach{option->
-                FilterChip(selected=option==filter,onClick={
-                    filter=option
-                    MagnetQueueFilter.save(this@MagnetActivity,account,option)
-                },label={Text(option.label+" ("+(counts[option]?:0)+")")})
+                val active=option==filter
+                Surface(shape=MaterialTheme.shapes.small,
+                    color=if(active)MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant){
+                    Text(option.label+" ("+(counts[option]?:0)+")",style=MaterialTheme.typography.labelLarge,
+                        modifier=Modifier.semantics{this.selected=active}.combinedClickable(
+                            onClick={
+                                filter=option
+                                MagnetQueueFilter.save(this@MagnetActivity,account,option)
+                            },
+                            onLongClickLabel="清理${option.label}任务",
+                            onLongClick={
+                                parseQueue.requestCleanup(this@MagnetActivity,cleanupScope,account,option){title,detail,action->
+                                    cleanupConfirmation.request(title,detail,"清理",action)
+                                }
+                            }
+                        ).padding(horizontal=12.dp,vertical=10.dp))
+                }
             }
         }
         if(total==0)Text("打开磁力链接后自动加入列表")
@@ -433,13 +451,6 @@ class MagnetActivity : ComponentActivity() {
         }
         }
         Row{
-            TextButton(onClick={
-                val uid=account
-                val ids=parseQueue.resolvedIds(uid)
-                if(ids.isNotEmpty())cleanupConfirmation.request("清除已完成任务？","将移除当前 ${ids.size} 条已完成记录，不删除网盘文件或永久历史。"){
-                    if(account==uid){parseQueue.clearResolved(uid,ids);refreshQueueView()}
-                }
-            }){Text("清除已完成")}
             TextButton(onClick={parseQueue.resetRefresh(account);lifecycleScope.launch{enqueueExternal(emptyList())}}){Text("刷新任务")}
             TextButton(onClick={minimizePopup()}){Text("折叠")}
         }

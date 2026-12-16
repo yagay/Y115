@@ -413,7 +413,13 @@ class MagnetFloatService:Service(){
                 render()
             }.apply{
                 maxLines=1
-                contentDescription="筛选 "+filter.label
+                contentDescription="筛选 ${filter.label}，长按清理"
+                setOnLongClickListener{
+                    queue.requestCleanup(this@MagnetFloatService,scope,account,filter){title,detail,action->
+                        if(panel!=null)confirmCleanup(title,detail,action)
+                    }
+                    true
+                }
                 val params=LinearLayout.LayoutParams(-2,dp(34)).apply{marginEnd=dp(4)}
                 filters.addView(this,params)
             }
@@ -439,11 +445,6 @@ class MagnetFloatService:Service(){
         val footer=LinearLayout(this).apply{
             gravity=Gravity.END
             addView(smallButton("刷新"){queue.resetRefresh(account);scheduleQueue()})
-            addView(smallButton("清除已完成"){
-                val uid=account
-                val ids=queue.resolvedIds(uid)
-                if(ids.isNotEmpty())confirmCleanup("清除已完成任务？","将移除当前 ${ids.size} 条已完成记录，不删除网盘文件或永久历史。"){queue.clearResolved(uid,ids)}
-            })
             addView(smallButton("完整列表"){
                 expanded=false;removePanel()
                 runCatching{startActivity(MagnetActivity.resumeIntent(this@MagnetFloatService))}
