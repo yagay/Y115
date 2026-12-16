@@ -316,9 +316,10 @@ class MagnetParseWorker @AssistedInject constructor(
             queue.update(account,item.copy(state=MagnetQueueState.RUNNING,stage=MagnetTaskStage.METADATA,detail="对比本地磁力记录 / 验证 LTX"))
             var failure:String?=null
             var retry:MagnetRetryReason?=null
+            var resolvedName:String?=null
             val decision=MagnetLtxGate.evaluate(applicationContext,repo,account,item.link,
                 policy=DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries),onUnavailable={failure=it},
-                onDhtFailure={reason->retry=when(reason){
+                onName={resolvedName=it},onDhtFailure={reason->retry=when(reason){
                     DhtFailureReason.TIMEOUT->MagnetRetryReason.DHT_TIMEOUT
                     DhtFailureReason.NO_NODES->MagnetRetryReason.DHT_NO_NODES
                     DhtFailureReason.EARLY_FAILURE->MagnetRetryReason.DHT_NO_METADATA
@@ -331,7 +332,7 @@ class MagnetParseWorker @AssistedInject constructor(
             }
             if(decision!=LtxDecision.ALLOW){
                 val next=if(decision==LtxDecision.UNKNOWN)MagnetTaskPolicy.nextRetryAt(retry,item.retryCount,System.currentTimeMillis()) else 0L
-                return item.copy(state=decision.blockedState(),stage=null,retryReason=retry,nextRetryAt=next,
+                return item.named(seedName=resolvedName).copy(state=decision.blockedState(),stage=null,retryReason=retry,nextRetryAt=next,
                     detail=if(decision==LtxDecision.UNKNOWN&&failure!=null)"待验证 LTX · "+failure+(if(next>0)" · 已安排自动重试" else " · 点击重试") else decision.message,actionReason=null)
             }
         }

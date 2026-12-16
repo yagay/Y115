@@ -64,7 +64,11 @@ internal object MagnetMetadataService {
                         val files=torrent.files()
                         for(i in 0 until torrent.numFiles())add(files.filePath(i))
                     }
-                    LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize(),torrent.name(),MagnetLtxGate.matches(names))
+                    val name=MagnetTitlePolicy.metadataName(hash,torrent.name()){
+                        val files=torrent.files()
+                        List(torrent.numFiles()){i->MagnetTitleFile(names[i+1],files.fileSize(i),false)}
+                    }
+                    LocalMagnetMetadata(hash,data,torrent.numFiles(),torrent.totalSize(),name,MagnetLtxGate.matches(names))
                 }catch(e:LinkageError){throw DhtMetadataException(DhtFailureReason.NATIVE_UNAVAILABLE)}
                 catch(e:Exception){throw DhtMetadataException(DhtFailureReason.INVALID_METADATA)}
                 cache.put(hash,metadata.copy(bytes=metadata.bytes.copyOf()))

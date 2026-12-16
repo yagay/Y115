@@ -264,7 +264,7 @@ class MagnetActivity : ComponentActivity() {
     private fun requestClearViewed(expectedId:String?=selectedQueueId,expectedHash:String?=null){
         val item=parseQueue.find(account,expectedId)?:return
         val hash=expectedHash?:item.hash
-        cleanupConfirmation.request("清除当前磁力任务？",item.title+"\n仅移除本地任务，不删除网盘文件或下载历史。"){
+        cleanupConfirmation.request("清除当前磁力任务？",MagnetQueuePresentation.title(item)+"\n仅移除本地任务，不删除网盘文件或下载历史。"){
             clearViewedMagnet(item.id,hash)
         }
     }
@@ -388,7 +388,7 @@ class MagnetActivity : ComponentActivity() {
                 Card(modifier=Modifier.fillMaxWidth()){
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f).clickable(enabled=!item.pending&&!busy){openQueueItem(item)}){
-                            Text(item.title,style=MaterialTheme.typography.titleSmall,maxLines=2)
+                            Text(MagnetQueuePresentation.title(item),style=MaterialTheme.typography.titleSmall,maxLines=2)
                             Text(MagnetQueuePresentation.label(item),style=MaterialTheme.typography.bodySmall,
                                 color=androidx.compose.ui.graphics.Color(MagnetQueuePresentation.color(
                                     MagnetQueuePresentation.tone(item),androidx.compose.foundation.isSystemInDarkTheme())))
@@ -412,7 +412,7 @@ class MagnetActivity : ComponentActivity() {
                                                 if(!MagnetQueueActionSupport.perform(this@MagnetActivity,current,action)){
                                                     when(action){
                                                         MagnetQueueAction.RESTART,MagnetQueueAction.OPEN->openQueueItem(current)
-                                                        MagnetQueueAction.REMOVE->cleanupConfirmation.request("移除磁力任务？",current.title+"\n仅移除本地任务记录，不删除网盘文件。"){
+                                                        MagnetQueueAction.REMOVE->cleanupConfirmation.request("移除磁力任务？",MagnetQueuePresentation.title(current)+"\n仅移除本地任务记录，不删除网盘文件。"){
                                                             if(account==uid&&UserSessionManager.uid==uid){parseQueue.remove(uid,current.id);refreshQueueView()}
                                                         }
                                                         else->Unit
@@ -771,10 +771,11 @@ class MagnetActivity : ComponentActivity() {
         val uid=account
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         var failure:String?=null
+        var resolvedName:String?=null
         MagnetParsePriority.enter(uid)
         val decision=try{
             AccountLoginGate.verify(auth,account)
-            MagnetLtxGate.evaluate(this,repo,uid,link,seed,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries),onUnavailable={failure=it}).also{
+            MagnetLtxGate.evaluate(this,repo,uid,link,seed,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries),onUnavailable={failure=it},onName={resolvedName=it}).also{
                 if(it==LtxDecision.UNKNOWN)AccountLoginGate.verify(auth,account,maxAgeMillis=15_000L)
             }
         }catch(e:CancellationException){throw e}catch(e:Exception){
@@ -792,7 +793,7 @@ class MagnetActivity : ComponentActivity() {
         val decisionDetail=if(decision==LtxDecision.UNKNOWN&&failure!=null)"待验证 LTX · "+failure+" · 点击重试" else decision.message
         val hash=MagnetIdentity.hash(link)
         parseQueue.findHash(account,hash)?.takeIf{it.hash==hash&&!it.waitingCloud&&!it.pending}?.let{item->
-            parseQueue.update(account,item.copy(state=decision.blockedState(),detail=decisionDetail,actionReason=null),expected=item)
+            parseQueue.update(account,item.named(seedName=resolvedName).copy(state=decision.blockedState(),detail=decisionDetail,actionReason=null),expected=item)
             refreshQueueView()
         }
         unresolvedLink=null;retryLink=link.takeIf{decision==LtxDecision.UNKNOWN};confirmCloud=null;confirmRetry=null;cachedTorrent=null;localMetadata=null

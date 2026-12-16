@@ -288,7 +288,7 @@ class MagnetFloatService:Service(){
         val item=queue.find(uid,id)?:return
         val actions=MagnetQueuePresentation.actions(item)
         val dialog=AlertDialog.Builder(this,if(dark)android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert)
-            .setTitle(item.title)
+            .setTitle(MagnetQueuePresentation.title(item))
             .setItems(actions.map{it.title}.toTypedArray()){whichDialog,which->
                 whichDialog.dismiss()
                 if(account==uid&&UserSessionManager.uid==uid&&UserSessionManager.revision.value==revision){
@@ -301,7 +301,7 @@ class MagnetFloatService:Service(){
                                 MagnetQueueAction.REMOVE->{
                                     // The menu has closed before opening the destructive confirmation.
                                     if(cleanupDialog!=null)cleanupDialog=null
-                                    confirmCleanup("移除磁力任务？",current.title+"\n仅移除本地任务，不删除网盘文件。"){queue.remove(uid,id)}
+                                    confirmCleanup("移除磁力任务？",MagnetQueuePresentation.title(current)+"\n仅移除本地任务，不删除网盘文件。"){queue.remove(uid,id)}
                                 }
                                 else->Unit
                             }
@@ -354,7 +354,7 @@ class MagnetFloatService:Service(){
             }
             val body=LinearLayout(this@MagnetFloatService).apply{
                 orientation=LinearLayout.VERTICAL
-                addView(label(item.title,14f).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END})
+                addView(label(MagnetQueuePresentation.title(item),14f).apply{maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END})
                 addView(label(status(item),11f).apply{
                     maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
                     setTextColor(MagnetQueuePresentation.color(MagnetQueuePresentation.tone(item),dark))

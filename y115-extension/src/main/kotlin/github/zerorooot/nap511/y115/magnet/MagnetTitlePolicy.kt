@@ -16,6 +16,14 @@ object MagnetTitlePolicy{
         if(raw.equals(hash,true)||raw.length>=8&&hash.startsWith(raw,true)||raw.matches(Regex("[0-9a-fA-F]{40}")))return null
         return name.take(160)
     }
+    fun metadataName(hash:String,seed:String?,files:()->List<MagnetTitleFile>):String?{
+        valid(hash,seed)?.let{return it}
+        val entries=files().map{
+            val name=it.name.substringAfterLast('/').substringAfterLast('\\')
+            it.copy(name=name,video=MagnetFilter.isVideo(name))
+        }
+        return choose(hash,files=entries).takeIf{it.rank==FILE}?.name
+    }
     fun choose(hash:String,previous:MagnetTitle?=null,cloud:String?=null,seed:String?=null,
         link:String?=null,files:List<MagnetTitleFile> = emptyList()):MagnetTitle{
         val file=files.asSequence().filter{valid(hash,it.name)!=null}

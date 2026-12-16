@@ -8,6 +8,14 @@ enum class MagnetStatusTone { NORMAL, SUCCESS, WORKING, WARNING, ERROR }
 
 /** Shared by the floating Android view and the full Compose queue. */
 object MagnetQueuePresentation {
+    fun taskName(item:MagnetQueueItem):String?{
+        if(item.state!=MagnetQueueState.SKIPPED)return item.title
+        return MagnetTitlePolicy.valid(item.hash,item.title)
+            ?:MagnetLtxGate.seedTitle(item.hash,item.seed)
+            ?:MagnetTitlePolicy.valid(item.hash,MagnetIdentity.displayName(item.link))
+    }
+    fun title(item:MagnetQueueItem)=taskName(item)?:"未获取到文件名"
+
     fun unresolvedReason(cloudChecked:Boolean,localConflict:Boolean,historyPages:Int):MagnetActionReason =
         when {
             localConflict -> MagnetActionReason.HISTORY_LOCATION
@@ -84,7 +92,7 @@ internal object MagnetQueueActionSupport{
     fun perform(context:android.content.Context,item:MagnetQueueItem,action:MagnetQueueAction):Boolean{
         val value=when(action){
             MagnetQueueAction.COPY_LINK->item.link
-            MagnetQueueAction.COPY_NAME->item.title
+            MagnetQueueAction.COPY_NAME->MagnetQueuePresentation.taskName(item).orEmpty()
             MagnetQueueAction.COPY_HASH->item.hash
             MagnetQueueAction.COPY_STATUS->MagnetQueuePresentation.label(item)
             MagnetQueueAction.SHARE_LINK->item.link
