@@ -103,6 +103,27 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         recordCompleted(account,PreviewStore(app).records(account).filter{it.completedProof}.map{it.hash})
         prefs.edit().putBoolean(key,true).apply()
     }
+    /** Backfill once per account. New completed tasks already call putHistory in saveCloudHistory. */
+    @Synchronized fun migrateCompletedCloudHistory(account:String){
+        if(account.isBlank())return
+        val prefs=app.getSharedPreferences(PREFS,0)
+        val key="cloud_completion_migrated_v1_"+account
+        if(prefs.getBoolean(key,false))return
+        val hashes=mutableSetOf<String>()
+        readableDatabase.rawQuery("""SELECT hash,payload FROM cloud_history c
+            WHERE account=? AND type='CompletedList' AND NOT EXISTS
+            (SELECT 1 FROM download_history d WHERE d.account=c.account AND d.hash=c.hash AND d.location='downloaded')""",
+            arrayOf(account)).use{cursor->
+            while(cursor.moveToNext()){
+                val hash=cursor.getString(0)
+                if(hash in hashes)continue
+                val task=runCatching{historyGson.fromJson(cursor.getString(1),github.zerorooot.nap511.data.model.OfflineTask::class.java)}.getOrNull()?:continue
+                if(task.status==2&&hash.equals(task.infoHash,true))hashes.add(hash)
+            }
+        }
+        if(hashes.isNotEmpty())recordCompleted(account,hashes)
+        prefs.edit().putBoolean(key,true).apply()
+    }
     fun historySnapshot(account:String):List<Status>{
         if(account.isBlank())return emptyList()
         return readableDatabase.rawQuery("SELECT hash,location,confirmed FROM download_history WHERE account=? ORDER BY hash,location",arrayOf(account)).use{c->

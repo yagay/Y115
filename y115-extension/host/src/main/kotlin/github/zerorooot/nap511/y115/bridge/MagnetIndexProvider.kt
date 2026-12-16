@@ -83,7 +83,12 @@ class MagnetIndexProvider:ContentProvider(){
                 cursor.addRow(arrayOf<Any>("","unavailable",0L,""));return cursor
             }
             val session=SessionGuard.capture(account)
-            val includeHistory=caller=="com.yagay.yjavdb"&&uri.getQueryParameter("history")=="1"
+            // /snapshot has already authenticated the companion package and UID.
+            val includeHistory=uri.getQueryParameter("history")=="1"
+            if(includeHistory && caller=="com.yagay.yprojectjav"){
+                index.migrateCompletedCloudHistory(account)
+                cursor.setExtras(Bundle().apply{putBoolean("history_supported",true)})
+            }
             if(includeHistory)index.migrateCompletedPreviews(account)
             val rows=index.snapshot(account)+(if(includeHistory)index.historySnapshot(account) else emptyList())
             session.requireValid()

@@ -316,7 +316,7 @@ fun MagnetIndexSettings(){
         }){Text("重置扫描断点")}
         Text("未配置根目录时，仅同步历史，不扫描任何网盘目录。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("允许 YProjectJAV / YJavDB 读取资源 Hash",Modifier.weight(1f))
+            Text("允许 YProjectJAV / YJavDB 读取资源及已完成下载历史的 Hash",Modifier.weight(1f))
             Switch(checked=enabled,onCheckedChange={value->
                 enabled=value;index.setEnabled(value)
                 scope.launch{
