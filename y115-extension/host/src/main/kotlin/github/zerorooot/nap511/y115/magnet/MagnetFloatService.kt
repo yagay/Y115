@@ -135,7 +135,6 @@ class MagnetFloatService:Service(){
         if(account.isBlank()||UserSessionManager.uid!=account){stopSelf();return}
         val total=queue.count(account)
         // An open empty list is still in use. After collapse the normal idle timer retires the bubble.
-        if(total==0&&!expanded&&bubble==null){stopSelf();return}
         val items=queue.activeItems(account)
         if(!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return}
         val pending=items.count{it.active}
@@ -156,14 +155,8 @@ class MagnetFloatService:Service(){
             lastNotificationText=null
             manager.cancel(NOTIFICATION);manager.cancel(FALLBACK)
         }
-        if(pending==0&&!expanded&&activityMode.value!=2){
-            if(idleHide?.isActive!=true)idleHide=scope.launch{
-                delay(8000)
-                if(!expanded&&activityMode.value!=2&&queue.activeCount(account)==0){
-                    showFallback(this@MagnetFloatService);stopSelf()
-                }
-            }
-        }else{idleHide?.cancel();idleHide=null}
+        // Keep the floating icon visible while the user has not explicitly closed it.
+        idleHide?.cancel();idleHide=null
         val locked=getSystemService(KeyguardManager::class.java).isKeyguardLocked
         if(locked||PreviewUse.videoBusy()||activityMode.value==1){
             expanded=false;removePanel();removeBubble();return
@@ -349,6 +342,8 @@ class MagnetFloatService:Service(){
             val first=list?.firstVisiblePosition?:0
             val anchor=rows.getOrNull(first)?.id
             val offset=list?.getChildAt(0)?.top?:0
+            // Detach the old list selection before notifying: cleanup may remove its last row.
+            list?.clearChoices()
             rows=next;notifyDataSetChanged()
             if(!resetScroll&&first>0&&anchor!=null){
                 val index=rows.indexOfFirst{it.id==anchor}
@@ -357,7 +352,7 @@ class MagnetFloatService:Service(){
         }
         override fun getCount()=rows.size
         override fun getItem(position:Int)=rows[position]
-        override fun getItemId(position:Int)=rows[position].id.hashCode().toLong()
+        override fun getItemId(position:Int)=rows.getOrNull(position)?.id?.hashCode()?.toLong() ?: android.widget.AdapterView.INVALID_ROW_ID
         override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View{
             val item=getItem(position)
             val row=LinearLayout(this@MagnetFloatService).apply{
