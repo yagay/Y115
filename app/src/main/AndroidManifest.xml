@@ -181,6 +181,12 @@
             android:launchMode="singleTop"
             android:theme="@style/Theme.App.Starting"
             android:windowSoftInputMode="adjustResize">
+            <meta-data android:name="com.yagay.ycommon.PLUGIN_ID" android:value="y115" />
+            <meta-data android:name="com.yagay.ycommon.PLUGIN_PROTOCOL" android:value="1" />
+            <intent-filter>
+                <action android:name="com.yagay.ycommon.PLUGIN_ENTRY" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
