@@ -155,7 +155,11 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             buildSet{while(c.moveToNext())add(c.getString(0))}
         }
     }
-    private fun signal() { runCatching { app.contentResolver.notifyChange(URI,null) } }
+    private fun signal() {
+        runCatching { app.contentResolver.notifyChange(URI,null) }
+        if(android.os.Build.VERSION.SDK_INT>=29 && enabled())
+            runCatching { com.yagay.common.sdk.plugin.YPluginEventProvider.publish("index.changed","updated") }
+    }
     private fun validHash(hash:String)=hash.matches(Regex("[0-9a-f]{40}"))
     private fun validFile(file:FileBean)=file.fileId.isNotBlank()&&DirectoryScope.validId(file.fileId)&&file.fileId!="0"&&file.pickCode.isNotBlank()&&MagnetFilter.isVideo(file.name,file.isVideo==1)
     private fun put(db:SQLiteDatabase,account:String,hash:String,source:String,folder:String,id:String,pick:String,location:String,verified:Long){
