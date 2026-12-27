@@ -199,7 +199,12 @@ class MagnetParseWorker @AssistedInject constructor(
                         prefetchWaitingMetadata(account,revision,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries))
                     Result.success()
                 }else Result.retry()
-            }else{UnifiedLog.event("magnet_queue","worker_failed",error=e);Result.retry()}
+            }else{
+                // Release claimed rows after directory scan interruptions so retries can resume.
+                queue.recoverInterrupted(account)
+                UnifiedLog.event("magnet_queue","worker_failed",error=e)
+                Result.retry()
+            }
         }finally{if(parsing)MagnetParsePriority.leave(account)}
     }}
     /** Only an explicitly opted-in, already account-bound task may do metadata-only work before login.
