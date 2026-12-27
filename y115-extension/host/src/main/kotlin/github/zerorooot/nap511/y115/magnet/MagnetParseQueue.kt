@@ -147,7 +147,10 @@ class MagnetParseQueue(context:Context){
         val updated=items.map{item->
             if(item.hash !in freshHashes&&item.state==MagnetQueueState.ACTION&&
                 MagnetQueuePresentation.reason(item)==MagnetActionReason.HISTORY_LOCATION&&
-                index.hasPreferredCompletedHistory(account,item.hash)){
+                runCatching{index.hasPreferredCompletedHistory(account,item.hash)}.getOrElse{error->
+                    UnifiedLog.event("magnet_queue","history_lookup_failed",error=error)
+                    false
+                }){
                 item.asLocalExisting(index.localCompletedName(account,item.hash)).also{cacheName(account,it)}
             }else item
         }
