@@ -52,11 +52,10 @@ internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOp
         prefs.edit().remove("queue_"+account).apply()
         return db
     }
-    fun read(account:String,where:String="1",args:List<String> = emptyList(),limit:Int?=null,offset:Int=0,newest:Boolean=false):List<MagnetQueueItem>{
+    fun read(account:String,where:String="1",args:List<String> = emptyList(),limit:Int?=null,offset:Int=0):List<MagnetQueueItem>{
         if(account.isBlank())return emptyList()
-        val order=if(newest)"DESC" else "ASC"
         val paging=limit?.let{" LIMIT ${it.coerceAtLeast(0)} OFFSET ${offset.coerceAtLeast(0)}"}.orEmpty()
-        return db(account).rawQuery("SELECT payload FROM tasks WHERE account=? AND ($where) ORDER BY seq $order$paging",(listOf(account)+args).toTypedArray()).use{cursor->
+        return db(account).rawQuery("SELECT payload FROM tasks WHERE account=? AND ($where) ORDER BY seq ASC$paging",(listOf(account)+args).toTypedArray()).use{cursor->
             buildList{while(cursor.moveToNext())add(gson.fromJson(cursor.getString(0),MagnetQueueItem::class.java))}
         }
     }
