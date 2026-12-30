@@ -130,11 +130,25 @@ internal object DhtMetadataEngine {
                 val data=try{
                     val diagnostics = if (UnifiedLog.enabled) DhtLookupDiagnostics(hash) else null
                     diagnostics?.let {
-                        it.begin(attempt, sources.trackers.size, endpoints.size)
+                        it.begin(session, attempt, sources.trackers.size, endpoints.size)
                         session.addListener(it)
                     }
                     try {
-                        runInterruptible { session.fetchMagnet(uri,policy.timeout,dir) }
+                        coroutineScope {
+                            val sampler = diagnostics?.let { lookup ->
+                                launch(Dispatchers.IO) {
+                                    while (isActive) {
+                                        delay(2_000L)
+                                        lookup.samplePeers(session)
+                                    }
+                                }
+                            }
+                            try {
+                                runInterruptible { session.fetchMagnet(uri,policy.timeout,dir) }
+                            } finally {
+                                sampler?.cancel()
+                            }
+                        }
                     } finally {
                         diagnostics?.let {
                             session.removeListener(it)
