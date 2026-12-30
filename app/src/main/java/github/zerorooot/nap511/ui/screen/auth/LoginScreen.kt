@@ -129,7 +129,7 @@ fun LoginScreen(
     val viewContext=LocalContext.current
 
     if(selectedTab==1){
-        LoginWebViewScreen(onCookieCaptured=onWebLogin,onClick={selectedTab=0})
+        LoginWebViewScreen(onCookieCaptured={cookie, result -> onWebLogin(cookie) { result(it) }},onClick={selectedTab=0})
         return
     }
 
@@ -597,7 +597,14 @@ fun WebLoginCardSection(
     onLoginSuccess: (LoginCredential) -> Unit = {},
     onClick: () -> Unit
 ) {
-    LoginWebViewScreen(onCookieCaptured={onLoginSuccess(LoginCredential.Cookie(it))},onClick=onClick)
+    LoginWebViewScreen(
+        onCookieCaptured = { cookie, result ->
+            onLoginSuccess(LoginCredential.Cookie(cookie))
+            result(null) // Legacy callers own validation and do not expose its result.
+        },
+        onClick = onClick,
+        autoValidate = false
+    )
 }
 
 // ==========================================

@@ -302,8 +302,9 @@ private class LoginBrowser(context: Context) : FrameLayout(context) {
 
 @Composable
 fun LoginWebViewScreen(
-    onCookieCaptured: (String, (Boolean) -> Unit) -> Unit,
-    onClick: () -> Unit
+    onCookieCaptured: (String, (Boolean?) -> Unit) -> Unit,
+    onClick: () -> Unit,
+    autoValidate: Boolean = true
 ) {
     val context = LocalContext.current
     val manager = remember { CookieManager.getInstance() }
@@ -322,9 +323,13 @@ fun LoginWebViewScreen(
         manager.flush()
         log("validation_start")
         submit(cookie) { success ->
-            log(if (success) "validation_success" else "validation_failed")
+            log(when (success) { true -> "validation_success"; false -> "validation_failed"; null -> "validation_delegated" })
             verifying = false
-            status = if (success) "登录成功" else "登录尚未验证成功，请完成网页验证后重试"
+            status = when (success) {
+                true -> "登录成功"
+                false -> "登录尚未验证成功，请完成网页验证后重试"
+                null -> "已提交登录凭据，请等待验证结果"
+            }
         }
     }
 
@@ -339,7 +344,7 @@ fun LoginWebViewScreen(
             ready = nextReady
             stablePolls = if (cookie == previous) stablePolls + 1 else 0
             previous = cookie
-            if (cookie != null && stablePolls >= 2 && !verifying && cookie != lastAttempt &&
+            if (autoValidate && cookie != null && stablePolls >= 2 && !verifying && cookie != lastAttempt &&
                 current.windowCount == 1 && current.progress >= 100 && current.errorText == null) {
                 validate(cookie)
             }
