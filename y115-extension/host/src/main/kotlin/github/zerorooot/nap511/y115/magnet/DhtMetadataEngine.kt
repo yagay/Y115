@@ -9,9 +9,12 @@ import kotlinx.coroutines.sync.withPermit
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
 import org.libtorrent4j.SettingsPack
+import org.libtorrent4j.alerts.Alert
 import org.libtorrent4j.swig.settings_pack
 import java.io.File
 import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
 
 enum class DhtFailureReason(val description:String){
     NO_NODES("未观察到可用DHT节点，可能是网络限制"),
@@ -25,7 +28,7 @@ enum class DhtFailureReason(val description:String){
 class DhtMetadataException(val reason:DhtFailureReason):IOException(reason.description)
 
 /** A single warmed native session, at most three distinct hashes at a time.
- * No raw magnet parameters, peer addresses, or credentials are passed to the engine.
+ * Only the normalized info hash and validated peer sources are passed to libtorrent.
  * libtorrent's fetchMagnet manages metadata-only torrents and removes them on return.
  * Session teardown is serialized with leases and never occurs during an active fetch. */
 internal object DhtMetadataEngine {
@@ -54,7 +57,12 @@ internal object DhtMetadataEngine {
             pack.setBoolean(settings_pack.bool_types.enable_upnp.swigValue(),false)
             pack.setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(),false)
             SessionManager().also{created->
-                try{created.start(SessionParams(pack))}
+                try{
+                    created.start(SessionParams(pack))
+                    val mask = settings_pack.int_types.alert_mask.swigValue()
+                    val existing = created.settings().getInteger(mask)
+                    created.applySettings(SettingsPack().setInteger(mask, existing or Alert.PEER_LOG_NOTIFICATION.to_int()))
+                }
                 catch(e:Exception){stop(created);throw e}
                 catch(e:LinkageError){stop(created);throw e}
             }
@@ -95,7 +103,22 @@ internal object DhtMetadataEngine {
         try{session.dhtNodes().coerceIn(0L,Int.MAX_VALUE.toLong()).toInt()}
         catch(_:Exception){-1}catch(_:LinkageError){-1}
 
-    suspend fun fetch(hash:String,dir:File,policy:DhtMetadataPolicy):ByteArray=slots.withPermit{
+    private fun resolvePeers(sources: MagnetPeerSources): List<String> =
+        sources.peers.flatMap { peer ->
+            try {
+                InetAddress.getAllByName(peer.host).map { address ->
+                    val host = address.hostAddress
+                    if (':' in host) "[$host]:${peer.port}" else "$host:${peer.port}"
+                }
+            } catch (_: UnknownHostException) {
+                UnifiedLog.event("magnet_dht", "direct_peer_resolution_failed")
+                emptyList()
+            }
+        }.distinct()
+
+    suspend fun fetch(hash:String,sources:MagnetPeerSources,dir:File,policy:DhtMetadataPolicy):ByteArray=slots.withPermit{
+        val endpoints = runInterruptible(Dispatchers.IO) { resolvePeers(sources) }
+        val uri = sources.metadataUri(hash, endpoints)
         val session=acquire()
         try{
             var reason=DhtFailureReason.EARLY_FAILURE
@@ -104,7 +127,21 @@ internal object DhtMetadataEngine {
                 val start=SystemClock.elapsedRealtime()
                 UnifiedLog.event("magnet_dht","attempt_start",code=attempt)
                 UnifiedLog.event("magnet_dht","nodes_before",code=nodes(session))
-                val data=try{runInterruptible { session.fetchMagnet("magnet:?xt=urn:btih:"+hash,policy.timeout,dir) }}
+                val data=try{
+                    val diagnostics = if (UnifiedLog.enabled) DhtLookupDiagnostics(hash) else null
+                    diagnostics?.let {
+                        it.begin(attempt, sources.trackers.size, endpoints.size)
+                        session.addListener(it)
+                    }
+                    try {
+                        runInterruptible { session.fetchMagnet(uri,policy.timeout,dir) }
+                    } finally {
+                        diagnostics?.let {
+                            session.removeListener(it)
+                            it.finish(SystemClock.elapsedRealtime() - start)
+                        }
+                    }
+                }
                     catch(e:CancellationException){throw e}
                     catch(e:LinkageError){
                         UnifiedLog.event("magnet_dht","native_unavailable",error=e)

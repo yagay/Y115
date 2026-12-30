@@ -12,8 +12,8 @@ import java.util.Locale
 
 data class LocalMagnetMetadata(val hash:String,val bytes:ByteArray,val files:Int,val size:Long,val name:String?=null,val hasLtx:Boolean=false)
 
-/** Explicit metadata-only operation. No media downloads, no user-provided tracker URLs,
- * no 115 credentials passed into the native library. A separate upload requires confirmation. */
+/** Explicit metadata-only operation using the magnet's tracker and peer hints.
+ * A separate upload requires confirmation. */
 class MagnetMetadataResolver(private val context:Context,private val repo:FileRepository) {
     // Compatibility adapter: local metadata lookup is not a 115 operation.
     @Suppress("UNUSED_PARAMETER")

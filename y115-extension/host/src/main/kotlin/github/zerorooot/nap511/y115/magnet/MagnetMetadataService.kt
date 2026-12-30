@@ -30,7 +30,7 @@ internal object MagnetMetadataService {
         val app=context.applicationContext
         val flight=synchronized(lock){
             flights[hash]?.also{it.waiters++;UnifiedLog.event("magnet_dht","joined_inflight")}
-                ?:Flight(scope.async(start=CoroutineStart.LAZY){resolve(app,hash,policy)},1).also{flights[hash]=it}
+                ?:Flight(scope.async(start=CoroutineStart.LAZY){resolve(app,hash,MagnetPeerSources.from(link),policy)},1).also{flights[hash]=it}
         }
         try{
             val result=flight.work.await()
@@ -46,14 +46,14 @@ internal object MagnetMetadataService {
         }
     }
 
-    private suspend fun resolve(context:Context,hash:String,policy:DhtMetadataPolicy):LocalMagnetMetadata =
+    private suspend fun resolve(context:Context,hash:String,sources:MagnetPeerSources,policy:DhtMetadataPolicy):LocalMagnetMetadata =
         hashLocks[(hash.hashCode() and Int.MAX_VALUE)%hashLocks.size].withLock{
             cached(hash)?.let{return@withLock it}
             val dir=File(context.cacheDir,"y115-dht-"+UUID.randomUUID())
             if(!dir.mkdirs())throw DhtMetadataException(DhtFailureReason.TEMP_DIRECTORY)
             val start=android.os.SystemClock.elapsedRealtime()
             try{
-                val data=DhtMetadataEngine.fetch(hash,dir,policy)
+                val data=DhtMetadataEngine.fetch(hash,sources,dir,policy)
                 currentCoroutineContext().ensureActive()
                 val metadata=try{
                     check(data.size in 2..(5*1024*1024)&&TorrentInfoHash.read(data)==hash)
