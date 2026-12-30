@@ -34,6 +34,7 @@ import github.zerorooot.nap511.ui.screen.about.AboutScreen
 import github.zerorooot.nap511.ui.screen.about.DisclaimerScreen
 import github.zerorooot.nap511.ui.screen.about.OpenSourceLicenseScreen
 import github.zerorooot.nap511.ui.screen.auth.LoginScreen
+import github.zerorooot.nap511.ui.screen.auth.LoginCredential
 import github.zerorooot.nap511.ui.screen.file.FileScreen
 import github.zerorooot.nap511.ui.screen.file.OfflineDownloadScreen
 import github.zerorooot.nap511.ui.screen.file.OfflineFileScreen
@@ -195,12 +196,17 @@ fun AppNavHost(
             entry<Route.Login> {
                 val loginViewModel: LoginViewModel = viewModel()
                 onSetGesturesEnabled(false)
-                LoginScreen { credential ->
-                    loginViewModel.performLogin(credential) {
-                        fileViewModel.getRemainingSpace()
-                        fileViewModel.getFiles("0")
-                        onNavigate(Route.MyFile)
+                val finishLogin: () -> Unit = {
+                    fileViewModel.getRemainingSpace()
+                    fileViewModel.getFiles("0")
+                    onNavigate(Route.MyFile)
+                }
+                LoginScreen(
+                    onWebLogin = { cookie, result ->
+                        loginViewModel.performLogin(LoginCredential.Cookie(cookie), onResult = result, onLoginSuccess = finishLogin)
                     }
+                ) { credential ->
+                    loginViewModel.performLogin(credential, onLoginSuccess = finishLogin)
                 }
             }
 

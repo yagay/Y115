@@ -119,6 +119,7 @@ sealed interface LoginCredential {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(
+    onWebLogin: (String, (Boolean) -> Unit) -> Unit,
     onLoginSuccess: (credential: LoginCredential) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) } // 0: 账号密码, 1: 网页登录
@@ -128,8 +129,7 @@ fun LoginScreen(
     val viewContext=LocalContext.current
 
     if(selectedTab==1){
-        androidx.activity.compose.BackHandler{selectedTab=0}
-        LoginWebViewScreen(onCookieCaptured={onLoginSuccess(LoginCredential.Cookie(it))},onClick={selectedTab=0})
+        LoginWebViewScreen(onCookieCaptured=onWebLogin,onClick={selectedTab=0})
         return
     }
 

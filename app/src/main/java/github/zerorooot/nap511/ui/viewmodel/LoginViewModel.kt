@@ -26,16 +26,19 @@ class LoginViewModel @Inject constructor(
     private val toastProvider: ToastProvider,
 ) : ViewModel() {
 
-    fun performLogin(credential: LoginCredential, onLoginSuccess: () -> Unit) {
+    fun performLogin(credential: LoginCredential, onLoginSuccess: () -> Unit) =
+        performLogin(credential, null, onLoginSuccess)
+
+    fun performLogin(credential: LoginCredential, onResult: ((Boolean) -> Unit)?, onLoginSuccess: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             github.zerorooot.nap511.y115.UnifiedLog.event("login","validation_start")
-            val success = when (credential) {
+            val success = try { when (credential) {
                 is LoginCredential.Cookie -> {
                     val replace = credential.cookieString.replace(" ", "")
                         .replace("[\r\n]".toRegex(), "")
                     authRepository.checkLogin(replace)
                         .onSuccess { toastProvider.showToast("登录成功～") }
-                        .onFailure { github.zerorooot.nap511.y115.UnifiedLog.event("login","validation_error",error=it);toastProvider.showToast("验证失败: ${it.localizedMessage}") }
+                        .onFailure { github.zerorooot.nap511.y115.UnifiedLog.event("login","validation_error",error=it);toastProvider.showToast(if (onResult != null) "网页登录验证失败，请重试" else "验证失败: ${it.localizedMessage}") }
                         .isSuccess
                 }
 
@@ -61,11 +64,17 @@ class LoginViewModel @Inject constructor(
                     }
                 }
             }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                github.zerorooot.nap511.y115.UnifiedLog.event("login", "validation_exception", error=error)
+                toastProvider.showToast("登录验证失败，请重试")
+                false
+            }
             github.zerorooot.nap511.y115.UnifiedLog.event("login",if(success)"validation_success" else "validation_failed")
-            if (success) {
-                withContext(Dispatchers.Main) {
-                    onLoginSuccess()
-                }
+            withContext(Dispatchers.Main) {
+                onResult?.invoke(success)
+                if (success) onLoginSuccess()
             }
         }
     }
