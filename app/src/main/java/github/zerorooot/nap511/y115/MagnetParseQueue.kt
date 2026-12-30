@@ -85,8 +85,8 @@ class MagnetParseQueue(context:Context){
     fun refreshItems(account:String):List<MagnetQueueItem> = synchronized(lock){database.read(account,"refresh=1")}
     fun counts(account:String):Map<MagnetQueueFilter,Int> = synchronized(lock){database.counts(account)}
     fun page(account:String,filter:MagnetQueueFilter,limit:Int,offset:Int=0):List<MagnetQueueItem> = synchronized(lock){
-        if(filter==MagnetQueueFilter.ALL)database.read(account,limit=limit,offset=offset,newest=true)
-        else database.read(account,"category=?",listOf(filter.name),limit,offset,true)
+        if(filter==MagnetQueueFilter.ALL)database.read(account,limit=limit,offset=offset)
+        else database.read(account,"category=?",listOf(filter.name),limit,offset)
     }
     private fun nameCache(account:String):LinkedHashMap<String,MagnetTitle> = try{
         gson.fromJson<LinkedHashMap<String,MagnetTitle>>(prefs.getString("names_"+account,"{}"),object:TypeToken<LinkedHashMap<String,MagnetTitle>>(){}.type)?:linkedMapOf()
@@ -230,7 +230,8 @@ class MagnetParseQueue(context:Context){
             val request=OneTimeWorkRequestBuilder<MagnetParseWorker>().setInputData(workDataOf("account" to account))
                 .setConstraints(constraints()).setBackoffCriteria(BackoffPolicy.LINEAR,15,TimeUnit.SECONDS).build()
             manager.enqueueUniqueWork("y115-magnet-parse-"+account,ExistingWorkPolicy.KEEP,request).result.await()
-            manager.enqueueUniquePeriodicWork("y115-magnet-parse-refresh-"+account,ExistingPeriodicWorkPolicy.UPDATE,
+            // Adding magnets should leave the existing periodic job scheduled.
+            manager.enqueueUniquePeriodicWork("y115-magnet-parse-refresh-"+account,ExistingPeriodicWorkPolicy.KEEP,
                 PeriodicWorkRequestBuilder<MagnetParseWorker>(15,TimeUnit.MINUTES)
                     .setInputData(workDataOf("account" to account,"periodic_sweep" to true)).setConstraints(constraints()).build()).result.await()
         }
