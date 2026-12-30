@@ -53,7 +53,7 @@ internal object DhtMetadataEngine {
             val pack=SettingsPack()
             pack.setEnableDht(true)
             pack.setEnableLsd(false)
-            pack.setMaxMetadataSize(4*1024*1024)
+            pack.setMaxMetadataSize(MagnetMetadataBlocks.MAX_BYTES)
             pack.setBoolean(settings_pack.bool_types.enable_upnp.swigValue(),false)
             pack.setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(),false)
             SessionManager().also{created->
@@ -121,65 +121,60 @@ internal object DhtMetadataEngine {
         val uri = sources.metadataUri(hash, endpoints)
         val session=acquire()
         try{
-            var reason=DhtFailureReason.EARLY_FAILURE
-            for(attempt in 1..policy.attempts){
-                currentCoroutineContext().ensureActive()
-                val start=SystemClock.elapsedRealtime()
-                UnifiedLog.event("magnet_dht","attempt_start",code=attempt)
-                UnifiedLog.event("magnet_dht","nodes_before",code=nodes(session))
-                val data=try{
-                    val diagnostics = if (UnifiedLog.enabled) DhtLookupDiagnostics(hash) else null
-                    diagnostics?.let {
-                        it.begin(session, attempt, sources.trackers.size, endpoints.size)
-                        session.addListener(it)
+            val start = SystemClock.elapsedRealtime()
+            val lookup = DhtLookupDiagnostics(hash)
+            UnifiedLog.event("magnet_dht", "attempt_start", code = 1)
+            UnifiedLog.event("magnet_dht", "nodes_before", code = nodes(session))
+            lookup.begin(session, 1, sources.trackers.size, endpoints.size)
+            session.addListener(lookup)
+            val data = try {
+                coroutineScope {
+                    val monitor = launch(Dispatchers.IO) {
+                        var window = 1
+                        while (isActive) {
+                            delay(2_000L)
+                            val elapsed = SystemClock.elapsedRealtime() - start
+                            val retryWindow = (window + 1).takeIf {
+                                window < policy.attempts && elapsed >= (window * policy.timeout + (window - 1) * 2) * 1_000L
+                            }
+                            val refreshed = lookup.refreshPeers(session, elapsed, retryWindow)
+                            if (retryWindow != null && refreshed) window = retryWindow
+                            if (UnifiedLog.enabled) lookup.samplePeers(session)
+                        }
                     }
                     try {
-                        coroutineScope {
-                            val sampler = diagnostics?.let { lookup ->
-                                launch(Dispatchers.IO) {
-                                    while (isActive) {
-                                        delay(2_000L)
-                                        lookup.samplePeers(session)
-                                    }
-                                }
-                            }
-                            try {
-                                runInterruptible { session.fetchMagnet(uri,policy.timeout,dir) }
-                            } finally {
-                                sampler?.cancel()
-                            }
-                        }
+                        // Keep one native torrent across retry windows so libtorrent retains partial metadata.
+                        runInterruptible { session.fetchMagnet(uri, policy.maximumSeconds, dir) }
                     } finally {
-                        diagnostics?.let {
-                            session.removeListener(it)
-                            it.finish(SystemClock.elapsedRealtime() - start)
-                        }
+                        monitor.cancel()
                     }
                 }
-                    catch(e:CancellationException){throw e}
-                    catch(e:LinkageError){
-                        UnifiedLog.event("magnet_dht","native_unavailable",error=e)
-                        throw DhtMetadataException(DhtFailureReason.NATIVE_UNAVAILABLE)
-                    }catch(e:Exception){
-                        UnifiedLog.event("magnet_dht","native_fetch_failed",error=e)
-                        throw DhtMetadataException(DhtFailureReason.NATIVE_FAILURE)
-                    }
-                currentCoroutineContext().ensureActive()
-                val elapsed=SystemClock.elapsedRealtime()-start
-                val count=nodes(session)
-                UnifiedLog.event("magnet_dht","nodes_after",code=count,elapsed=elapsed)
-                if(data!=null){
-                    UnifiedLog.event("magnet_dht","metadata_received",code=data.size,elapsed=elapsed)
-                    return@withPermit data
-                }
-                reason=when{
-                    elapsed<policy.timeout*1000L-1000L->DhtFailureReason.EARLY_FAILURE
-                    count==0->DhtFailureReason.NO_NODES
-                    else->DhtFailureReason.TIMEOUT
-                }
-                UnifiedLog.event("magnet_dht","attempt_"+reason.name.lowercase(),code=attempt,elapsed=elapsed)
-                if(attempt<policy.attempts)delay(2000L)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LinkageError) {
+                UnifiedLog.event("magnet_dht", "native_unavailable", error = e)
+                throw DhtMetadataException(DhtFailureReason.NATIVE_UNAVAILABLE)
+            } catch (e: Exception) {
+                UnifiedLog.event("magnet_dht", "native_fetch_failed", error = e)
+                throw DhtMetadataException(DhtFailureReason.NATIVE_FAILURE)
+            } finally {
+                session.removeListener(lookup)
+                lookup.finish(SystemClock.elapsedRealtime() - start)
             }
+            currentCoroutineContext().ensureActive()
+            val elapsed = SystemClock.elapsedRealtime() - start
+            val count = nodes(session)
+            UnifiedLog.event("magnet_dht", "nodes_after", code = count, elapsed = elapsed)
+            if (data != null) {
+                UnifiedLog.event("magnet_dht", "metadata_received", code = data.size, elapsed = elapsed)
+                return@withPermit data
+            }
+            val reason = when {
+                elapsed < policy.maximumSeconds * 1_000L - 1_000L -> DhtFailureReason.EARLY_FAILURE
+                count == 0 -> DhtFailureReason.NO_NODES
+                else -> DhtFailureReason.TIMEOUT
+            }
+            UnifiedLog.event("magnet_dht", "attempt_" + reason.name.lowercase(), elapsed = elapsed)
             throw DhtMetadataException(reason)
         }finally{withContext(NonCancellable){release(session)}}
     }

@@ -570,10 +570,10 @@ fun LazyListScope.y115PreferenceItems(uiState:SettingUiState,actions:SettingActi
         checked=uiState.magnetAutoConfirm,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM,it)}) }
     item { SwitchPreferenceItem(title="仅下载 LTX 磁力",summary="提交前检查已验证的种子名称与文件路径；无缓存时通过 DHT 和链接自带的 Tracker、Peer 查找元数据。确认不含 LTX 才跳过；无法确认则保留待验证任务，不消耗云下载配额。",
         checked=uiState.magnetLtxOnly,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_LTX_ONLY,it)}) }
-    item { EditTextPreferenceItem(title="DHT 单次解析超时",summary="当前 ${uiState.magnetDhtTimeout} 秒；共享会话最多并行3个元数据查询",
+    item { EditTextPreferenceItem(title="DHT 单次解析超时",summary="当前 ${uiState.magnetDhtTimeout} 秒；开启重试后，到时会继续查询并保留已收到的块",
         value=uiState.magnetDhtTimeout.toString(),label="15–60 秒",isNumber=true,
         onValueSave={value->value.toIntOrNull()?.let{onSaveConfig(ConfigKeyUtil.Y115_DHT_TIMEOUT,github.zerorooot.nap511.y115.DhtMetadataPolicy.timeoutLimit(it))}}) }
-    item { EditTextPreferenceItem(title="DHT 自动重试次数",summary="当前 ${uiState.magnetDhtRetries} 次；仅在未取得元数据时重试，失败仍保留任务",
+    item { EditTextPreferenceItem(title="DHT 自动重试次数",summary="当前 ${uiState.magnetDhtRetries} 次；元数据未收齐时继续找 Peer 补齐，失败仍保留任务",
         value=uiState.magnetDhtRetries.toString(),label="0–2 次",isNumber=true,
         onValueSave={value->value.toIntOrNull()?.let{onSaveConfig(ConfigKeyUtil.Y115_DHT_RETRIES,github.zerorooot.nap511.y115.DhtMetadataPolicy.retryLimit(it))}}) }
     item {
