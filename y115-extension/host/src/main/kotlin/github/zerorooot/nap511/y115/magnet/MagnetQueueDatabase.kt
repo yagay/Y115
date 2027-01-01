@@ -8,7 +8,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
 /** Account-local rows; sequence preserves FIFO across edits and migrations. */
-internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOpenHelper(context.applicationContext,"y115_magnet_queue.db",null,4){
+internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOpenHelper(context.applicationContext,"y115_magnet_queue.db",null,5){
     private val prefs=context.applicationContext.getSharedPreferences("y115_magnet_parse_queue",Context.MODE_PRIVATE)
     private val gson=Gson()
     private val migrated=mutableSetOf<String>()
@@ -29,15 +29,24 @@ internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOp
         }
         if(oldVersion<3)db.execSQL("ALTER TABLE tasks ADD COLUMN metadata_attempt_at INTEGER NOT NULL DEFAULT 0")
         if(oldVersion<4)createUrlTables(db)
+        if(oldVersion==4){
+            db.execSQL("ALTER TABLE url_tasks ADD COLUMN active INTEGER NOT NULL DEFAULT 0")
+            val activeRows=db.rawQuery("SELECT account,task_key,payload FROM url_tasks",null).use{cursor->
+                buildList{while(cursor.moveToNext())if(gson.fromJson(cursor.getString(2),OfflineUrlItem::class.java).active)add(cursor.getString(0) to cursor.getString(1))}
+            }
+            activeRows.forEach{(account,key)->db.execSQL("UPDATE url_tasks SET active=1 WHERE account=? AND task_key=?",arrayOf(account,key))}
+            db.execSQL("CREATE INDEX url_active ON url_tasks(account,active)")
+        }
     }
     private fun createUrlTables(db:SQLiteDatabase){
-        db.execSQL("CREATE TABLE url_tasks(account TEXT NOT NULL,task_key TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(account,task_key))")
+        db.execSQL("CREATE TABLE url_tasks(account TEXT NOT NULL,task_key TEXT NOT NULL,payload TEXT NOT NULL,active INTEGER NOT NULL,PRIMARY KEY(account,task_key))")
         db.execSQL("CREATE TABLE url_migrated(account TEXT PRIMARY KEY NOT NULL)")
+        db.execSQL("CREATE INDEX url_active ON url_tasks(account,active)")
     }
     private val urlPrefs=context.applicationContext.getSharedPreferences("y115_offline_url_queue",Context.MODE_PRIVATE)
     private val urlMigrated=mutableSetOf<String>()
     private fun urlValues(account:String,row:OfflineUrlItem)=ContentValues().apply{
-        put("account",account);put("task_key",row.key);put("payload",gson.toJson(row))
+        put("account",account);put("task_key",row.key);put("payload",gson.toJson(row));put("active",if(row.active)1 else 0)
     }
     private fun urlDb(account:String):SQLiteDatabase{
         val db=writableDatabase
@@ -55,11 +64,15 @@ internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOp
         // Retain legacy data as a migration backup; never import it a second time.
         return db
     }
-    fun urls(account:String):List<OfflineUrlItem>{
+    fun urls(account:String,activeOnly:Boolean=false):List<OfflineUrlItem>{
         if(account.isBlank())return emptyList()
-        return urlDb(account).rawQuery("SELECT payload FROM url_tasks WHERE account=? ORDER BY rowid",arrayOf(account)).use{cursor->
+        return urlDb(account).rawQuery("SELECT payload FROM url_tasks WHERE account=?"+(if(activeOnly)" AND active=1" else "")+" ORDER BY rowid",arrayOf(account)).use{cursor->
             buildList{while(cursor.moveToNext())add(gson.fromJson(cursor.getString(0),OfflineUrlItem::class.java))}
         }
+    }
+    fun urlCount(account:String):Int{
+        if(account.isBlank())return 0
+        return urlDb(account).rawQuery("SELECT COUNT(*) FROM url_tasks WHERE account=?",arrayOf(account)).use{if(it.moveToFirst())it.getInt(0)else 0}
     }
     fun saveUrls(account:String,previous:List<OfflineUrlItem>,rows:List<OfflineUrlItem>){
         val db=urlDb(account)

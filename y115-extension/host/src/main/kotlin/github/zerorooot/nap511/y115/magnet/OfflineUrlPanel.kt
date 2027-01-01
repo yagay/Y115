@@ -13,7 +13,7 @@ import github.zerorooot.nap511.util.copy
 
 @Composable
 fun OfflineUrlTaskCard(row:OfflineUrlItem,showCategory:Boolean,downloaded:Boolean,
-    onOpen:()->Unit,onCopy:()->Unit,onRecheck:()->Unit,onRetry:()->Unit,onRemove:()->Unit){
+    onOpen:()->Unit,onCopy:()->Unit,onRecheck:()->Unit,onRetry:()->Unit,onRemove:()->Unit,onChangeTarget:()->Unit){
     var menu by remember(row.key){mutableStateOf(false)}
     val protocol=row.protocolLabel
     Card(Modifier.fillMaxWidth()){
@@ -26,10 +26,12 @@ fun OfflineUrlTaskCard(row:OfflineUrlItem,showCategory:Boolean,downloaded:Boolea
                         if(!row.seedSubmission)DropdownMenuItem(text={Text("复制原始链接")},onClick={menu=false;onCopy()})
                         if(row.state!=OfflineUrlState.QUEUED)
                             DropdownMenuItem(text={Text("重新核实云端任务")},onClick={menu=false;onRecheck()})
-                        if(!row.seedSubmission&&row.state in listOf(OfflineUrlState.FAILED,OfflineUrlState.VERIFY,OfflineUrlState.COMPLETED))
+                        if(row.mayRetry)
                             DropdownMenuItem(text={Text("重新提交")},onClick={menu=false;onRetry()})
-                        if(row.state in listOf(OfflineUrlState.COMPLETED,OfflineUrlState.FAILED))
-                            DropdownMenuItem(text={Text("移除本地记录")},onClick={menu=false;onRemove()})
+                        if(!row.seedSubmission&&row.state in listOf(OfflineUrlState.QUEUED,OfflineUrlState.FAILED))
+                            DropdownMenuItem(text={Text("更改目标目录")},onClick={menu=false;onChangeTarget()})
+                        if(row.state in listOf(OfflineUrlState.QUEUED,OfflineUrlState.COMPLETED,OfflineUrlState.FAILED))
+                            DropdownMenuItem(text={Text(if(row.state==OfflineUrlState.QUEUED)"取消尚未提交的任务" else "移除本地记录")},onClick={menu=false;onRemove()})
                     }
                 }
             }

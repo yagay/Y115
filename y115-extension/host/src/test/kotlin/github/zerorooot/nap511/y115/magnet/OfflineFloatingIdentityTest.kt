@@ -49,4 +49,12 @@ class OfflineFloatingIdentityTest {
         assertTrue(matches(row,OfflineTask(infoHash="receipt")))
         assertFalse(matches(row,OfflineTask(infoHash="0123456789abcdef0123456789abcdef")))
     }
+    @Test fun retryRequiresTerminalOrRepeatedlyUnresolvedState(){
+        val link="https://example.test/file"
+        val row=OfflineUrlItem(link,OfflineLink.parse(link)!!.key,"download","1",state=OfflineUrlState.VERIFY)
+        assertFalse(row.mayRetry)
+        assertTrue(row.copy(lookupAttempts=5).mayRetry)
+        assertTrue(row.copy(state=OfflineUrlState.FAILED).mayRetry)
+        assertFalse(row.copy(state=OfflineUrlState.FAILED,seedSubmission=true).mayRetry)
+    }
 }

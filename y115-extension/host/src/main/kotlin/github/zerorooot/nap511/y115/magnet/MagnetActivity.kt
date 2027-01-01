@@ -469,6 +469,7 @@ class MagnetActivity : ComponentActivity() {
         val pending=remember(account,queueVersion){parseQueue.activeCount(account)}+urlRows.count{it.state in listOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)}
         var filter by remember(account){mutableStateOf(MagnetQueueFilter.read(this@MagnetActivity,account))}
         var protocolMenu by remember{mutableStateOf(false)}
+        var directoryEdit by remember(account){mutableStateOf<OfflineUrlItem?>(null)}
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Box{
                 TextButton(onClick={protocolMenu=true}){Text("协议："+(protocol?:"全部"))}
@@ -532,7 +533,7 @@ class MagnetActivity : ComponentActivity() {
                     }},
                     onRemove={cleanupConfirmation.request("移除本地任务？","保留网盘文件及永久历史。"){
                         if(UserSessionManager.uid==uid)urlQueue.remove(uid,row)
-                    }})
+                    }},onChangeTarget={directoryEdit=row})
             }else if(magnet!=null){
                 val item=magnet
                 Card(modifier=Modifier.fillMaxWidth()){
@@ -591,6 +592,17 @@ class MagnetActivity : ComponentActivity() {
             TextButton(onClick={enableFloatingIcon()}){Text(if(overlayAllowed)"显示悬浮图标" else "授权悬浮窗")}
             if(overlayAllowed)TextButton(onClick={MagnetFloatService.hide(this@MagnetActivity)}){Text("隐藏图标")}
             TextButton(onClick={startActivity(MagnetActivity.intent(this@MagnetActivity,emptyList()))}){Text("磁力历史与工具")}
+        }
+        directoryEdit?.let{row->
+            val uid=account
+            ScopedRootPicker(uid,emptyMap(),onDismiss={directoryEdit=null},onSave={chosen->
+                chosen.keys.firstOrNull()?.let{cid->
+                    if(UserSessionManager.uid==uid&&urlQueue.changeDestination(uid,row,cid)){
+                        if(row.state==OfflineUrlState.QUEUED)OfflineUrlQueue.schedule(applicationContext,uid)
+                    }else message="任务已变化，请重新选择"
+                }
+                directoryEdit=null
+            },single=true,allowCreate=true)
         }
     }
     @Composable private fun NewOfflineTaskDialog(){
@@ -1167,8 +1179,12 @@ class MagnetActivity : ComponentActivity() {
         val sign=repo.getOfflineSign().sign
         session.requireValid()
         val sourceTask=parseQueue.find(account,selectedQueueId)?:parseQueue.findHash(account,hash)
-        val explicit=sourceTask?.dest?.takeIf{it.isNotBlank()&&it!="0"}?:intent.getStringExtra("cid")?.takeIf{it!="0"}
-        val target=resolveOfflineDestination(applicationContext,repo,account,settings.settingUiStateFlow.first{it.isLoaded},"BT",explicit,bean.torrentName,bean.fileSize)
+        val cfg=settings.settingUiStateFlow.first{it.isLoaded}
+        val explicit=sourceTask?.takeIf{it.explicitDestination}?.dest?:intent.getStringExtra("cid")?.takeIf{sourceTask==null&&it!="0"}
+        val ruleTarget=if(explicit==null&&cfg.offlineClassificationEnabled)offlineRules(cfg.offlineRulesJson)
+            .firstOrNull{it.valid()&&it.routeOnSubmit&&it.matches(bean.torrentName,bean.fileSize)}?.targetCid else null
+        val inherited=sourceTask?.dest?.takeIf{it.isNotBlank()&&it!="0"}
+        val target=resolveOfflineDestination(applicationContext,repo,account,cfg,"BT",explicit?:ruleTarget?:inherited,bean.torrentName,bean.fileSize)
         check(settings.settingUiStateFlow.first{it.isLoaded}.effectiveLtxOnly==ltxOnly){"LTX 过滤设置已变更，请重新解析"}
         val result=if(target.isBlank())repo.addOfflineTorrentTask(hash,wanted,path,account,sign) else repo.addManagedOfflineTorrentTask(hash,wanted,path,account,sign,target)
         session.requireValid()

@@ -103,7 +103,7 @@ class MagnetFloatService:Service(){
                     lastProgressRefresh=now
                     try{
                         if(queue.activeItems(account).any{it.waitingCloud})MagnetParseQueue.refreshVisible(applicationContext,account)
-                        if(OfflineUrlQueue(applicationContext).items(account).any{it.active})OfflineUrlQueue.schedule(applicationContext,account)
+                        if(OfflineUrlQueue(applicationContext).activeItems(account).isNotEmpty())OfflineUrlQueue.schedule(applicationContext,account)
                     }
                     catch(e:CancellationException){throw e}catch(e:Exception){UnifiedLog.event("magnet_float","progress_refresh_failed",error=e)}
                 }
@@ -569,8 +569,8 @@ class MagnetFloatService:Service(){
         private fun snapshot(context:Context,account:String):FloatingStatus{
             val queue=MagnetParseQueue(context)
             val magnets=queue.activeItems(account).filter{it.active}
-            val urls=OfflineUrlQueue(context).items(account)
-            val active=urls.filter{it.active}
+            val urlQueue=OfflineUrlQueue(context)
+            val active=urlQueue.activeItems(account)
             val ids=magnets.map{it.id}.toSet()+active.map{it.floatId}
             val known= magnets.mapNotNull{it.downloadPercent}+active.filter{it.state==OfflineUrlState.DOWNLOADING}.mapNotNull{it.progress?.coerceIn(0,100)}
             val progress=when{
@@ -587,7 +587,7 @@ class MagnetFloatService:Service(){
             }
             val groups=active.groupingBy{it.protocolLabel}.eachCount().toMutableMap()
             if(magnets.isNotEmpty())groups["MAGNET"]=(groups["MAGNET"]?:0)+magnets.size
-            return FloatingStatus(queue.count(account)+urls.size,ids,progress,
+            return FloatingStatus(queue.count(account)+urlQueue.count(account),ids,progress,
                 groups.toSortedMap().entries.joinToString(" · "){"${it.key} ${it.value}"})
         }
         /** Always hop off the publishing queue lock before reading both queues. */
