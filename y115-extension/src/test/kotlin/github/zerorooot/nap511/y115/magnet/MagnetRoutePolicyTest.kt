@@ -107,4 +107,10 @@ class MagnetRoutePolicyTest {
         org.junit.Assert.assertFalse(MagnetRoutePolicy.confirmedMissing(false,1,"网络异常"))
         org.junit.Assert.assertFalse(MagnetRoutePolicy.confirmedMissing(true,0,"目录不存在"))
     }
+    @Test fun draftModeRestoresLastChoiceButHonorsDedicatedAction(){
+        assertFalse(MagnetRoutePolicy.draftDirectMode(null,false))
+        assertTrue(MagnetRoutePolicy.draftDirectMode(null,true))
+        assertFalse(MagnetRoutePolicy.draftDirectMode(false,true))
+        assertTrue(MagnetRoutePolicy.draftDirectMode(true,false))
+    }
 }

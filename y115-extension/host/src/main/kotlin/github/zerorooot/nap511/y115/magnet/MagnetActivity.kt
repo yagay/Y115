@@ -73,6 +73,9 @@ class MagnetActivity : ComponentActivity() {
     private var draftCid by mutableStateOf("")
     private var draftPath by mutableStateOf("")
     private var draftDirect by mutableStateOf(false)
+    private val draftModePrefs by lazy {
+        applicationContext.getSharedPreferences("y115_offline_draft_mode", MODE_PRIVATE)
+    }
     private var draftDelay by mutableStateOf("0")
     private var draftTokens=mutableListOf<Intent>()
     private var urlResource by mutableStateOf<OfflineTaskResource?>(null)
@@ -278,7 +281,12 @@ class MagnetActivity : ComponentActivity() {
     private fun stageDraft(links:List<String>,targetCid:String?,direct:Boolean,source:Intent?=null){
         if(!draftOpen){
             draftCid=targetCid?.takeIf(DirectoryScope::validId).orEmpty();draftPath=""
-            draftDirect=direct;draftDelay="0"
+            // A dedicated caller action may explicitly request a mode. Ordinary
+            // shares and the local New Task button use the last confirmed choice.
+            val requested=source?.takeIf{it.hasExtra("directOffline")}?.getBooleanExtra("directOffline",direct)
+            val previous=draftModePrefs.getBoolean(account,false)
+            draftDirect=MagnetRoutePolicy.draftDirectMode(requested,previous)
+            draftDelay="0"
         }
         draftLinks=(draftLinks.handleText()+links).mapNotNull(OfflineLink::parse).distinctBy{it.key}.joinToString("\n"){it.original}
         source?.let{draftTokens.add(it)}
@@ -625,6 +633,7 @@ class MagnetActivity : ComponentActivity() {
                 else Text(links.groupingBy{it.protocol}.eachCount().entries.joinToString(" · "){it.key.name+" "+it.value+" 条"})
                 if(magnets>0){
                     Text("磁力处理方式")
+                    if(!cfg.effectiveLtxOnly)Text("加入任务台后自动记住本次选择",style=MaterialTheme.typography.bodySmall)
                     Row(verticalAlignment=Alignment.CenterVertically){
                         RadioButton(!draftDirect||cfg.effectiveLtxOnly,{draftDirect=false},enabled=!submitting);Text("解析并选择文件")
                     }
@@ -654,11 +663,19 @@ class MagnetActivity : ComponentActivity() {
                 (directCount==0||(draftDelay.toLongOrNull()?.let{it in 0L..1440L}==true))&&account.isNotBlank()&&UserSessionManager.uid==account,onClick={
                 submitting=true
                 val uid=account
+                val selectedDirect=draftDirect
+                val rememberMode=magnets>0&&!cfg.effectiveLtxOnly
                 scope.launch{
                     try{
                         val session=SessionGuard.capture(uid)
                         session.requireValid()
-                        if(enqueueExternal(links.map{it.original},draftCid.ifBlank{null},draftDelay.toLongOrNull()?:0,draftDirect)){
+                        if(enqueueExternal(links.map{it.original},draftCid.ifBlank{null},draftDelay.toLongOrNull()?:0,selectedDirect)){
+                            // Do not overwrite Magnet preferences from ED2K/BT-only,
+                            // cancelled drafts, another account or a forced LTX route.
+                            val latest=settings.settingUiStateFlow.value
+                            if(rememberMode&&session.valid()&&latest.uid==uid&&!latest.effectiveLtxOnly){
+                                draftModePrefs.edit().putBoolean(uid,selectedDirect).apply()
+                            }
                             clearDraft();message="已加入离线任务台"
                         }
                     }catch(e:CancellationException){throw e}

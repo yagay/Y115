@@ -26,6 +26,8 @@ object MagnetRoutePolicy {
         newHash.isNotBlank()&&newHash.equals(oldHash,true)&&newCid!=oldCid&&newCid!="0"&&oldCid!="0"&&
         DirectoryScope.validId(newCid)&&DirectoryScope.validId(oldCid)&&oldSuperseded&&oldSubmitted&&confirmed
     fun directCloud(cloudFirst:Boolean,autoConfirm:Boolean,selectionOnly:Boolean=false)=!selectionOnly&&cloudFirst&&autoConfirm
+    /** Explicit dedicated actions override the general workbench preference. */
+    fun draftDirectMode(explicit:Boolean?,remembered:Boolean)=explicit?:remembered
     // User-selected budget per cloud task category. Zero explicitly skips historical discovery.
     const val DEFAULT_HISTORY_PAGES=3
     const val MAX_HISTORY_PAGES=200
