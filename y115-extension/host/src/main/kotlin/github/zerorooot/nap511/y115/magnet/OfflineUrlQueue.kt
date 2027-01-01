@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
+import java.security.MessageDigest
+import java.util.UUID
 
 enum class OfflineUrlState(val label:String){
     QUEUED("等待提交"), VERIFY("待核验"), DOWNLOADING("下载中"), COMPLETED("已完成"), FAILED("失败")
@@ -28,8 +30,13 @@ data class OfflineUrlItem(
     val category:String?=null,val dueAt:Long=0,
     val freshAccepted:Boolean=false,val classificationPending:Boolean=false,
     val resourceId:String?=null,val totalBytes:Long?=null,val moveTarget:String?=null,val submittedAt:Long=0,
-    val resourceParentId:String?=null
-)
+    val resourceParentId:String?=null,val attemptId:String?=null,val seedSubmission:Boolean=false
+){
+    val active get()=state in setOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)
+    val protocolLabel get()=if(seedSubmission)"BT" else OfflineLink.parse(link)?.protocol?.name?:"URL"
+    // Never put original URL/token or filename into the floating service preferences.
+    val floatId get()="url:"+MessageDigest.getInstance("SHA-256").digest((key+"|"+attemptId.orEmpty()).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+}
 
 /** Account-local queue; persist VERIFY before the network mutation to prevent
  * unattended re-submission after process death or ambiguous HTTP failure. */
@@ -44,16 +51,38 @@ class OfflineUrlQueue(context:Context){
     private fun save(account:String,rows:List<OfflineUrlItem>){
         check(prefs.edit().putString(account,gson.toJson(rows)).commit()){"无法保存离线任务"}
         changes.value++
+        MagnetFloatService.onAnyQueueChanged(app,account)
     }
     fun enqueue(account:String,links:List<String>,cid:String,delayMinutes:Long=0):Int=synchronized(lock){
         require(account.isNotBlank()&&cid.matches(Regex("[0-9]{1,32}")))
         val old=items(account)
         val known=old.map{it.key}.toMutableSet()
         val added=links.mapNotNull(OfflineLink::parse).filter{known.add(it.key)}.map{
-            OfflineUrlItem(it.original,it.key,it.name?:it.protocol.name,cid,dueAt=System.currentTimeMillis()+delayMinutes.coerceIn(0,1440)*60_000)
+            OfflineUrlItem(it.original,it.key,it.name?:it.protocol.name,cid,dueAt=System.currentTimeMillis()+delayMinutes.coerceIn(0,1440)*60_000,attemptId=UUID.randomUUID().toString())
         }
         if(added.isNotEmpty())save(account,old+added)
         added.size
+    }
+    /** Observe already submitted links/selected seeds; never send them again automatically.
+     * A seed's internal magnet identity is only for cloud association, not a user-provided link. */
+    fun trackExternal(account:String,link:String,cid:String,receipt:OfflineSubmissionReceipt,seed:Boolean=false):Boolean=synchronized(lock){
+        val parsed=OfflineLink.parse(link)?:return@synchronized false
+        if(account.isBlank()||!DirectoryScope.validId(cid)||receipt.state==OfflineSubmissionState.REJECTED)return@synchronized false
+        if(seed&&parsed.protocol!=OfflineProtocol.MAGNET)return@synchronized false
+        val key=if(seed)"bt:"+MagnetIdentity.hash(parsed.original) else parsed.key
+        val old=items(account)
+        val existing=old.firstOrNull{it.key==key}
+        if(existing?.active==true)return@synchronized false
+        if(existing?.state==OfflineUrlState.COMPLETED)Ed2kHistory.get(app).restoreQueue(account,listOf(existing))
+        val row=OfflineUrlItem(parsed.original,key,parsed.name?:if(seed)"BT 种子" else parsed.protocol.name,cid,
+            state=OfflineUrlState.VERIFY,detail=when(receipt.state){
+                OfflineSubmissionState.ACCEPTED->"服务器已接受，等待核实云端任务"
+                OfflineSubmissionState.DUPLICATE->"10008 任务已存在，等待关联"
+                else->"提交结果未知，等待核验"
+            },serverHash=receipt.serverHash,submittedAt=System.currentTimeMillis(),attemptId=UUID.randomUUID().toString(),seedSubmission=seed)
+        // Legacy/direct submissions may target arbitrary user folders. Track only, do not auto-move.
+        save(account,old.filterNot{it.key==key}+row)
+        true
     }
     fun replace(account:String,previous:OfflineUrlItem,next:OfflineUrlItem):Boolean=synchronized(lock){
         val rows=items(account)
@@ -70,9 +99,10 @@ class OfflineUrlQueue(context:Context){
         save(account,rows.filterNot{it==row});true
     }
     fun retry(account:String,row:OfflineUrlItem):Boolean{
+        if(row.seedSubmission)return false // selected file indexes cannot be reconstructed from a magnet
         if(row.state==OfflineUrlState.COMPLETED)Ed2kHistory.get(app).restoreQueue(account,listOf(row))
         return replace(account,row,row.copy(
-            state=OfflineUrlState.QUEUED,serverHash=null,progress=null,detail="",dueAt=0,category=null,freshAccepted=false,classificationPending=false,resourceId=null,totalBytes=null,moveTarget=null,submittedAt=0,resourceParentId=null))
+            state=OfflineUrlState.QUEUED,serverHash=null,progress=null,detail="",dueAt=0,category=null,freshAccepted=false,classificationPending=false,resourceId=null,totalBytes=null,moveTarget=null,submittedAt=0,resourceParentId=null,attemptId=UUID.randomUUID().toString()))
     }
     companion object{
         private val lock=Any()
@@ -314,6 +344,12 @@ fun offlineRules(json:String):List<OfflineClassificationRule> =
 
 internal fun matches(row:OfflineUrlItem,task:OfflineTask):Boolean{
     val remote=OfflineLink.parse(task.url)
+    if(row.seedSubmission){
+        val expected=MagnetIdentity.hash(row.link)
+        if(expected.isBlank())return false
+        return if(remote!=null)remote.protocol==OfflineProtocol.MAGNET&&remote.key=="magnet:"+expected
+            else task.url.isBlank()&&expected.equals(task.infoHash,true)
+    }
     if(remote!=null)return remote.key==row.key
     return task.url.isBlank()&&!row.serverHash.isNullOrBlank()&&row.serverHash.equals(task.infoHash,true)
 }

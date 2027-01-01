@@ -15,7 +15,7 @@ import github.zerorooot.nap511.util.copy
 fun OfflineUrlTaskCard(row:OfflineUrlItem,showCategory:Boolean,downloaded:Boolean,
     onOpen:()->Unit,onCopy:()->Unit,onRecheck:()->Unit,onRetry:()->Unit,onRemove:()->Unit){
     var menu by remember(row.key){mutableStateOf(false)}
-    val protocol=OfflineLink.parse(row.link)?.protocol?.name.orEmpty()
+    val protocol=row.protocolLabel
     Card(Modifier.fillMaxWidth()){
         Column(Modifier.padding(12.dp)){
             Row(Modifier.fillMaxWidth()){
@@ -23,10 +23,10 @@ fun OfflineUrlTaskCard(row:OfflineUrlItem,showCategory:Boolean,downloaded:Boolea
                 Box{
                     TextButton(onClick={menu=true}){Text("更多")}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                        DropdownMenuItem(text={Text("复制原始链接")},onClick={menu=false;onCopy()})
+                        if(!row.seedSubmission)DropdownMenuItem(text={Text("复制原始链接")},onClick={menu=false;onCopy()})
                         if(row.state!=OfflineUrlState.QUEUED)
                             DropdownMenuItem(text={Text("重新核实云端任务")},onClick={menu=false;onRecheck()})
-                        if(row.state in listOf(OfflineUrlState.FAILED,OfflineUrlState.VERIFY,OfflineUrlState.COMPLETED))
+                        if(!row.seedSubmission&&row.state in listOf(OfflineUrlState.FAILED,OfflineUrlState.VERIFY,OfflineUrlState.COMPLETED))
                             DropdownMenuItem(text={Text("重新提交")},onClick={menu=false;onRetry()})
                         if(row.state in listOf(OfflineUrlState.COMPLETED,OfflineUrlState.FAILED))
                             DropdownMenuItem(text={Text("移除本地记录")},onClick={menu=false;onRemove()})
@@ -35,6 +35,7 @@ fun OfflineUrlTaskCard(row:OfflineUrlItem,showCategory:Boolean,downloaded:Boolea
             }
             Text(protocol+" · "+(if(row.state==OfflineUrlState.COMPLETED)"云端已完成" else row.state.label)+
                 (if(showCategory)row.category?.let{" · "+it}.orEmpty() else ""))
+            if(row.seedSubmission)Text("所选种子文件 · 重新提交需重新选择种子",style=MaterialTheme.typography.bodySmall)
             if(downloaded)Text("本地已下载历史",style=MaterialTheme.typography.bodySmall)
             row.progress?.let{percent->
                 LinearProgressIndicator(progress={percent/100f},modifier=Modifier.fillMaxWidth())

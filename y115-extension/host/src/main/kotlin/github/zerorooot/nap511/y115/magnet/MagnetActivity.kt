@@ -319,10 +319,9 @@ class MagnetActivity : ComponentActivity() {
         return true
     }
     private fun backToTaskList(){
-        if(overlayDetail&&MagnetFloatService.hasPermission(this)){
-            MagnetFloatService.returnToOverlayList()
-            finishAndRemoveTask()
-        }else returnToQueue()
+        overlayDetail=false
+        MagnetFloatService.setListVisible(true)
+        returnToQueue()
     }
     /** Clear the local task only. No deletion, cancellation, or index mutation on 115. */
     private fun requestClearViewed(expectedId:String?=selectedQueueId,expectedHash:String?=null){
@@ -460,10 +459,10 @@ class MagnetActivity : ComponentActivity() {
         var protocolMenu by remember{mutableStateOf(false)}
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Box{
-                TextButton(onClick={protocolMenu=true}){Text("协议："+(protocol?.name?:"全部"))}
+                TextButton(onClick={protocolMenu=true}){Text("协议："+(if(protocol==OfflineProtocol.MAGNET)"MAGNET / BT" else protocol?.name?:"全部"))}
                 DropdownMenu(protocolMenu,{protocolMenu=false}){
                     (listOf<OfflineProtocol?>(null)+OfflineProtocol.entries).forEach{p->
-                        DropdownMenuItem(text={Text(p?.name?:"全部协议")},onClick={protocol=p;filter=MagnetQueueFilter.ALL;protocolMenu=false})
+                        DropdownMenuItem(text={Text(if(p==OfflineProtocol.MAGNET)"MAGNET / BT" else p?.name?:"全部协议")},onClick={protocol=p;filter=MagnetQueueFilter.ALL;protocolMenu=false})
                     }
                 }
             }

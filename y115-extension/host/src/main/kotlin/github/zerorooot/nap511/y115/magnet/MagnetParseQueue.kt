@@ -38,7 +38,7 @@ class MagnetParseQueue(context:Context){
     private fun read(account:String)=database.read(account)
     private fun publish(account:String){
         changes.value=changes.value+1
-        if(UserSessionManager.uid==account)runCatching{MagnetFloatService.onQueueChanged(app,account,database.read(account,"active=1"))}
+        if(UserSessionManager.uid==account)runCatching{MagnetFloatService.onAnyQueueChanged(app,account)}
     }
     private fun updateRows(account:String,items:List<MagnetQueueItem>){
         if(items.isEmpty())return

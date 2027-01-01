@@ -1,5 +1,10 @@
 package github.zerorooot.nap511.data.repository
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
+import github.zerorooot.nap511.y115.OfflineUrlQueue
+import github.zerorooot.nap511.y115.OfflineLink
+import github.zerorooot.nap511.y115.UnifiedLog
 import com.elvishew.xlog.XLog
 import com.google.gson.Gson
 import com.google.gson.JsonObject
@@ -79,7 +84,8 @@ import javax.inject.Singleton
 @Singleton
 class DefaultFileRepository @Inject constructor(
     private val fileApi: FileApi,
-    private val offlineApi: OfflineApi
+    private val offlineApi: OfflineApi,
+    @ApplicationContext private val context:Context
 ) : FileRepository {
 
     private val offlineSubmissionMutex = Mutex()
@@ -143,7 +149,7 @@ class DefaultFileRepository @Inject constructor(
             if(!infoHash.matches(Regex("[0-9a-fA-F]{40}")) || !wanted.matches(Regex("[0-9]+(,[0-9]+)*")) || sign.isBlank())
                 return@withLock BaseReturnMessage(errorMsg="种子标识或文件索引无效")
             session.requireValid()
-            offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign).also{session.requireValid()}
+            submitAndTrackSeed(infoHash,uid,"0"){offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign)}.also{session.requireValid()}
         }
     }
 
@@ -152,8 +158,31 @@ class DefaultFileRepository @Inject constructor(
             val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
             require(targetCid!="0"&&github.zerorooot.nap511.y115.DirectoryScope.validId(targetCid)&&infoHash.matches(Regex("[0-9a-fA-F]{40}"))&&wanted.matches(Regex("[0-9]+(,[0-9]+)*"))&&sign.isNotBlank()){"种子参数或目录无效"}
             session.requireValid()
-            offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign,targetCid=targetCid).also{session.requireValid()}
+            submitAndTrackSeed(infoHash,uid,targetCid){offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign,targetCid=targetCid)}.also{session.requireValid()}
         }
+
+    private fun trackExternal(account:String,link:String,cid:String,receipt:OfflineSubmissionReceipt,seed:Boolean=false){
+        if(UserSessionManager.uid!=account)return
+        runCatching{
+            if(OfflineUrlQueue(context).trackExternal(account,link,cid,receipt,seed))OfflineUrlQueue.schedule(context,account)
+        }.onFailure{UnifiedLog.event("offline","external_tracking_failed",error=it)}
+    }
+
+    private suspend fun submitAndTrackSeed(hash:String,account:String,cid:String,submit:suspend()->BaseReturnMessage):BaseReturnMessage{
+        val link="magnet:?xt=urn:btih:$hash"
+        val session=github.zerorooot.nap511.y115.SessionGuard.capture(account)
+        val result=try{submit()}catch(e:CancellationException){throw e}
+            catch(e:Exception){if(session.valid())trackExternal(account,link,cid,OfflineSubmissionReceipt(OfflineSubmissionState.UNKNOWN),true);throw e}
+        session.requireValid()
+        val duplicate=result.errno=="10008"||Regex("(?<![0-9])10008(?![0-9])").containsMatchIn(result.errorMsg+" "+result.error+" "+result.message)
+        val state=when{
+            duplicate->OfflineSubmissionState.DUPLICATE
+            result.state->OfflineSubmissionState.ACCEPTED
+            else->OfflineSubmissionState.REJECTED
+        }
+        trackExternal(account,link,cid,OfflineSubmissionReceipt(state),true)
+        return result
+    }
 
     override suspend fun quota(): QuotaBean {
         return offlineApi.quota()
@@ -213,9 +242,26 @@ class DefaultFileRepository @Inject constructor(
             map["url[$index]"] = s
         }
         session.requireValid()
-        val addTask = offlineApi.addTask(map)
+        val addTask = try{offlineApi.addTask(map)}catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                if(updateGlobalPath&&session.valid())links.forEach{trackExternal(account,it,currentCid,OfflineSubmissionReceipt(OfflineSubmissionState.UNKNOWN))}
+                throw e
+            }
         session.requireValid()
         val rows=addTask.result
+        if(updateGlobalPath){
+            for(link in links){
+                val parsed=OfflineLink.parse(link)?:continue
+                val row=rows?.filter{OfflineLink.parse(it.url.orEmpty())?.key==parsed.key}?.singleOrNull()
+                val receipt=when{
+                    row!=null->row.singleReceipt()
+                    links.size==1->addTask.singleReceipt()
+                    rows==null&&addTask.state->OfflineSubmissionReceipt(OfflineSubmissionState.ACCEPTED)
+                    else->OfflineSubmissionReceipt(OfflineSubmissionState.UNKNOWN)
+                }
+                trackExternal(account,link,currentCid,receipt)
+            }
+        }
         val accepted=addTask.state&&(rows==null||rows.size==links.size&&rows.all{it.state})
         val details=when{
             !addTask.state->addTask.failureMessage()
