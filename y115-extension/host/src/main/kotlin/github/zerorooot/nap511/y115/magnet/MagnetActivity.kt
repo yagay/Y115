@@ -65,6 +65,8 @@ class MagnetActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var pendingNewLinks by mutableStateOf(emptyList<String>())
     private val parseQueue by lazy{MagnetParseQueue(applicationContext)}
+    private var genericTab by mutableStateOf(false)
+    private var directOffline by mutableStateOf(false)
     private var queueVersion by mutableStateOf(0L)
     private fun refreshQueueView(){queueVersion=MagnetParseQueue.changes.value}
     private val cleanupConfirmation=CleanupConfirmation()
@@ -122,6 +124,8 @@ class MagnetActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         if (externalMode) setTheme(github.zerorooot.nap511.R.style.Theme_TransparentNoAnimation)
         super.onCreate(savedInstanceState)
+        directOffline=intent.getBooleanExtra("directOffline",false)
+        genericTab=savedInstanceState?.getBoolean("genericTab")?:directOffline
         overlayDetail=externalMode&&intent.getBooleanExtra("overlayDetail",false)
         pendingOverlayItem=savedInstanceState?.getString("selectedQueueId")?:intent.getStringExtra("queueItem")
         PreviewUse.screenOpened()
@@ -181,6 +185,7 @@ class MagnetActivity : ComponentActivity() {
         }
     }
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("genericTab",genericTab)
         outState.putString("selectedQueueId",selectedQueueId?:pendingOverlayItem)
         outState.putString("expectedSeedHash",expectedSeedHash)
         outState.putString("input", input.take(50000))
@@ -220,6 +225,7 @@ class MagnetActivity : ComponentActivity() {
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
         if(!externalMode)return
+        directOffline=intent.getBooleanExtra("directOffline",false)
         val incomingLinks=MagnetImportPayload.read(this,intent)
         if(intent.getBooleanExtra("overlayDetail",false)){
             if(intent.getStringExtra("queueAccount")!=UserSessionManager.uid)return
@@ -229,28 +235,36 @@ class MagnetActivity : ComponentActivity() {
         }else if(incomingLinks.isEmpty()){
             if(!busy){overlayDetail=false;pendingOverlayItem=null;returnToQueue();MagnetFloatService.setListVisible(true)}
         }
-        val incoming=incomingLinks.filter{MagnetIdentity.hash(it).isNotBlank()}
+        val incoming=incomingLinks.filter{OfflineLink.parse(it)!=null}
         if(incoming.isEmpty())return
-        val existing=input.handleText().map{MagnetIdentity.hash(it)}.toSet()
-        val additions=incoming.filter{MagnetIdentity.hash(it) !in existing}
+        val existing=input.handleText().mapNotNull{OfflineLink.parse(it)?.key}.toSet()
+        val additions=incoming.filter{OfflineLink.parse(it)?.key !in existing}
         if(configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
             lifecycleScope.launch{
                 if(enqueueExternal(incoming,intent.getStringExtra("cid")))MagnetImportPayload.consume(this@MagnetActivity,intent)
             }
-        }else if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{MagnetIdentity.hash(it)}
+        }else if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{OfflineLink.parse(it)?.key}
     }
     private suspend fun enqueueExternal(links:List<String>,targetCid:String?=null):Boolean{
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         if(cfg.uid!=account||account.isBlank()||UserSessionManager.uid!=account)return false
         val target=targetCid?.takeIf{DirectoryScope.validId(it)}?:cfg.defaultOfflineCid.ifBlank{"0"}
         val uid=account
+        val other=links.filter{OfflineLink.parse(it)?.protocol?.let{p->p!=OfflineProtocol.MAGNET||(directOffline&&!cfg.effectiveLtxOnly)}==true}
+        directOffline=false
+        if(other.isNotEmpty()){
+            val added=withContext(Dispatchers.IO){OfflineUrlQueue(applicationContext).enqueue(uid,other,target)}
+            genericTab=true
+            OfflineUrlQueue.schedule(applicationContext,uid)
+            message="已加入 $added 条其他离线任务"
+        }
         val count=withContext(Dispatchers.IO){
             check(UserSessionManager.uid==uid&&!AccountRuntime.switching.get()){"账号已切换"}
-            parseQueue.enqueue(uid,links,target,cfg.magnetAutoParse)
+            parseQueue.enqueue(uid,links.filterNot{it in other},target,cfg.magnetAutoParse)
         }
         if(account!=uid||UserSessionManager.uid!=uid)return true
         refreshQueueView()
-        if(selectedQueueId==null)message=if(count>0)"已加入 $count 条磁力任务" else "磁力任务列表"
+        if(selectedQueueId==null&&other.isEmpty())message=if(count>0)"已加入 $count 条磁力任务" else "离线任务列表"
         if(parseQueue.hasPending(account)||parseQueue.hasWaitingLogin(account)||parseQueue.hasScheduledRetry(account)||parseQueue.hasRefresh(account)){
             try{MagnetParseQueue.schedule(applicationContext,account)}
             catch(e:CancellationException){throw e}catch(e:Exception){message="队列已保存，后台调度失败，请重试";UnifiedLog.event("magnet_queue","schedule_failed",error=e)}
@@ -368,8 +382,11 @@ class MagnetActivity : ComponentActivity() {
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable private fun ColumnScope.QueueList(){
         val cleanupScope=rememberCoroutineScope()
+        val cfg by settings.settingUiStateFlow.collectAsState()
+        val ltxEnabled=cfg.offlineClassificationEnabled&&cfg.magnetLtxEnabled
         val pending=remember(account,queueVersion){parseQueue.activeCount(account)}
         var filter by remember(account){mutableStateOf(MagnetQueueFilter.read(this@MagnetActivity,account))}
+        LaunchedEffect(ltxEnabled,filter){if(!ltxEnabled&&filter==MagnetQueueFilter.LTX_UNVERIFIED)filter=MagnetQueueFilter.ALL}
         var visibleLimit by remember(account,filter){mutableIntStateOf(100)}
         val counts=remember(account,queueVersion){parseQueue.counts(account)}
         val shown=remember(account,queueVersion,filter,visibleLimit){parseQueue.page(account,filter,visibleLimit)}
@@ -377,7 +394,7 @@ class MagnetActivity : ComponentActivity() {
         val matching=counts[filter]?:0
         Text("显示 "+shown.size+"/"+matching+" 个 · 共 "+total+" 个任务 · "+pending+" 个解析中或等待")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            MagnetQueueFilter.entries.forEach{option->
+            MagnetQueueFilter.entries.filter{it!=MagnetQueueFilter.LTX_UNVERIFIED||ltxEnabled}.forEach{option->
                 val active=option==filter
                 Surface(shape=MaterialTheme.shapes.small,
                     color=if(active)MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant){
@@ -407,7 +424,7 @@ class MagnetActivity : ComponentActivity() {
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f).clickable(enabled=!item.pending&&!busy){openQueueItem(item)}){
                             Text(MagnetQueuePresentation.title(item),style=MaterialTheme.typography.titleSmall,maxLines=2)
-                            Text(MagnetQueuePresentation.label(item),style=MaterialTheme.typography.bodySmall,
+                            Text(if(!ltxEnabled&&item.state==MagnetQueueState.LTX_UNVERIFIED)"待重新解析" else MagnetQueuePresentation.label(item),style=MaterialTheme.typography.bodySmall,
                                 color=androidx.compose.ui.graphics.Color(MagnetQueuePresentation.color(
                                     MagnetQueuePresentation.tone(item),androidx.compose.foundation.isSystemInDarkTheme())))
                             if(item.state==MagnetQueueState.RUNNING||item.waitingCloud){
@@ -705,7 +722,7 @@ class MagnetActivity : ComponentActivity() {
         message="正在查询已有资源"
         if(blockKnownHistory(link))return@runTask
         if(openIndexed(MagnetIdentity.hash(link)))return@runTask
-        if(!allowLtx(link,cfg.magnetLtxOnly))return@runTask
+        if(!allowLtx(link,cfg.effectiveLtxOnly))return@runTask
         UnifiedLog.event("magnet","route_cloud_first",code=if(cloudFirst)1 else 0)
         UnifiedLog.event("magnet","route_auto_confirm",code=if(autoConfirm)1 else 0)
         if(MagnetRoutePolicy.directCloud(cloudFirst,autoConfirm)){
@@ -786,7 +803,7 @@ class MagnetActivity : ComponentActivity() {
         MagnetParsePriority.enter(uid)
         val decision=try{
             AccountLoginGate.verify(auth,account)
-            MagnetLtxGate.evaluate(this,repo,uid,link,seed,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries),onUnavailable={failure=it},onName={resolvedName=it}).also{
+            MagnetLtxGate.evaluate(this,repo,uid,link,seed,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries),onUnavailable={failure=it},onName={resolvedName=it},keywords=cfg.magnetLtxKeywords).also{
                 if(it==LtxDecision.UNKNOWN)AccountLoginGate.verify(auth,account,maxAgeMillis=15_000L)
             }
         }catch(e:CancellationException){throw e}catch(e:Exception){
@@ -812,7 +829,7 @@ class MagnetActivity : ComponentActivity() {
         return false
     }
     private suspend fun runDirectCloud(link:String){
-        val ltxOnly=settings.settingUiStateFlow.first{it.isLoaded}.magnetLtxOnly
+        val ltxOnly=settings.settingUiStateFlow.first{it.isLoaded}.effectiveLtxOnly
         if(!allowLtx(link,ltxOnly))return
         UnifiedLog.event("magnet","direct_cloud_start")
         val budget=historyPages
@@ -824,7 +841,7 @@ class MagnetActivity : ComponentActivity() {
             },beforeMutation={
                 val cfg=settings.settingUiStateFlow.first{it.isLoaded}
                 check(cfg.magnetCloudFirst&&cfg.magnetAutoConfirm){"自动云下载已关闭，未提交"}
-                check(cfg.magnetHistoryPages==budget&&cfg.cloudLayout()==cloudLayout&&cfg.magnetLtxOnly==ltxOnly){"历史检查、LTX 过滤或目录设置已变更，请重新解析"}
+                check(cfg.magnetHistoryPages==budget&&cfg.cloudLayout()==cloudLayout&&cfg.effectiveLtxOnly==ltxOnly){"历史检查、LTX 过滤或目录设置已变更，请重新解析"}
                 check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未自动提交"}
                 if(!mutationAnnounced){
                     UnifiedLog.event("magnet","auto_cloud_confirm")
@@ -897,14 +914,14 @@ class MagnetActivity : ComponentActivity() {
         cloudState=null;activeScanIncomplete=false;updateRecords()
     }
     private fun submitCachedTorrent(hash:String,path:String,wanted:String,bean:github.zerorooot.nap511.data.model.TorrentFileBean) = runTask {
-        val ltxOnly=settings.settingUiStateFlow.first{it.isLoaded}.magnetLtxOnly
+        val ltxOnly=settings.settingUiStateFlow.first{it.isLoaded}.effectiveLtxOnly
         if(!allowLtx("magnet:?xt=urn:btih:$hash",ltxOnly,bean))return@runTask
         val session=SessionGuard.capture(account)
         check(hash.isNotBlank() && wanted.matches(Regex("[0-9]+(,[0-9]+)*"))) { "账号或选择无效" }
         val sign=repo.getOfflineSign().sign
         session.requireValid()
         val target=cloud.manual(account,settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout(),intent.getStringExtra("cid"))
-        check(settings.settingUiStateFlow.first{it.isLoaded}.magnetLtxOnly==ltxOnly){"LTX 过滤设置已变更，请重新解析"}
+        check(settings.settingUiStateFlow.first{it.isLoaded}.effectiveLtxOnly==ltxOnly){"LTX 过滤设置已变更，请重新解析"}
         val result=repo.addManagedOfflineTorrentTask(hash,wanted,path,account,sign,target)
         session.requireValid()
         check(result.state){result.errorMsg.ifBlank{result.message}}
@@ -926,7 +943,7 @@ class MagnetActivity : ComponentActivity() {
         if(force&&checks.preflightPages==0)message="已跳过重新下载历史检查，准备提交"
         if(!force&&blockKnownHistory(link))return
         if(!force&&openIndexed(MagnetIdentity.hash(link)))return
-        if(!allowLtx(link,cfg.magnetLtxOnly))return
+        if(!allowLtx(link,cfg.effectiveLtxOnly))return
         val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,deleteOld=deleteOld,redownloadChecks=checks,
             resolvedName=cachedTorrent?.takeIf{it.infoHash.equals(MagnetIdentity.hash(link),true)}?.torrentName,onProgress={page,total->
             message="检查云任务 第 $page 页 / "+(if(total>0)minOf(total,displayBudget)else displayBudget)+"（每类）"
@@ -934,7 +951,7 @@ class MagnetActivity : ComponentActivity() {
             val latest=settings.settingUiStateFlow.first{it.isLoaded}
             check(latest.cloudLayout()==cloudLayout&&(if(force)MagnetRoutePolicy.RedownloadChecks(latest.redownloadPreflight,latest.redownloadDuplicateCheck,latest.redownloadHistoryPages)==configuredChecks else latest.magnetHistoryPages==budget)){"目录或历史检查设置已变更，请重新查询"}
             check(!automatic||latest.magnetAutoConfirm){"自动确认已关闭"}
-            check(latest.magnetLtxOnly==cfg.magnetLtxOnly){"LTX 过滤设置已变更，请重新解析"}
+            check(latest.effectiveLtxOnly==cfg.effectiveLtxOnly){"LTX 过滤设置已变更，请重新解析"}
             check(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)){"页面已离开，未提交"}
             message=if(deleteOld)"提交云下载；新任务完成后核实并清理旧临时文件" else "提交云下载；不会删除原有网盘文件"
         })
@@ -1277,7 +1294,7 @@ class MagnetActivity : ComponentActivity() {
         val selectedTask=remember(account,queueVersion,selectedQueueId){parseQueue.find(account,selectedQueueId)}
         val taskCount=remember(account,queueVersion){parseQueue.count(account)}
         val localExisting=externalMode&&selectedTask?.state==MagnetQueueState.LOCAL_EXISTING
-        Y115Page(if(externalMode&&selectedQueueId==null) "磁力任务" else if(localExisting&&!viewing) "本地已有" else if(externalMode) "选择文件" else if(!viewing) "磁力工作台" else if(existingResource!=null||indexedHash!=null) "已有资源 · 只读" else "选择文件",onBack={
+        Y115Page(if(externalMode&&selectedQueueId==null) "离线任务台" else if(localExisting&&!viewing) "本地已有" else if(externalMode) "选择文件" else if(!viewing) "磁力工作台" else if(existingResource!=null||indexedHash!=null) "已有资源 · 只读" else "选择文件",onBack={
             if(externalMode&&selectedQueueId!=null&&!busy)backToTaskList()
             else if(externalMode&&selectedQueueId==null)minimizePopup()
             else if(!externalMode&&viewing && !busy) closeResource()
@@ -1312,7 +1329,14 @@ class MagnetActivity : ComponentActivity() {
                 }
                 if (metadataBusy) TextButton(onClick={job?.cancel()}){Text("取消DHT解析")}
                 if(externalMode&&selectedQueueId==null&&configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
-                    QueueList()
+                    val cfg by settings.settingUiStateFlow.collectAsState()
+                    Row(Modifier.fillMaxWidth()){
+                        FilterChip(selected=!genericTab,onClick={genericTab=false},label={Text("磁力 / BT")})
+                        Spacer(Modifier.width(8.dp))
+                        FilterChip(selected=genericTab,onClick={genericTab=true},label={Text("通用离线")})
+                    }
+                    if(genericTab) OfflineUrlPanel(account,Modifier.weight(1f),cfg.offlineClassificationEnabled)
+                    else QueueList()
                 }else if (externalMode && !viewing) {
                     // Keep one chooser surface throughout initialization, lookup and failure.
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1366,7 +1390,7 @@ class MagnetActivity : ComponentActivity() {
                     }
                     OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;retryLink=null;confirmRetry=null;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4, enabled = !busy)
-                    Text("临时下载：/${cloudLayout.root}/${cloudLayout.temp}"+(if(cloudLayout.classifyTemp)"（LTX / 其他）" else "")+" · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
+                    Text("临时下载：/${cloudLayout.root}/${cloudLayout.temp}"+(if(cloudLayout.classifyTemp)"（${cloudLayout.ltxLabel} / 其他）" else "")+" · "+if(cloudFirst)"优先云下载后过滤" else "优先查询已有资源或匹配种子")
                      Text("自动解析："+(if(autoParse)"开启" else "关闭")+" · 自动确认云下载："+(if(autoConfirm)"开启（可能消耗离线配额）" else "关闭"),style=MaterialTheme.typography.bodySmall)
                     Text(if(historyPages==0)"云端历史任务检查：关闭（可能重复下载）" else "云端历史任务检查：每类最多 $historyPages 页",style=MaterialTheme.typography.bodySmall)
                     Text("只归档实际播放的视频；未播放资源保持原位。",style=MaterialTheme.typography.bodySmall)

@@ -61,6 +61,8 @@ interface FileRepository {
         error("当前仓储不支持指定种子下载目录")
     suspend fun addManagedOfflineTask(list:List<String>,currentCid:String,offlinePath:String):Pair<Boolean,String> =
         error("当前仓储不支持独立离线下载目录")
+    suspend fun submitTrackedOfflineUrl(link:String,cid:String):github.zerorooot.nap511.data.model.OfflineSubmissionReceipt =
+        error("当前仓储不支持跟踪离线链接")
     suspend fun quota(): QuotaBean
 
     suspend fun addOfflineTask(

@@ -45,7 +45,7 @@ class MagnetParseWorker @AssistedInject constructor(
         queue.recoverLegacyUnverified(account)
         if(cfg.cookie.isBlank()||UserSessionManager.cookie.isBlank()){
             queue.pauseForLogin(account)
-            if(!inputData.getBoolean("refresh_only",false)&&cfg.magnetLtxOnly)prefetchWaitingMetadata(account,UserSessionManager.revision.value,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries))
+            if(!inputData.getBoolean("refresh_only",false)&&cfg.effectiveLtxOnly&&cfg.cloudLayout().defaultPreset)prefetchWaitingMetadata(account,UserSessionManager.revision.value,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries))
             return@withLock Result.success()
         }
         val minimal=MaintenanceReads.minimal(account)
@@ -106,7 +106,7 @@ class MagnetParseWorker @AssistedInject constructor(
                                 if(live.uid!=account||live.magnetParallel!=latest.magnetParallel||
                                     live.magnetHistoryPages!=latest.magnetHistoryPages||live.cloudLayout()!=latest.cloudLayout()||
                                     live.magnetCloudFirst!=latest.magnetCloudFirst||live.magnetAutoConfirm!=latest.magnetAutoConfirm||
-                                    live.magnetLtxOnly!=latest.magnetLtxOnly)0
+                                    live.effectiveLtxOnly!=latest.effectiveLtxOnly)0
                                 else MagnetParallelPolicy.effective(live.magnetParallel,readBatch.throttled)
                             }
                         },
@@ -190,7 +190,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 if(UserSessionManager.uid==account&&UserSessionManager.revision.value==revision){
                     queue.pauseForLogin(account)
                     UnifiedLog.event("magnet_queue","waiting_login")
-                    if(!refreshOnly&&settings.settingUiStateFlow.value.magnetLtxOnly)
+                    if(!refreshOnly&&settings.settingUiStateFlow.value.effectiveLtxOnly&&settings.settingUiStateFlow.value.cloudLayout().defaultPreset)
                         prefetchWaitingMetadata(account,revision,DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries))
                     Result.success()
                 }else Result.retry()
@@ -206,7 +206,7 @@ class MagnetParseWorker @AssistedInject constructor(
      * No cloud calls, credentials, uploads or submissions are performed here. */
     private suspend fun prefetchWaitingMetadata(account:String,revision:Long,policy:DhtMetadataPolicy){
         fun stillBound()=UserSessionManager.uid==account&&UserSessionManager.revision.value==revision&&
-            !AccountRuntime.switching.get()&&settings.settingUiStateFlow.value.magnetLtxOnly
+            !AccountRuntime.switching.get()&&settings.settingUiStateFlow.value.effectiveLtxOnly&&settings.settingUiStateFlow.value.cloudLayout().defaultPreset
         if(!stillBound())return
         val candidates=queue.waitingMetadata(account)
         coroutineScope{
@@ -312,14 +312,14 @@ class MagnetParseWorker @AssistedInject constructor(
             UnifiedLog.event("magnet_queue","local_history_hit_before_metadata")
             return item.copy(state=MagnetQueueState.ACTION,detail="本地已有磁力记录 · 无需重复解析",localConflict=true,actionReason=MagnetActionReason.HISTORY_LOCATION)
         }
-        if(cfg.magnetLtxOnly){
+        if(cfg.effectiveLtxOnly){
             queue.update(account,item.copy(state=MagnetQueueState.RUNNING,stage=MagnetTaskStage.METADATA,detail="对比本地磁力记录 / 验证 LTX"))
             var failure:String?=null
             var retry:MagnetRetryReason?=null
             var resolvedName:String?=null
             val decision=MagnetLtxGate.evaluate(applicationContext,repo,account,item.link,
                 policy=DhtMetadataPolicy(cfg.magnetDhtTimeout,cfg.magnetDhtRetries),onUnavailable={failure=it},
-                onName={resolvedName=it},onDhtFailure={reason->retry=when(reason){
+                onName={resolvedName=it},keywords=cfg.magnetLtxKeywords,onDhtFailure={reason->retry=when(reason){
                     DhtFailureReason.TIMEOUT->MagnetRetryReason.DHT_TIMEOUT
                     DhtFailureReason.NO_NODES->MagnetRetryReason.DHT_NO_NODES
                     DhtFailureReason.EARLY_FAILURE->MagnetRetryReason.DHT_NO_METADATA
@@ -342,7 +342,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 onProgress={page,total->queue.update(account,item.copy(state=MagnetQueueState.RUNNING,stage=MagnetTaskStage.HISTORY,detail="检查历史任务 "+page+"/"+total.coerceAtLeast(page)))},
                 beforeMutation={
                     val now=settings.settingUiStateFlow.first{it.isLoaded}
-                    check(now.uid==account&&now.magnetAutoConfirm&&now.magnetCloudFirst&&now.cloudLayout()==cfg.cloudLayout()&&now.magnetHistoryPages==cfg.magnetHistoryPages&&now.magnetLtxOnly==cfg.magnetLtxOnly){"自动下载设置已改变"}
+                    check(now.uid==account&&now.magnetAutoConfirm&&now.magnetCloudFirst&&now.cloudLayout()==cfg.cloudLayout()&&now.magnetHistoryPages==cfg.magnetHistoryPages&&now.effectiveLtxOnly==cfg.effectiveLtxOnly){"自动下载设置已改变"}
                     AccountLoginGate.verify(auth,account)
                     SessionGuard.capture(account).requireValid()
                 })){

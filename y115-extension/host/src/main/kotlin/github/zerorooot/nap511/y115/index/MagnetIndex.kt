@@ -283,6 +283,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
         db.beginTransaction()
         try{
             for(task in tasks){
+                if(task.url.isNotBlank()&&!task.url.startsWith("magnet:",true))continue
                 val hash=task.infoHash.lowercase(Locale.ROOT)
                 if(!validHash(hash))continue
                 val args=arrayOf(account,hash,task.addTime.toString(),type.name,task.fileId,task.wpPathId)

@@ -28,7 +28,7 @@ class CloudDirectoryManager(private val repo:FileRepository,private val store:Pr
         val root=ensure(account,session,"0",layout.root)
         val temp=ensure(account,session,root.cid,layout.temp)
         val category=layout.tempCategory(magnet,resolvedName)
-        if(category==null)temp else ensure(account,session,temp.cid,category)
+        if(category==null)temp else ensure(account,session,temp.cid,layout.categoryName(category))
     }
     suspend fun tempCategory(account:String,layout:CloudDirectoryLayout,category:String):PlayedRoot=mutex.withLock{
         require(category in TempCategoryPolicy.categories&&layout.classifyTemp)
@@ -36,7 +36,7 @@ class CloudDirectoryManager(private val repo:FileRepository,private val store:Pr
         val session=SessionGuard.capture(account)
         val root=ensure(account,session,"0",layout.root)
         val temp=ensure(account,session,root.cid,layout.temp)
-        ensure(account,session,temp.cid,category)
+        ensure(account,session,temp.cid,layout.categoryName(category))
     }
     suspend fun manual(account:String,layout:CloudDirectoryLayout,explicitCid:String?=null,sourceCid:String?=null):String{
         layout.validate()

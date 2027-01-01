@@ -63,7 +63,7 @@ internal class PreviewCategoryRepairService(
                 }
                 val root=store.cloudDirectory(account,"0",layout.root)
                 val temp=root?.let{store.cloudDirectory(account,it,layout.temp)}
-                val ltx=temp?.let{store.cloudDirectory(account,it,TempCategoryPolicy.LTX)}
+                val ltx=temp?.let{store.cloudDirectory(account,it,layout.ltxLabel)}
                 val result=mutableListOf<CategoryRepair>()
                 fun finish(record:PreviewRecord,reason:RepairReason){
                     onDetail(RepairDetail(record.cid,record.magnetName?:record.name,record.hash,reason))
@@ -88,7 +88,7 @@ internal class PreviewCategoryRepairService(
                     if(record.parent==ltx&&record.classificationVerified&&record.pendingCategoryParent==null){
                         finish(record,RepairReason.ALREADY);continue
                     }
-                    var positive=(useLocal&&HistoryCategoryPolicy.positive(record,null,record.hash in indexed))||task?.name?.contains("LTX",true)==true
+                    var positive=(useLocal&&HistoryCategoryPolicy.positive(record,null,record.hash in indexed,layout))||layout.matchesPreset(task?.name)
                     val stamp=HistoryCategoryPolicy.stamp(record,task)
                     val knownNonLtx=store.categoryScanStamp(record)==stamp
                     var reason=if(knownNonLtx)RepairReason.NON_LTX else RepairReason.NO_EVIDENCE
@@ -100,7 +100,7 @@ internal class PreviewCategoryRepairService(
                         val page=try{repo.getFiles(cid=record.cid,limit=200,fcMix=1)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;if(DirectoryRequestGuard.stop(e))throw e;UnifiedLog.event("magnet","category_content_check_failed",error=e);null}
                         session.requireValid()
                         if(page!=null&&page.isSuccess&&DirectoryScope.matches(record.cid,page.cid,page.path.lastOrNull()?.cid)&&page.path.lastOrNull()?.name==record.name){
-                            positive=page.fileBeanList.any{it.name.contains("LTX",true)}
+                            positive=page.fileBeanList.any{layout.matchesPreset(it.name)}
                             if(positive){store.observeLtx(record);store.index.recordLtx(account,record.hash,page.fileBeanList.map{it.name})}
                             else if(page.count>0&&page.count<=page.fileBeanList.size&&page.fileBeanList.none{it.fileId.isBlank()}){
                                 store.rememberCategoryScan(record,stamp);reason=RepairReason.NON_LTX
@@ -186,7 +186,7 @@ internal class PreviewCategoryRepairService(
                     val temp=verifiedPage.path.firstOrNull{e->e.name==layout.temp&&verifiedPage.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}
                     if(temp==null){finish(entry,RepairReason.OUTSIDE_TEMP);continue}
                     val actual=last.pid
-                    if(actual!=temp.cid&&verifiedPage.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}){
+                    if(actual!=temp.cid&&verifiedPage.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in layout.categoryDirectories()}){
                         finish(entry,RepairReason.OUTSIDE_TEMP);continue
                     }
                     if(actual==target){
@@ -266,13 +266,13 @@ internal class PreviewCategoryRepairService(
                 }
                 val indexedLtx=store.index.ltxHashes(account)
                 val candidates=local.filter{it.cid !in ambiguous&&(it.completedProof||tasks.containsKey(it.cid))&&
-                    (!knownOnly||!it.classificationVerified||it.pendingCategoryParent!=null||HistoryCategoryPolicy.positive(it,tasks[it.cid],it.hash in indexedLtx))}
+                    (!knownOnly||!it.classificationVerified||it.pendingCategoryParent!=null||HistoryCategoryPolicy.positive(it,tasks[it.cid],it.hash in indexedLtx,layout))}
                 if(candidates.isEmpty())return@withLock emptyList()
                 val temp=existingManagedFolder(account,CloudFolder.TEMP)?:return@withLock emptyList()
                 val roots=directEntries(session,temp)
                 fun categoryId(name:String):String?=roots.filter{it.fileId.isBlank()&&it.name==name&&DirectoryScope.childFolder(temp,it.categoryId,it.parentId)}.singleOrNull()?.categoryId
                 val other=categoryId(TempCategoryPolicy.OTHER)
-                val ltx=categoryId(TempCategoryPolicy.LTX)
+                val ltx=categoryId(layout.ltxLabel)
                 val allowed=setOfNotNull(temp,other,ltx)
                 val parentLists=mutableMapOf(temp to roots)
                 suspend fun children(parent:String):List<FileBean>{
@@ -282,12 +282,12 @@ internal class PreviewCategoryRepairService(
                 var examined=0
                 var unknown=0
                 // Positive history evidence first; previously inspected negatives are skipped.
-                for(original in candidates.sortedByDescending{HistoryCategoryPolicy.positive(it,tasks[it.cid],it.hash in indexedLtx)}){
+                for(original in candidates.sortedByDescending{HistoryCategoryPolicy.positive(it,tasks[it.cid],it.hash in indexedLtx,layout)}){
                     if(!allowMove()||examined>=maxRecords)break
                     if(store.manualCategory(account,original.cid,original.hash)!=null)continue
                     val task=tasks[original.cid]
                     val stamp=HistoryCategoryPolicy.stamp(original,task)
-                    val positive=HistoryCategoryPolicy.positive(original,task,original.hash in indexedLtx)
+                    val positive=HistoryCategoryPolicy.positive(original,task,original.hash in indexedLtx,layout)
                     if(original.parent==ltx&&original.classificationVerified&&original.pendingCategoryParent==null)continue
                     if(original.parent==other&&original.classificationVerified&&original.pendingCategoryParent==null&&!positive&&
                         (knownOnly||store.categoryScanStamp(original)==stamp))continue
@@ -300,8 +300,8 @@ internal class PreviewCategoryRepairService(
                     var found=positive
                     var deepComplete=false
                     if(!knownOnly&&!found&&actual!=ltx&&store.categoryScanStamp(original)!=stamp){
-                        val scan=scanDirectory(account,original.cid,actual){it.path.contains("LTX",true)}
-                        found=scan.files.any{it.path.contains("LTX",true)}
+                        val scan=scanDirectory(account,original.cid,actual){layout.matchesPreset(it.path)}
+                        found=scan.files.any{layout.matchesPreset(it.path)}
                         deepComplete=!scan.truncated
                         if(found)store.observeLtx(original)
                         else if(deepComplete)store.rememberCategoryScan(original,HistoryCategoryPolicy.stamp(store.latest(original)?:original,task))
@@ -337,7 +337,7 @@ internal class PreviewCategoryRepairService(
                 val session=SessionGuard.capture(account)
                 val temp=existingManagedFolder(account,CloudFolder.TEMP)?:return@withLock 0
                 val roots=directEntries(session,temp)
-                val categories=roots.filter{it.fileId.isBlank()&&it.name in TempCategoryPolicy.categories&&
+                val categories=roots.filter{it.fileId.isBlank()&&it.name in layout.categoryDirectories()&&
                     DirectoryScope.childFolder(temp,it.categoryId,it.parentId)}.groupBy{it.name}
                 check(categories.values.all{it.size==1}){"分类目录名称重复"}
                 val allowed=setOf(temp)+categories.values.flatten().map{it.categoryId}
@@ -346,7 +346,7 @@ internal class PreviewCategoryRepairService(
                 var moved=0
                 for((category,entries) in plan.distinctBy{it.cid}.filter{it.target==TempCategoryPolicy.LTX}.groupBy{it.target}){
                     if(!allowMove()||PreviewUse.videoBusy())break
-                    val target=categories[category]?.singleOrNull()?.categoryId?:cloud.tempCategory(account,layout,category).cid
+                    val target=categories[layout.categoryName(category)]?.singleOrNull()?.categoryId?:cloud.tempCategory(account,layout,category).cid
                     val occupied=list(target).map{it.name.lowercase(java.util.Locale.ROOT)}.toMutableSet()
                     for(group in entries.chunked(20)){
                         if(!allowMove()||PreviewUse.videoBusy())break

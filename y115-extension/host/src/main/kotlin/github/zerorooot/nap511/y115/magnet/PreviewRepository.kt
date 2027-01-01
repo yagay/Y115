@@ -362,7 +362,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         beforeMutation()
         session.requireValid()
         val magnetName=resolvedName?.takeIf{it.isNotBlank()} ?: MagnetIdentity.displayName(magnet)
-        val initialCategory=if(!layout.classifyTemp)null else store.manualCategory(account,"",hash)?:if(hash in store.index.ltxHashes(account))TempCategoryPolicy.LTX else layout.tempCategory(magnet,magnetName)
+        val initialCategory=if(!layout.classifyTemp)null else store.manualCategory(account,"",hash)?:if(layout.defaultPreset&&hash in store.index.ltxHashes(account))TempCategoryPolicy.LTX else layout.tempCategory(magnet,magnetName)
         val parent=if(initialCategory==null)cloud.resolve(account,layout,CloudFolder.TEMP).cid else cloud.tempCategory(account,layout,initialCategory).cid
         UnifiedLog.event("magnet",when(initialCategory){
             TempCategoryPolicy.LTX->"temp_category_ltx"
@@ -468,10 +468,10 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             check(keys.all{DirectoryScope.validId(it)&&it!="0"}&&keys.distinct().size==keys.size&&keys.none{it in state.seenIds}){"LTX 分页重复或无效"}
             val children=mutableListOf<LtxScanCursor>()
             val videos=mutableListOf<PreviewEntry>()
-            var positive=state.positive
+            var positive=state.positive&&(layout.defaultPreset||state.files.any{layout.matchesPreset(it.path)})
             for(file in rows){
                 val path=if(cursor.prefix.isBlank())file.name else cursor.prefix+"/"+file.name
-                if(path.contains("LTX",true))positive=true
+                if(layout.matchesPreset(path))positive=true
                 if(file.fileId.isBlank()){
                     check(DirectoryScope.childFolder(cursor.cid,file.categoryId,file.parentId)&&file.categoryId!=item.cid&&file.categoryId !in state.visited){"LTX 子目录无效"}
                     children.add(LtxScanCursor(file.categoryId,path))
@@ -488,7 +488,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             check(visited.size+queue.size<=200&&state.seenIds.size+keys.size<=5000){"LTX 任务超过安全扫描上限，保留待处理"}
             state=state.copy(queue=queue,visited=visited,seenIds=state.seenIds+keys,files=state.files+videos,
                 positive=positive,scanned=queue.isEmpty())
-            val archiveVideos=videos.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1,layout.ltxMinMb)}
+            val archiveVideos=videos.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1,layout.ltxMinMb,layout.ltxMaxMb)}
             if(archiveVideos.isNotEmpty())store.index.recordScan(item.account,item.hash,item.cid,PreviewScan(archiveVideos,true),epoch)
             store.saveLtxJournal(item,state)
             if(state.scanned)return state
@@ -503,9 +503,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         if(!layout.classifyTemp||!current.submitted||!current.completedProof||current.superseded||!allowMove()||PreviewUse.busy())return@withLock false
         val manual=store.manualCategory(current.account,current.cid,current.hash)
         val resolved=store.index.resolvedLtx(current.account,current.hash)
-        val knownPositive=manual==TempCategoryPolicy.LTX||resolved==true||
-            HistoryCategoryPolicy.positive(current,null,store.index.hasLtx(current.account,current.hash))
-        if(manual==TempCategoryPolicy.OTHER||(resolved==false&&!knownPositive)){
+        val knownPositive=manual==TempCategoryPolicy.LTX||layout.defaultPreset&&resolved==true||
+            HistoryCategoryPolicy.positive(current,null,store.index.hasLtx(current.account,current.hash),layout)
+        if(manual==TempCategoryPolicy.OTHER||(layout.defaultPreset&&resolved==false&&!knownPositive)){
             store.finishLtxArchive(current);return@withLock true
         }
         val session=SessionGuard.capture(current.account)
@@ -518,15 +518,15 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             !DirectoryScope.matches(current.cid,page.cid,last.cid)||current.name.startsWith("Y115-batch-",true))return@withLock false
         val root=page.path.firstOrNull{it.pid=="0"&&it.name==layout.root}?:return@withLock false
         val temp=page.path.firstOrNull{it.pid==root.cid&&it.name==layout.temp}?:return@withLock false
-        if(last.pid!=temp.cid&&page.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return@withLock false
+        if(last.pid!=temp.cid&&page.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in layout.categoryDirectories()})return@withLock false
         val resumed=prior!=null
         var journal=if(!layout.archiveLtx&&knownPositive)LtxArchiveJournal(emptyList(),positive=true,scanned=true)
             else resumeLtxScan(current,page,allowMove)
         if(!journal.scanned||!allowMove()||PreviewUse.busy())return@withLock false
-        val positive=knownPositive||journal.positive||page.path.any{it.cid==last.pid&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX}
+        val positive=knownPositive||(journal.positive&&(layout.defaultPreset||journal.files.any{layout.matchesPreset(it.path)}))||page.path.any{it.cid==last.pid&&it.pid==temp.cid&&it.name==layout.ltxLabel}
         if(!positive){store.finishLtxArchive(current);return@withLock true}
-        store.observeLtx(current)
-        val categoryTarget=if(page.path.any{it.cid==last.pid&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX})last.pid
+        if(layout.defaultPreset)store.observeLtx(current)
+        val categoryTarget=if(page.path.any{it.cid==last.pid&&it.pid==temp.cid&&it.name==layout.ltxLabel})last.pid
             else cloud.tempCategory(current.account,layout,TempCategoryPolicy.LTX).cid
         session.requireValid()
         if(!allowMove()||PreviewUse.busy())return@withLock false
@@ -552,7 +552,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             if(!verified)return@withLock false
         }else store.categoryUpdate(current,categoryTarget,true,current.magnetName,null)
         if(!layout.archiveLtx){store.finishLtxArchive(current);return@withLock true}
-        val eligible=journal.files.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1,layout.ltxMinMb)&&
+        val eligible=journal.files.filter{LtxArchivePolicy.accepts(it.file.size,it.file.name,it.file.isVideo==1,layout.ltxMinMb,layout.ltxMaxMb)&&
             DirectoryScope.validId(it.file.fileId)&&it.file.fileId!="0"&&it.file.pickCode.isNotBlank()}
         val selected=eligible.filter{it.file.fileId !in journal.done}
         onProgress(eligible.count{it.file.fileId in journal.done},eligible.size)
@@ -742,8 +742,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val current=store.latest(item)?:return@withLock item
         if(!layout.classifyTemp||current.classificationVerified||!allowMove()||PreviewUse.videoBusy())return@withLock current
         // The pending LTX pipeline owns both folder classification and video extraction.
-        if(store.ltxArchivePending(current)&&(store.index.resolvedLtx(current.account,current.hash)==true||
-            HistoryCategoryPolicy.positive(current,state.task,store.index.hasLtx(current.account,current.hash))))return@withLock current
+        if(store.ltxArchivePending(current)&&(layout.defaultPreset&&store.index.resolvedLtx(current.account,current.hash)==true||
+            HistoryCategoryPolicy.positive(current,state.task,store.index.hasLtx(current.account,current.hash),layout)))return@withLock current
         val task=state.task
         if(state.type!=OfflineTaskType.CompletedList||task.status!=2||!task.infoHash.equals(current.hash,true)||
             (task.wpPathId!=current.cid&&task.fileId!=current.cid)||!current.name.startsWith("Y115-preview-"))return@withLock current
@@ -756,9 +756,9 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val actual=last.pid
         if(actual!=current.parent&&actual!=current.pendingCategoryParent)return@withLock current
         val temp=page.path.firstOrNull{entry->entry.name==layout.temp&&page.path.any{root->root.cid==entry.pid&&root.name==layout.root&&root.pid=="0"}}?:return@withLock current
-        if(actual!=temp.cid&&page.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return@withLock current
+        if(actual!=temp.cid&&page.path.none{it.cid==actual&&it.pid==temp.cid&&it.name in layout.categoryDirectories()})return@withLock current
         val names=page.fileBeanList.map{it.name}+scan?.files.orEmpty().map{it.path}
-        val positive=HistoryCategoryPolicy.positive(current,task,current.hash in store.index.ltxHashes(current.account))||names.any{it.contains("LTX",true)}
+        val positive=HistoryCategoryPolicy.positive(current,task,current.hash in store.index.ltxHashes(current.account),layout)||names.any{layout.matchesPreset(it)}
         if(positive)store.index.recordLtx(current.account,current.hash,listOf(task.name)+names+listOfNotNull(current.magnetName))
         val manual=store.manualCategory(current.account,current.cid,current.hash)
         if(manual!=null||!positive)return@withLock current
@@ -860,7 +860,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                     if(!DirectoryScope.childFolder(cursor.cid,row.categoryId,row.parentId)||row.categoryId==cid||row.categoryId in state.visited||state.queue.any{it.cid==row.categoryId})return incomplete()
                     children.add(LtxScanCursor(row.categoryId))
                 }else if(!DirectoryScope.validId(row.fileId)||row.fileId=="0"||!DirectoryScope.fileBelongs(cursor.cid,row.parentId,row.categoryId))return incomplete()
-                if(row.name.contains("LTX",true))positive=true
+                if(layout.matchesPreset(row.name))positive=true
                 if(row.fileId.isNotBlank()&&row.pickCode.isNotBlank()){
                     val linked=store.index.reverseHashes(account,row.fileId,false,row.pickCode)
                     if(linked.size==1&&(expectedHash.isBlank()||linked.single()==expectedHash)&&store.index.hasLtx(account,linked.single())){
@@ -881,6 +881,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         throw DirectoryScanStopped("分类内容分段检查，继续下一批")
     }
     suspend fun classifySelectedFolder(account:String,cid:String,name:String,category:String?,expectedParent:String?=null,allowMove:suspend ()->Boolean={true},scheduleArchive:Boolean=true,recheckManual:Boolean=false,evidenceScope:String="single"):FolderCategoryResult=submitLock.withLock{
+        check(layout.classifyTemp){"分类规则已关闭"}
         require(DirectoryScope.validId(cid)&&cid!="0")
         val session=SessionGuard.capture(account)
         layout.validate()
@@ -894,8 +895,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val actual=last.pid
         check(expectedParent==null||actual==expectedParent){"文件夹已移动，请刷新列表后重选"}
         check(cid!=temp.cid&&ancestors.indexOfFirst{it.cid==cid}>ancestors.indexOfFirst{it.cid==temp.cid}){"仅支持临时目录内部"}
-        val direct=actual==temp.cid||ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories}
-        check(!(actual==temp.cid&&name in TempCategoryPolicy.categories)){"分类容器只检查内部任务，不整体移动"}
+        val direct=actual==temp.cid||ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name in layout.categoryDirectories()}
+        check(!(actual==temp.cid&&name in layout.categoryDirectories())){"分类容器只检查内部任务，不整体移动"}
         val existingRecord=store.activeRecords(account).firstOrNull{it.cid==cid&&it.name==name}
         check(!name.startsWith("Y115-batch-",true)&&store.batchReceipts(account).none{it.root==cid}){"旧共用批次目录不支持整体分类，文件保留原位"}
         val record=if(existingRecord?.completedProof!=true)
@@ -907,7 +908,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         val independent=direct||record?.let{it.cid==cid&&it.submitted&&it.completedProof}==true
         val hash=match?.hash?:record?.hash.orEmpty()
         val manual=store.manualCategory(account,cid,hash)
-        val alreadyLtx=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==TempCategoryPolicy.LTX}
+        val alreadyLtx=ancestors.any{it.cid==actual&&it.pid==temp.cid&&it.name==layout.ltxLabel}
         val selected=if(category!=null)category else {
             if(alreadyLtx&&manual!=TempCategoryPolicy.OTHER){
                 if(layout.archiveLtx&&layout.classifyTemp){
@@ -930,9 +931,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 }
                 exactHistory.mapTo(this){it.name}
             }
-            val magnetPositive=titleCandidates.any{it.contains("LTX",true)}
-            var positive=magnetPositive||match?.category==TempCategoryPolicy.LTX||record?.observedLtx==true||
-                store.index.hasLtx(account,hash)||(!name.startsWith("Y115-preview-",true)&&name.contains("LTX",true))
+            val magnetPositive=titleCandidates.any{layout.matchesPreset(it)}
+            var positive=magnetPositive||(layout.defaultPreset&&(match?.category==TempCategoryPolicy.LTX||record?.observedLtx==true||store.index.hasLtx(account,hash)))||(!name.startsWith("Y115-preview-",true)&&layout.matchesPreset(name))
             if(magnetPositive)UnifiedLog.event("magnet","category_magnet_title_ltx")
             if(!positive){
                 when(inspectCategoryEvidence(account,cid,name,actual,evidenceScope,hash,allowMove)){
@@ -954,8 +954,8 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
             if(!positive)return@withLock FolderCategoryResult(skipped=CategorySkip.NO_LTX_EVIDENCE)
             if(manual!=null&&!recheckManual)return@withLock FolderCategoryResult(skipped=CategorySkip.MANUAL)
             if(!independent)return@withLock FolderCategoryResult(skipped=CategorySkip.NO_LTX_EVIDENCE)
-            if(record!=null)store.observeLtx(record)
-            if(hash.isNotBlank())store.index.recordLtx(account,hash,titleCandidates+listOf("LTX"))
+            if(record!=null&&layout.defaultPreset)store.observeLtx(record)
+            if(hash.isNotBlank()&&layout.defaultPreset)store.index.recordLtx(account,hash,titleCandidates+listOf("LTX"))
             store.clearCategoryEvidence(account,cid,evidenceScope)
             TempCategoryPolicy.LTX
         }
@@ -1068,7 +1068,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(DirectoryScope.childFolder(record.parent,record.cid,record.parent)) { "临时目录无效" }
         val epoch=MagnetIndex.epoch()
         val result=scanDirectory(record.account,record.cid,record.parent,stopWhen)
-        if(layout.classifyTemp&&!record.observedLtx&&result.files.any{it.path.contains("LTX",ignoreCase=true)})store.observeLtx(record)
+        if(layout.classifyTemp&&layout.defaultPreset&&!record.observedLtx&&result.files.any{layout.matchesPreset(it.path)})store.observeLtx(record)
         if(record.submitted) updateIndex { store.index.recordScan(record.account,record.hash,record.cid,result,epoch) }
         return result
     }
@@ -1168,7 +1168,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         progress.emit("读取临时目录列表")
         // Always discover both category folders, even after classification is disabled.
         // Keep legacy direct children and use each task\u0027s actual parent for verification.
-        val parents=listOf(temp)+TempCategoryPolicy.categories.mapNotNull{findFolder(temp,it)}
+        val parents=listOf(temp)+layout.categoryDirectories().mapNotNull{findFolder(temp,it)}
         val sourceParents=mutableMapOf<String,String>()
         for(parent in parents.distinct()){
             directEntries(session,parent).filter{it.fileId.isBlank()&&it.name.startsWith("Y115-preview-")&&DirectoryScope.childFolder(parent,it.categoryId,it.parentId)}.forEach{entry->

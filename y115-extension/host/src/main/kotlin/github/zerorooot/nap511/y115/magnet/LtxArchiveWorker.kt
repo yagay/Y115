@@ -23,7 +23,7 @@ class LtxArchiveWorker @AssistedInject constructor(
         if(!AccountRuntime.awaitReady())return Result.retry()
         val state=settings.settingUiStateFlow.first{it.isLoaded}
         val account=state.uid
-        if(account.isBlank()||state.cookie.isBlank()||UserSessionManager.uid!=account||!state.magnetClassifyTemp||
+        if(account.isBlank()||state.cookie.isBlank()||UserSessionManager.uid!=account||!state.cloudLayout().classifyTemp||
             inputData.getString("account")?.let{it!=account}==true)return Result.success()
         val store=PreviewStore(applicationContext)
         val pending=store.activeRecords(account).filter{it.completedProof&&store.ltxArchivePending(it)&&store.ltxArchiveDue(it)&&!CategoryJobs.ownsArchive(applicationContext,account,it.cid)}

@@ -72,6 +72,17 @@ class OfflineTaskWorker @AssistedInject constructor(
             return Result.failure(Data.Builder().putString("return","上次提交结果未知，请检查云端任务；不会自动重发").build())
         }
 
+        val ordinary=a.filter{github.zerorooot.nap511.y115.OfflineLink.parse(it)?.protocol?.let{p->p!=github.zerorooot.nap511.y115.OfflineProtocol.MAGNET}==true}
+        if(ordinary.size==a.size){
+            session.requireValid()
+            val queue=github.zerorooot.nap511.y115.OfflineUrlQueue(applicationContext)
+            queue.enqueue(account,ordinary,cid)
+            settingsRepository.removeSubmittedOfflineLinks(account,ordinary)
+            github.zerorooot.nap511.y115.OfflineUrlQueue.schedule(applicationContext,account)
+            (applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .cancel(PlatformConstants.NOTIFICATION_ID_OFFLINE_PENDING)
+            return Result.success(Data.Builder().putString("return","已加入离线任务台").build())
+        }
         val notificationManager =
             applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.cancel(PlatformConstants.NOTIFICATION_ID_OFFLINE_PENDING)

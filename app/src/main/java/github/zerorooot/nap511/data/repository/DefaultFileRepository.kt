@@ -14,6 +14,8 @@ import github.zerorooot.nap511.data.model.FileInfo
 import github.zerorooot.nap511.data.model.FilesBean
 import github.zerorooot.nap511.data.model.ImageDate
 import github.zerorooot.nap511.data.model.InitUploadBean
+import github.zerorooot.nap511.data.model.OfflineSubmissionReceipt
+import github.zerorooot.nap511.data.model.OfflineSubmissionState
 import github.zerorooot.nap511.data.model.OfflineInfo
 import github.zerorooot.nap511.data.model.OfflineListCount
 import github.zerorooot.nap511.data.model.OfflineTaskType
@@ -159,6 +161,25 @@ class DefaultFileRepository @Inject constructor(
         require(currentCid!="0"&&github.zerorooot.nap511.y115.DirectoryScope.validId(currentCid)){"禁止自动下载到根目录"}
         require(list.size==1&&github.zerorooot.nap511.y115.MagnetIdentity.hash(list.single()).isNotBlank()){"Y115独立磁力任务只能逐条提交"}
         return submitOfflineUrls(list,currentCid,offlinePath,false){}
+    }
+
+    override suspend fun submitTrackedOfflineUrl(link:String,cid:String):OfflineSubmissionReceipt = offlineSubmissionMutex.withLock {
+        val parsed=github.zerorooot.nap511.y115.OfflineLink.parse(link)
+            ?:return@withLock OfflineSubmissionReceipt(OfflineSubmissionState.REJECTED,message="离线链接无效")
+        if(!cid.matches(Regex("[0-9]{1,32}")))return@withLock OfflineSubmissionReceipt(OfflineSubmissionState.REJECTED,message="目标目录无效")
+        val uid=UserSessionManager.uid
+        val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
+        val auth=getOfflineSign()
+        if(auth.sign.isBlank())return@withLock OfflineSubmissionReceipt(OfflineSubmissionState.REJECTED,message="无法获取离线授权")
+        val body=hashMapOf("savepath" to "", "wp_path_id" to cid,"uid" to uid,"sign" to auth.sign,
+            "time" to (if(auth.time>0)auth.time.toLong() else System.currentTimeMillis()/1000).toString(),"url[0]" to parsed.original)
+        session.requireValid()
+        github.zerorooot.nap511.y115.UnifiedLog.event("offline","submit_"+parsed.protocol.name)
+        val response=offlineApi.addTask(body)
+        session.requireValid()
+        val receipt=response.singleReceipt()
+        github.zerorooot.nap511.y115.UnifiedLog.event("offline","response_"+receipt.state.name,code=receipt.code?.toIntOrNull())
+        receipt
     }
 
     private suspend fun submitOfflineUrls(list:List<String>,currentCid:String,offlinePath:String,updateGlobalPath:Boolean,handle:(Boolean)->Unit):Pair<Boolean,String> = offlineSubmissionMutex.withLock {

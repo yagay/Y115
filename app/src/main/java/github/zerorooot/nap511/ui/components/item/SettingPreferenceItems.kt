@@ -568,7 +568,15 @@ fun LazyListScope.y115PreferenceItems(uiState:SettingUiState,actions:SettingActi
         checked=uiState.magnetCloudFirst,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_CLOUD_FIRST,it)}) }
     item { SwitchPreferenceItem(title="自动确认云下载",summary="开启后可跳过确认弹窗并消耗离线配额；按下方页数检查，查询异常时停止",
         checked=uiState.magnetAutoConfirm,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_AUTO_CONFIRM,it)}) }
-    item { SwitchPreferenceItem(title="仅下载 LTX 磁力",summary="提交前检查已验证的种子名称与文件路径；无缓存时通过 DHT 和链接自带的 Tracker、Peer 查找元数据。确认不含 LTX 才跳过；无法确认则保留待验证任务，不消耗云下载配额。",
+    item { SwitchPreferenceItem(title="自定义分类总开关",summary="关闭后停止分类及 LTX 专属处理，保留所有历史与配置",
+        checked=uiState.offlineClassificationEnabled,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_CLASSIFICATION_ENABLED,it)}) }
+    if(uiState.offlineClassificationEnabled) {
+        item { SwitchPreferenceItem(title="启用 LTX 预设规则",summary="关闭后普通离线下载不受影响",
+            checked=uiState.magnetLtxEnabled,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_LTX_ENABLED,it)}) }
+        item { github.zerorooot.nap511.y115.OfflineRuleSettings(uiState.offlineRulesJson){onSaveConfig(ConfigKeyUtil.Y115_OFFLINE_RULES,it)} }
+    }
+    if(uiState.offlineClassificationEnabled&&uiState.magnetLtxEnabled)
+    item { SwitchPreferenceItem(title="仅下载 ${uiState.magnetLtxLabel} 磁力",summary="提交前检查已验证的种子名称与文件路径；无缓存时通过 DHT 和链接自带的 Tracker、Peer 查找元数据。确认不含 LTX 才跳过；无法确认则保留待验证任务，不消耗云下载配额。",
         checked=uiState.magnetLtxOnly,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_MAGNET_LTX_ONLY,it)}) }
     item { EditTextPreferenceItem(title="DHT 单次解析超时",summary="当前 ${uiState.magnetDhtTimeout} 秒；开启重试后，到时会继续查询并保留已收到的块",
         value=uiState.magnetDhtTimeout.toString(),label="15–60 秒",isNumber=true,
@@ -603,19 +611,29 @@ fun LazyListScope.y115PreferenceItems(uiState:SettingUiState,actions:SettingActi
         label="文件夹名称（不是路径）",onValueSave={value -> value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)}?.let{onSaveConfig(ConfigKeyUtil.Y115_DIR_ROOT,it)}}) }
     item { EditTextPreferenceItem(title="临时下载目录",summary="/${uiState.magnetRootName}/${uiState.magnetTempName}",value=uiState.magnetTempName,
         label="文件夹名称（不是路径）",onValueSave={value -> value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)}?.let{onSaveConfig(ConfigKeyUtil.Y115_DIR_TEMP,it)}}) }
+    if(uiState.offlineClassificationEnabled&&uiState.magnetLtxEnabled){
+    item { SwitchPreferenceItem(title="同步 LTX 标记到联动应用",summary="关闭不影响普通115已有检测",
+        checked=uiState.magnetLtxBadges,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_LTX_BADGES,it)}) }
+    item { EditTextPreferenceItem(title="预设分类名称",summary=uiState.magnetLtxLabel,value=uiState.magnetLtxLabel,
+        onValueSave={v->v.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)&&it !in listOf("其他","待分类")}?.let{onSaveConfig(ConfigKeyUtil.Y115_LTX_LABEL,it)}}) }
+    item { EditTextPreferenceItem(title="预设识别关键词",summary="逗号分隔，满足任意一个即匹配",value=uiState.magnetLtxKeywords,
+        onValueSave={v->v.trim().takeIf{it.isNotBlank()}?.let{onSaveConfig(ConfigKeyUtil.Y115_LTX_KEYWORDS,it)}}) }
+    item { EditTextPreferenceItem(title="归档视频最大大小",summary="0 为不限",value=uiState.magnetLtxMaxMb.toString(),isNumber=true,
+        onValueSave={v->v.toIntOrNull()?.takeIf{it==0||it>=uiState.magnetLtxMinMb}?.let{onSaveConfig(ConfigKeyUtil.Y115_LTX_MAX_MB,it)}}) }
     item { SwitchPreferenceItem(title="临时下载自动分类",summary="下载完成后识别 LTX 并归入临时下载/LTX；非 LTX 保留原分类逻辑",checked=uiState.magnetClassifyTemp,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_CLASSIFY_TEMP,it)}) }
-    item { SwitchPreferenceItem(title="自动提取 LTX 视频",summary="新完成的 LTX 下载中提取符合条件的视频，保留磁力关联",
+    item { SwitchPreferenceItem(title="自动提取 ${uiState.magnetLtxLabel} 视频",summary="新完成的 LTX 下载中提取符合条件的视频，保留磁力关联",
         checked=uiState.magnetLtxArchive,enabled=uiState.magnetClassifyTemp,onCheckedChange={onSaveConfig(ConfigKeyUtil.Y115_LTX_ARCHIVE,it)}) }
-    item { EditTextPreferenceItem(title="LTX 视频最小大小",summary="严格大于 ${uiState.magnetLtxMinMb} MB；0 表示所有非空视频",
+    item { EditTextPreferenceItem(title="归档视频最小大小",summary="严格大于 ${uiState.magnetLtxMinMb} MB；0 表示所有非空视频",
         value=uiState.magnetLtxMinMb.toString(),label="MB（0–1000000）",isNumber=true,enabled=uiState.magnetClassifyTemp&&uiState.magnetLtxArchive,
         onValueSave={value->value.toIntOrNull()?.takeIf{it in 0..1000000}?.let{onSaveConfig(ConfigKeyUtil.Y115_LTX_MIN_MB,it)}}) }
-    item { EditTextPreferenceItem(title="LTX 视频归档目录",summary="/${uiState.magnetRootName}/${uiState.magnetLtxDir}",value=uiState.magnetLtxDir,
+    item { EditTextPreferenceItem(title="归档目标目录",summary="/${uiState.magnetRootName}/${uiState.magnetLtxDir}",value=uiState.magnetLtxDir,
         label="专属根目录下的文件夹名称",enabled=uiState.magnetClassifyTemp&&uiState.magnetLtxArchive,
         onValueSave={value->value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)&&listOf(uiState.magnetTempName,uiState.magnetPlayedName,uiState.magnetSavedName,uiState.magnetSeedsName).none{n->n.equals(it,true)}}?.let{onSaveConfig(ConfigKeyUtil.Y115_LTX_DIR,it)}}) }
     item { val modes=github.zerorooot.nap511.y115.LtxConflictPolicy.modes.toTypedArray()
-        ListPreferenceItem(title="LTX 同名文件处理",value=uiState.magnetLtxConflict,entries=modes,entryValues=modes,
+        ListPreferenceItem(title="归档同名文件处理",value=uiState.magnetLtxConflict,entries=modes,entryValues=modes,
             enabled=uiState.magnetClassifyTemp&&uiState.magnetLtxArchive,onValueSave={onSaveConfig(ConfigKeyUtil.Y115_LTX_CONFLICT,it)}) }
     item { github.zerorooot.nap511.y115.TempCategorySettings(uiState) }
+    }
     item { EditTextPreferenceItem(title="已播放视频目录",summary="/${uiState.magnetRootName}/${uiState.magnetPlayedName}",value=uiState.magnetPlayedName,
         label="文件夹名称（不是路径）",onValueSave={value -> value.trim().takeIf{github.zerorooot.nap511.y115.CloudDirectoryPolicy.validName(it)}?.let{onSaveConfig(ConfigKeyUtil.Y115_DIR_PLAYED,it)}}) }
     item { EditTextPreferenceItem(title="手动保存目录",summary="/${uiState.magnetRootName}/${uiState.magnetSavedName}",value=uiState.magnetSavedName,

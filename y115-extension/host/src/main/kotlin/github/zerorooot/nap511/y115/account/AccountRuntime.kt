@@ -33,7 +33,7 @@ object AccountRuntime {
         check(jobs.none { work ->
             work.tags.none{it.endsWith(".PreviewCleanupWorker") || it.endsWith(".MagnetIndexWorker") ||
                 it.endsWith(".MagnetParseWorker") || it.endsWith(".CloudHistoryWorker") ||
-                it.endsWith(".TempCategoryWorker") || it==PlayedArchiveWorker.TAG} || work.state==WorkInfo.State.RUNNING
+                it.endsWith(".OfflineUrlWorker") || it.endsWith(".TempCategoryWorker") || it==PlayedArchiveWorker.TAG} || work.state==WorkInfo.State.RUNNING
         }){"仍有后台上传、下载、离线或解压任务；请完成或取消后再切换"}
         check(UserSessionManager.uid.isNotBlank() || jobs.none{it.state==WorkInfo.State.RUNNING}){"后台任务尚未停止"}
     }

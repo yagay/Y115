@@ -10,7 +10,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 
-data class LocalMagnetMetadata(val hash:String,val bytes:ByteArray,val files:Int,val size:Long,val name:String?=null,val hasLtx:Boolean=false)
+data class LocalMagnetMetadata(val hash:String,val bytes:ByteArray,val files:Int,val size:Long,val name:String?=null,val hasLtx:Boolean=false,val names:List<String> = emptyList())
 
 /** Explicit metadata-only operation using the magnet's tracker and peer hints.
  * A separate upload requires confirmation. */

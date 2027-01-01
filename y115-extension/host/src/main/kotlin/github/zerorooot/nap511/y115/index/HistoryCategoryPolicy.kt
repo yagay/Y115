@@ -8,8 +8,8 @@ internal object HistoryCategoryPolicy {
         record.submitted&&!record.superseded&&task.status==2&&record.hash.matches(Regex("[0-9a-fA-F]{40}"))&&
         task.infoHash.equals(record.hash,true)&&DirectoryScope.validId(record.cid)&&record.cid!="0"&&
         (task.fileId==record.cid||task.wpPathId==record.cid)
-    fun positive(record:PreviewRecord,task:OfflineTask?,indexedLtx:Boolean):Boolean =
-        record.observedLtx||indexedLtx||record.magnetName?.contains("LTX",true)==true||task?.name?.contains("LTX",true)==true
+    fun positive(record:PreviewRecord,task:OfflineTask?,indexedLtx:Boolean,layout:CloudDirectoryLayout=CloudDirectoryLayout()):Boolean =
+        (layout.defaultPreset&&(record.observedLtx||indexedLtx))||layout.matchesPreset(record.magnetName)||layout.matchesPreset(task?.name)
     fun target(positive:Boolean,alreadyLtx:Boolean):String? =
         if(positive||alreadyLtx)TempCategoryPolicy.LTX else null
     fun stamp(record:PreviewRecord,task:OfflineTask?):String =

@@ -24,7 +24,7 @@ internal class PreviewCleanupService(
         val last=page.path.lastOrNull()?:return null
         if(!page.isSuccess||!DirectoryScope.matches(record.cid,page.cid,last.cid)||last.name!=record.name)return null
         val temp=page.path.firstOrNull{e->e.name==layout.temp&&page.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}?:return null
-        if(last.pid!=temp.cid&&page.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return null
+        if(last.pid!=temp.cid&&page.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in layout.categoryDirectories()})return null
         return last.pid
     }
     private fun duplicateCopies(old:PreviewScan,new:PreviewScan):Boolean{
@@ -59,7 +59,7 @@ internal class PreviewCleanupService(
         val last=rootPage.path.lastOrNull()?:return false
         if(!rootPage.isSuccess||!DirectoryScope.matches(receipt.root,rootPage.cid,last.cid)||!last.name.startsWith("Y115-batch-"))return false
         val temp=rootPage.path.firstOrNull{e->e.name==layout.temp&&rootPage.path.any{root->root.cid==e.pid&&root.name==layout.root&&root.pid=="0"}}?:return false
-        if(last.pid!=temp.cid&&rootPage.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})return false
+        if(last.pid!=temp.cid&&rootPage.path.none{it.cid==last.pid&&it.pid==temp.cid&&it.name in layout.categoryDirectories()})return false
         val child=rootPage.fileBeanList.singleOrNull{e->
             if(e.fileId.isNotBlank())e.fileId==resource&&DirectoryScope.fileBelongs(receipt.root,e.parentId,e.categoryId)
             else e.categoryId==resource&&DirectoryScope.childFolder(receipt.root,e.categoryId,e.parentId)

@@ -113,6 +113,11 @@ class MagnetIndexProvider:ContentProvider(){
             if(!ready||account.isBlank()||UserSessionManager.cookie.isBlank()){
                 cursor.addRow(arrayOf("","unavailable"));return cursor
             }
+            val enabled=runBlocking{withTimeoutOrNull(4000){
+                dagger.hilt.android.EntryPointAccessors.fromApplication(ctx.applicationContext,CategorySettingsAccess::class.java)
+                    .categorySettingsRepository().settingUiStateFlow.value.let{it.isLoaded&&it.uid==account&&it.offlineClassificationEnabled&&it.magnetLtxEnabled&&it.magnetLtxBadges}
+            }}==true
+            if(!enabled){cursor.addRow(arrayOf("","disabled"));return cursor}
             val session=SessionGuard.capture(account)
             val hashes=index.ltxHashes(account)
             session.requireValid()

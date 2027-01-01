@@ -19,13 +19,18 @@ import github.zerorooot.nap511.util.handleText
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OfflineDownloadScreen(path:String,quotaBean:QuotaBean,url:String,onClick:()->Unit,
-    onOpenMagnetHistory:()->Unit={},onAddTask:(List<String>)->Unit) {
+    onOpenMagnetHistory:()->Unit={},onDirectTask:(List<String>)->Unit={},onAddTask:(List<String>)->Unit) {
     var text by rememberSaveable { mutableStateOf(url) }
     LaunchedEffect(url){if(url.isNotBlank())text=url}
     val links=remember(text){text.handleText().toList()}
     val magnets=links.filter{it.startsWith("magnet:",true)}
+    val context=androidx.compose.ui.platform.LocalContext.current
+    val seedPicker=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)context.startActivity(android.content.Intent(context,github.zerorooot.nap511.ui.activity.TorrentTaskActivity::class.java)
+            .setAction(android.content.Intent.ACTION_VIEW).setData(uri).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }
     val other=links.filterNot{it.startsWith("magnet:",true)}
-    Scaffold(topBar={BaseTopAppBar(title={Text("磁力与离线")},navigationIcon={
+    Scaffold(topBar={BaseTopAppBar(title={Text("离线下载")},navigationIcon={
         TopAppBarActionButton(imageVector=Icons.Rounded.Menu,description="菜单"){onClick()}
     })}) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),contentAlignment=Alignment.TopCenter) {
@@ -45,10 +50,14 @@ fun OfflineDownloadScreen(path:String,quotaBean:QuotaBean,url:String,onClick:()-
                 Button(onClick={onAddTask(magnets);text=other.joinToString("\n")},
                     enabled=magnets.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("解析磁力并选择文件")}
                 OutlinedButton(onClick={onAddTask(other);text=magnets.joinToString("\n")},
-                    enabled=other.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("提交其他离线链接")}
+                    enabled=other.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("加入离线任务台")}
+                OutlinedButton(onClick={onDirectTask(links);text=""},enabled=links.isNotEmpty(),modifier=Modifier.fillMaxWidth()){
+                    Text("全部直接离线（不解析种子）")
+                }
+                TextButton(onClick={seedPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))}){Text("选择 BT 种子文件")}
                 HorizontalDivider()
-                ListItem(headlineContent={Text("磁力记录与临时目录")},
-                    supportingContent={Text("已有资源、DHT解析、种子匹配、历史恢复及自动清理")},
+                ListItem(headlineContent={Text("离线任务台")},
+                    supportingContent={Text("磁力、ED2K、HTTP、HTTPS、FTP 任务进度与历史")},
                     trailingContent={TextButton(onClick=onOpenMagnetHistory){Text("打开")}})
             }
         }

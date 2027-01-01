@@ -107,7 +107,7 @@ internal class CategoryJobs(private val context:Context){
                 when{
                     row.fileId.isNotBlank()->files++
                     !DirectoryScope.childFolder(job.parent,row.categoryId,row.parentId)->invalid++
-                    row.categoryId in expected.checkedIds&&row.name !in TempCategoryPolicy.categories&&!row.name.startsWith("Y115-batch-",true)->checked++
+                    row.categoryId in expected.checkedIds&&row.name !in job.layout.categoryDirectories()&&!row.name.startsWith("Y115-batch-",true)->checked++
                     row.categoryId in blockedIds->busy++
                     else->additions.add(CategoryJobFolder(row.categoryId,row.name,parent=job.parent,nested=job.nestedRoot==true))
                 }
@@ -300,7 +300,7 @@ internal object CategoryForegroundRunner{
                         return true
                     }
                     val parent=folder.parent?:job.parent
-                    val explicitContainer=folder.name in TempCategoryPolicy.categories||folder.name.startsWith("Y115-batch-",true)||store.batchReceipts(account).any{it.root==folder.cid}
+                    val explicitContainer=folder.name in job.layout.categoryDirectories()||folder.name.startsWith("Y115-batch-",true)||store.batchReceipts(account).any{it.root==folder.cid}
                     var reverse=store.reverseMagnets(account,folder.cid,true)
                     val nested=folder.nested==true
                     if(reverse.isEmpty()&&!explicitContainer&&nested&&refreshHistory())reverse=store.reverseMagnets(account,folder.cid,true)
@@ -318,7 +318,7 @@ internal object CategoryForegroundRunner{
                         val temp=path.firstOrNull{it.name==job.layout.temp&&path.any{root->root.cid==it.pid&&root.name==job.layout.root&&root.pid=="0"}}
                         check(page.isSuccess&&last!=null&&last.name==folder.name&&last.pid==parent&&temp!=null&&folder.cid!=temp.cid&&DirectoryScope.matches(folder.cid,page.cid,last.cid)){"容器位置无法核实，保留原位"}
                         val matched=page.fileBeanList.count{it.fileId.isNotBlank()&&it.pickCode.isNotBlank()&&store.index.reverseHashes(account,it.fileId,false,it.pickCode).size==1}
-                        jobs.expandContainer(account,job.id,folder,scan,page,matched,last.pid==temp.cid&&last.name in TempCategoryPolicy.categories)
+                        jobs.expandContainer(account,job.id,folder,scan,page,matched,last.pid==temp.cid&&last.name in job.layout.categoryDirectories())
                         UnifiedLog.event("magnet","category_container_page",code=page.fileBeanList.size)
                         delay(750);continue
                     }

@@ -144,6 +144,8 @@ class NapApplication : Application(), ImageLoaderFactory, Configuration.Provider
                                 val queue=github.zerorooot.nap511.y115.MagnetParseQueue(this@NapApplication)
                                 github.zerorooot.nap511.y115.CategoryJobs.retireLegacy(this@NapApplication,uid)
                                 queue.recoverLegacyUnverified(uid)
+                                if(github.zerorooot.nap511.y115.OfflineUrlQueue(this@NapApplication).items(uid).isNotEmpty())
+                                    github.zerorooot.nap511.y115.OfflineUrlQueue.schedule(this@NapApplication,uid)
                                 if(queue.hasPending(uid)||queue.hasWaitingLogin(uid)||queue.hasScheduledRetry(uid)||queue.hasRefresh(uid))
                                     github.zerorooot.nap511.y115.MagnetParseQueue.schedule(this@NapApplication,uid)
                             }

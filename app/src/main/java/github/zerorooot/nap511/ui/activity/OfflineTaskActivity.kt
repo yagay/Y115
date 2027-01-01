@@ -114,8 +114,7 @@ class OfflineTaskActivity : ComponentActivity() {
             val links = text.handleText()
             val magnets = links.filter { it.startsWith("magnet:", ignoreCase = true) }
             if (magnets.isNotEmpty()) {
-                if (magnets.size != links.size) toastProvider.showToast("本次仅处理磁力；其他链接请单独提交")
-                enqueueMagnets(magnets.toList(),intent.getStringExtra("cid"))
+                enqueueMagnets(magnets.toList(),intent.getStringExtra("cid"),links.filterNot{it in magnets})
             } else {
                 handleText(text, tag)
             }
@@ -124,7 +123,7 @@ class OfflineTaskActivity : ComponentActivity() {
         }
     }
 
-    private fun enqueueMagnets(links:List<String>,targetCid:String?){
+    private fun enqueueMagnets(links:List<String>,targetCid:String?,other:List<String> = emptyList()){
         incomingJobs++
         lifecycleScope.launch{
             try{
@@ -136,6 +135,10 @@ class OfflineTaskActivity : ComponentActivity() {
                 val queue=github.zerorooot.nap511.y115.MagnetParseQueue(this@OfflineTaskActivity)
                 val dest=targetCid?.takeIf{github.zerorooot.nap511.y115.DirectoryScope.validId(it)}?:state.defaultOfflineCid.ifBlank{"0"}
                 val count=queue.enqueue(account,links,dest,state.magnetAutoParse)
+                if(other.isNotEmpty()){
+                    github.zerorooot.nap511.y115.OfflineUrlQueue(this@OfflineTaskActivity).enqueue(account,other,dest)
+                    github.zerorooot.nap511.y115.OfflineUrlQueue.schedule(applicationContext,account)
+                }
                 github.zerorooot.nap511.y115.MagnetPopupSession.set(this@OfflineTaskActivity,true)
                 github.zerorooot.nap511.y115.MagnetFloatService.show(this@OfflineTaskActivity)
                 if(queue.items(account).any{it.pending||it.needsRefresh}){

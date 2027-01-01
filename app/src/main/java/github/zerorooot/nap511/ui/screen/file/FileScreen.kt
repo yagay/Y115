@@ -466,9 +466,10 @@ fun FileScreen(
         val state=fileViewModel.contentState.value
         val path=state.pathList
         val layout=cfg.cloudLayout()
+        if(!layout.classifyTemp)return false
         val temp=path.firstOrNull{it.name==layout.temp&&path.any{root->root.cid==it.pid&&root.name==layout.root&&root.pid=="0"}}?:return false
-        return bean.isFolder&&!state.isQueryState&&bean.name !in TempCategoryPolicy.categories&&!bean.name.startsWith("Y115-batch-",true)&&
-            (state.currentCid==temp.cid||path.any{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})
+        return bean.isFolder&&!state.isQueryState&&bean.name !in layout.categoryDirectories()&&!bean.name.startsWith("Y115-batch-",true)&&
+            (state.currentCid==temp.cid||path.any{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in layout.categoryDirectories()})
     }
     fun openCategoryChooser(bean:FileBean){
         if(categoryBusy||batchCategory!=null||!canClassify(bean))return
@@ -508,10 +509,10 @@ fun FileScreen(
                 Text(bean.name)
                 Text("当前目录："+(currentName?:"待核实"),style=MaterialTheme.typography.bodySmall)
                 Text("自动分类只移动有 LTX 证据的文件夹。手动选择会移动整个任务文件夹并保存决定，之后自动分类不会覆盖。")
-                listOf("手动纠正为 LTX" to TempCategoryPolicy.LTX,"手动纠正为其他" to TempCategoryPolicy.OTHER).forEach{(label,category)->
+                listOf("手动纠正为 "+settingUiState.magnetLtxLabel to TempCategoryPolicy.LTX,"手动纠正为其他" to TempCategoryPolicy.OTHER).forEach{(label,category)->
                     OutlinedButton(enabled=!categoryBusy,onClick={classifyFolder(bean,category)},modifier=Modifier.fillMaxWidth()){Text(label)}
                 }
-                TextButton(enabled=!categoryBusy,onClick={classifyFolder(bean)}){Text("自动分类（仅 LTX）")}
+                TextButton(enabled=!categoryBusy,onClick={classifyFolder(bean)}){Text("自动分类（仅 "+settingUiState.magnetLtxLabel+"）")}
                 if(categoryBusy){LinearProgressIndicator(Modifier.fillMaxWidth());Text("正在核实及移动…")}
                 if(categoryMessage.isNotBlank())Text(categoryMessage,color=MaterialTheme.colorScheme.error)
             }},confirmButton={TextButton(enabled=!categoryBusy,onClick={categoryFolder=null}){Text("关闭")}})
@@ -581,14 +582,14 @@ fun FileScreen(
         val layout=cfg.cloudLayout()
         val path=state.pathList
         val temp=path.firstOrNull{it.name==layout.temp&&path.any{root->root.cid==it.pid&&root.name==layout.root&&root.pid=="0"}}
-        if(state.isQueryState||state.source !is FileListSource.Folder||temp==null||
+        if(!layout.classifyTemp||state.isQueryState||state.source !is FileListSource.Folder||temp==null||
             path.none{it.cid==state.currentCid}||path.indexOfFirst{it.cid==state.currentCid}<path.indexOfFirst{it.cid==temp.cid}){
             toastProvider.showToast("请在临时分类目录内执行批量分类")
             return
         }
         batchCategory=github.zerorooot.nap511.y115.BatchCategoryRequest(
             cfg.uid,state.currentCid,cfg.cloudLayout(),folders,state.selectedCount-folders.size,
-            state.currentCid!=temp.cid&&path.none{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in TempCategoryPolicy.categories})
+            state.currentCid!=temp.cid&&path.none{it.cid==state.currentCid&&it.pid==temp.cid&&it.name in layout.categoryDirectories()})
     }
     batchCategory?.let{request->
         github.zerorooot.nap511.y115.BatchCategoryDialog(

@@ -39,9 +39,27 @@ data class OfflineUrlSubmitResponse(
     @SerializedName("info_hash") val infoHash:String?=null,
     val url:String?=null
 ){
+    fun singleReceipt():OfflineSubmissionReceipt {
+        val row=result?.singleOrNull()
+        if(result!=null&&row==null)return OfflineSubmissionReceipt(OfflineSubmissionState.UNKNOWN,message="任务响应数量异常")
+        val response=row?:this
+        val code=response.errorCode?:errorCode
+        val hash=response.infoHash?.takeIf{it.isNotBlank()}?:infoHash?.takeIf{it.isNotBlank()}
+        val details=response.failureMessage()
+        val status=when{
+            code=="10008"||Regex("(?<![0-9])10008(?![0-9])").containsMatchIn(details)->OfflineSubmissionState.DUPLICATE
+            state&&response.state->OfflineSubmissionState.ACCEPTED
+            !state||!response.state->OfflineSubmissionState.REJECTED
+            else->OfflineSubmissionState.UNKNOWN
+        }
+        return OfflineSubmissionReceipt(status,hash,code,details)
+    }
     fun failureMessage():String=listOfNotNull(errorCode,errorMsg,error,message)
         .filter{it.isNotBlank()}.distinct().joinToString(" ").ifBlank{"服务器未提供失败原因"}
 }
+
+enum class OfflineSubmissionState { ACCEPTED, DUPLICATE, REJECTED, UNKNOWN }
+data class OfflineSubmissionReceipt(val state:OfflineSubmissionState,val serverHash:String?=null,val code:String?=null,val message:String="")
 
 enum class OfflineTaskType(val stat: Int) {
     DownloadingList(12),
