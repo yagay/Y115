@@ -265,7 +265,7 @@ fun SettingScreen(
                     "Y115Diagnostics" -> context.startActivity(android.content.Intent(context,github.zerorooot.nap511.y115.DiagnosticsActivity::class.java))
                     "Y115OpenAuthorization" -> context.startActivity(android.content.Intent(context,github.zerorooot.nap511.y115.OpenAuthorizationActivity::class.java))
                     "Y115Transfers" -> context.startActivity(github.zerorooot.nap511.y115.TransferActivity.centerIntent(context))
-                    "Y115Magnets" -> context.startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(context,emptyList()))
+                    "Y115Magnets" -> context.startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(context,emptyList(),external=true))
                     "GenerateSyncQr" -> showSenderDialog = true
                     "ScanSyncQr" -> showReceiverDialog = true
                     else -> onActionClick(action)

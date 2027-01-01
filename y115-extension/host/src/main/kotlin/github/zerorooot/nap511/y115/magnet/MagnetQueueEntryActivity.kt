@@ -13,9 +13,7 @@ class MagnetQueueEntryActivity:ComponentActivity(){
         lifecycleScope.launch{
             try{
                 val ready=withTimeoutOrNull(5000L){AccountRuntime.awaitReady()}==true
-                if(!ready||!MagnetFloatService.openPanel(this@MagnetQueueEntryActivity)){
-                    startActivity(MagnetActivity.resumeIntent(this@MagnetQueueEntryActivity))
-                }
+                startActivity(MagnetActivity.resumeIntent(this@MagnetQueueEntryActivity))
             }finally{finishAndRemoveTask()}
         }
     }

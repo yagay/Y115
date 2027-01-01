@@ -91,7 +91,13 @@ class Ed2kHistory private constructor(private val app:Context):SQLiteOpenHelper(
     }
     fun restoreQueue(account:String,rows:List<OfflineUrlItem>){
         for(row in rows)if(row.state==OfflineUrlState.COMPLETED)
-            remember(account,row.link,row.resourceId.orEmpty().takeUnless{it==row.cid}.orEmpty())
+            remember(account,row.link,row.resourceId.orEmpty().takeUnless{it==row.cid}.orEmpty(),row.resourceParentId.orEmpty())
+    }
+    fun bindingsForKey(account:String,key:String):List<Binding>{
+        if(account.isBlank()||Ed2kHistoryPolicy.key(key)!=key)return emptyList()
+        return readableDatabase.rawQuery("SELECT resource,parent FROM binding WHERE account=? AND identity=?",arrayOf(account,key)).use{c->
+            buildList{while(c.moveToNext())add(Binding(c.getString(0),c.getString(1)))}
+        }
     }
     /** Exact resource match only. A history marker is not evidence of current availability. */
     fun entries(account:String,resource:String?=null):List<Entry>{

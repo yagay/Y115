@@ -74,7 +74,7 @@ class MagnetFloatService:Service(){
         account=UserSessionManager.uid
         if(account.isBlank()||!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return START_NOT_STICKY}
         queue.reconcileLocalHistory(account)
-        if(!promote(queue.activeItems(account),queue.count(account))){showFallback(this);stopSelf();return START_NOT_STICKY}
+        if(!promote(queue.activeItems(account),queue.count(account)+OfflineUrlQueue(this).items(account).size)){showFallback(this);stopSelf();return START_NOT_STICKY}
         if(intent?.action==ACTION_OPEN_PANEL){
             expanded=true;panelOpeningDetail=false;expandAfterDetail=false
         }
@@ -133,12 +133,14 @@ class MagnetFloatService:Service(){
     }
     private fun render(){
         if(account.isBlank()||UserSessionManager.uid!=account){stopSelf();return}
-        val total=queue.count(account)
+        val ordinary=OfflineUrlQueue(this).items(account)
+        val total=queue.count(account)+ordinary.size
         // An open empty list is still in use. After collapse the normal idle timer retires the bubble.
         val items=queue.activeItems(account)
         if(!Settings.canDrawOverlays(this)){showFallback(this);stopSelf();return}
-        val pending=items.count{it.active}
-        val progress=progressLabel(items)
+        val ordinaryActive=ordinary.filter{it.state in setOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)}
+        val pending=items.count{it.active}+ordinaryActive.size
+        val progress=if(items.isNotEmpty())progressLabel(items) else ordinaryActive.firstOrNull()?.progress?.let{"$it%"}?:if(ordinaryActive.isNotEmpty())"云端" else "完成"
         val notificationText="$total:$pending:$progress"
         val manager=getSystemService(NotificationManager::class.java)
         if(pending>0){
@@ -202,9 +204,9 @@ class MagnetFloatService:Service(){
                 if(activityMode.value==2){
                     expanded=false;removePanel();collapseRequests.value=collapseRequests.value+1
                 }else{
-                    expanded=!expanded
-                    panelOpeningDetail=false
-                    render()
+                    expanded=false;panelOpeningDetail=false;removePanel()
+                    try{startActivity(MagnetActivity.resumeIntent(this@MagnetFloatService))}
+                    catch(e:Exception){UnifiedLog.event("offline","float_open_failed",error=e);showFallback(this@MagnetFloatService)}
                 }
             }
         }
@@ -603,7 +605,7 @@ class MagnetFloatService:Service(){
         }
         fun show(context:Context){
             val account=UserSessionManager.uid
-            if(account.isBlank()||MagnetParseQueue(context).count(account)==0)return
+            if(account.isBlank()||(MagnetParseQueue(context).count(account)==0&&OfflineUrlQueue(context).items(account).isEmpty()))return
             hiddenPrefs(context).edit().remove(hiddenKey(account)).apply()
             startService(context)
         }
@@ -618,13 +620,15 @@ class MagnetFloatService:Service(){
         }
         private fun notification(context:Context,items:List<MagnetQueueItem>,floating:Boolean,total:Int):Notification{
             val manager=context.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL,"Y115 磁力任务",NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL,"Y115 离线任务",NotificationManager.IMPORTANCE_LOW))
             val intent=PendingIntent.getActivity(context,NOTIFICATION,entryIntent(context),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val pending=items.count{it.active}
+            val ordinary=OfflineUrlQueue(context).items(UserSessionManager.uid).filter{it.state in setOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)}
+            val pending=items.count{it.active}+ordinary.size
+            val progress=if(items.isNotEmpty())progressLabel(items) else ordinary.firstOrNull()?.progress?.let{"$it%"}?:if(ordinary.isNotEmpty())"云端" else "完成"
             return NotificationCompat.Builder(context,CHANNEL).setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("Y115 磁力任务")
-                 .setContentText("共 "+total+" 个任务 · "+pending+" 个处理中 · "+progressLabel(items)+" · 点击查看")
+                .setContentTitle("Y115 离线任务")
+                 .setContentText("共 "+total+" 个任务 · "+pending+" 个处理中 · "+progress+" · 点击查看")
                 .setContentIntent(intent).setOnlyAlertOnce(true).setOngoing(floating)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
         }
@@ -637,8 +641,9 @@ class MagnetFloatService:Service(){
             if(account.isBlank()||!manager.areNotificationsEnabled()){manager.cancel(FALLBACK);return}
             val queue=MagnetParseQueue(context)
             val items=queue.activeItems(account)
-            if(items.isEmpty()){manager.cancel(FALLBACK);return}
-            runCatching{manager.notify(FALLBACK,notification(context,items,false,queue.count(account)))}
+            val ordinary=OfflineUrlQueue(context).items(account)
+            if(items.isEmpty()&&ordinary.none{it.state in setOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)}){manager.cancel(FALLBACK);return}
+            runCatching{manager.notify(FALLBACK,notification(context,items,false,queue.count(account)+ordinary.size))}
         }
     }
 }

@@ -35,6 +35,8 @@ import github.zerorooot.nap511.ui.navigation.extractSubtitles
 import github.zerorooot.nap511.ui.theme.Nap511Theme
 import github.zerorooot.nap511.util.ConfigKeyUtil
 import github.zerorooot.nap511.util.handleText
+import github.zerorooot.nap511.util.copy
+import androidx.compose.foundation.verticalScroll
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
@@ -65,8 +67,17 @@ class MagnetActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var pendingNewLinks by mutableStateOf(emptyList<String>())
     private val parseQueue by lazy{MagnetParseQueue(applicationContext)}
-    private var genericTab by mutableStateOf(false)
     private var ed2kHistoryTab by mutableStateOf(false)
+    private var draftLinks by mutableStateOf("")
+    private var draftOpen by mutableStateOf(false)
+    private var draftCid by mutableStateOf("0")
+    private var draftDirect by mutableStateOf(false)
+    private var draftDelay by mutableStateOf("0")
+    private var draftTokens=mutableListOf<Intent>()
+    private var urlResource by mutableStateOf<OfflineTaskResource?>(null)
+    private var urlResourceRow by mutableStateOf<OfflineUrlItem?>(null)
+    private var locatingUrl by mutableStateOf(false)
+    private var urlMessage by mutableStateOf("")
     private var directOffline by mutableStateOf(false)
     private var queueVersion by mutableStateOf(0L)
     private fun refreshQueueView(){queueVersion=MagnetParseQueue.changes.value}
@@ -126,8 +137,12 @@ class MagnetActivity : ComponentActivity() {
         if (externalMode) setTheme(github.zerorooot.nap511.R.style.Theme_TransparentNoAnimation)
         super.onCreate(savedInstanceState)
         directOffline=intent.getBooleanExtra("directOffline",false)
-        genericTab=savedInstanceState?.getBoolean("genericTab")?:directOffline
         ed2kHistoryTab=savedInstanceState?.getBoolean("ed2kHistoryTab")?:false
+        draftLinks=savedInstanceState?.getString("draftLinks").orEmpty()
+        draftOpen=savedInstanceState?.getBoolean("draftOpen")?:false
+        draftDirect=savedInstanceState?.getBoolean("draftDirect")?:directOffline
+        draftDelay=savedInstanceState?.getString("draftDelay")?:"0"
+        draftCid=savedInstanceState?.getString("draftCid")?:"0"
         overlayDetail=externalMode&&intent.getBooleanExtra("overlayDetail",false)
         pendingOverlayItem=savedInstanceState?.getString("selectedQueueId")?:intent.getStringExtra("queueItem")
         PreviewUse.screenOpened()
@@ -167,11 +182,13 @@ class MagnetActivity : ComponentActivity() {
                 val incoming=(input.handleText()+pendingNewLinks).toList()
                 pendingNewLinks=emptyList();input=""
                 configReady=true
-                if(enqueueExternal(incoming,dest))MagnetImportPayload.consume(this@MagnetActivity,intent)
+                if(incoming.isNotEmpty()){
+                    stageDraft(incoming,dest,directOffline,intent)
+                }
             }
             message = when {
                 account.isBlank() || UserSessionManager.uid != account -> "请先在主界面登录115"
-                externalMode -> "磁力任务列表"
+                externalMode -> "离线任务列表"
                 else -> "输入磁力，或恢复之前的临时目录"
             }
             val restored = records.firstOrNull { it.cid == savedInstanceState?.getString("recordCid") }
@@ -187,8 +204,12 @@ class MagnetActivity : ComponentActivity() {
         }
     }
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putBoolean("genericTab",genericTab)
         outState.putBoolean("ed2kHistoryTab",ed2kHistoryTab)
+        outState.putString("draftLinks",draftLinks.take(50000))
+        outState.putBoolean("draftOpen",draftOpen)
+        outState.putBoolean("draftDirect",draftDirect)
+        outState.putString("draftCid",draftCid)
+        outState.putString("draftDelay",draftDelay)
         outState.putString("selectedQueueId",selectedQueueId?:pendingOverlayItem)
         outState.putString("expectedSeedHash",expectedSeedHash)
         outState.putString("input", input.take(50000))
@@ -227,7 +248,10 @@ class MagnetActivity : ComponentActivity() {
     }
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
-        if(!externalMode)return
+        if(!externalMode){
+            if(intent.getBooleanExtra("external",false))startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
+            return
+        }
         directOffline=intent.getBooleanExtra("directOffline",false)
         val incomingLinks=MagnetImportPayload.read(this,intent)
         if(intent.getBooleanExtra("overlayDetail",false)){
@@ -244,27 +268,46 @@ class MagnetActivity : ComponentActivity() {
         val additions=incoming.filter{OfflineLink.parse(it)?.key !in existing}
         if(configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
             lifecycleScope.launch{
-                if(enqueueExternal(incoming,intent.getStringExtra("cid")))MagnetImportPayload.consume(this@MagnetActivity,intent)
+                stageDraft(incoming,intent.getStringExtra("cid"),directOffline,intent)
             }
         }else if(additions.isNotEmpty())pendingNewLinks=(pendingNewLinks+additions).distinctBy{OfflineLink.parse(it)?.key}
     }
-    private suspend fun enqueueExternal(links:List<String>,targetCid:String?=null):Boolean{
+    private fun stageDraft(links:List<String>,targetCid:String?,direct:Boolean,source:Intent?=null){
+        if(!draftOpen){
+            draftCid=targetCid?.takeIf(DirectoryScope::validId)?:dest
+            draftDirect=direct;draftDelay="0"
+        }
+        draftLinks=(draftLinks.handleText()+links).mapNotNull(OfflineLink::parse).distinctBy{it.key}.joinToString("\n"){it.original}
+        source?.let{draftTokens.add(it)}
+        if(selectedQueueId!=null&&!busy)returnToQueue()
+        draftOpen=true;ed2kHistoryTab=false
+    }
+    private fun clearDraft(){
+        draftTokens.forEach{MagnetImportPayload.consume(this,it)}
+        draftTokens.clear();draftLinks="";draftOpen=false
+        intent.removeExtra("magnets");MagnetImportPayload.consume(this,intent)
+    }
+    private suspend fun enqueueExternal(links:List<String>,targetCid:String?=null,delayMinutes:Long=0,direct:Boolean=false):Boolean{
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         if(cfg.uid!=account||account.isBlank()||UserSessionManager.uid!=account)return false
         val target=targetCid?.takeIf{DirectoryScope.validId(it)}?:cfg.defaultOfflineCid.ifBlank{"0"}
         val uid=account
-        val other=links.filter{OfflineLink.parse(it)?.protocol?.let{p->p!=OfflineProtocol.MAGNET||(directOffline&&!cfg.effectiveLtxOnly)}==true}
+        val existingUrls=withContext(Dispatchers.IO){OfflineUrlQueue(applicationContext).items(uid).map{it.key}.toSet()}
+        val uniqueLinks=withContext(Dispatchers.IO){links.filter{link->
+            val parsed=OfflineLink.parse(link)?:return@filter false
+            parsed.key !in existingUrls&&(parsed.protocol!=OfflineProtocol.MAGNET||parseQueue.findHash(uid,MagnetIdentity.hash(link))==null)
+        }}
+        val other=uniqueLinks.filter{OfflineLink.parse(it)?.protocol?.let{p->p!=OfflineProtocol.MAGNET||(direct&&!cfg.effectiveLtxOnly)}==true}
         directOffline=false
         if(other.isNotEmpty()){
-            val added=withContext(Dispatchers.IO){OfflineUrlQueue(applicationContext).enqueue(uid,other,target)}
-            genericTab=true
+            val added=withContext(Dispatchers.IO){OfflineUrlQueue(applicationContext).enqueue(uid,other,target,delayMinutes)}
             ed2kHistoryTab=false
             OfflineUrlQueue.schedule(applicationContext,uid)
-            message="已加入 $added 条其他离线任务"
+            message="已加入 $added 条离线任务"
         }
         val count=withContext(Dispatchers.IO){
             check(UserSessionManager.uid==uid&&!AccountRuntime.switching.get()){"账号已切换"}
-            parseQueue.enqueue(uid,links.filterNot{it in other},target,cfg.magnetAutoParse)
+            parseQueue.enqueue(uid,uniqueLinks.filterNot{it in other},target,cfg.magnetAutoParse)
         }
         if(account!=uid||UserSessionManager.uid!=uid)return true
         refreshQueueView()
@@ -314,7 +357,7 @@ class MagnetActivity : ComponentActivity() {
         cachedTorrent=null;localMetadata=null;showMatches=false;matchingTasks=emptyList()
         confirmCloud=null;confirmRetry=null;dhtConsentLink=null
         downloadLocations=null;locationHash=""
-        message="磁力任务列表"
+        message="离线任务列表"
         refreshQueueView()
     }
     private fun openQueueItem(item:MagnetQueueItem){
@@ -388,17 +431,58 @@ class MagnetActivity : ComponentActivity() {
         val cleanupScope=rememberCoroutineScope()
         val cfg by settings.settingUiStateFlow.collectAsState()
         val ltxEnabled=cfg.offlineClassificationEnabled&&cfg.magnetLtxEnabled
-        val pending=remember(account,queueVersion){parseQueue.activeCount(account)}
-        var filter by remember(account){mutableStateOf(MagnetQueueFilter.read(this@MagnetActivity,account))}
+        val urlQueue=remember{OfflineUrlQueue(this@MagnetActivity)}
+        val urlVersion by OfflineUrlQueue.changes.collectAsState()
+        val urlRows=remember(account,urlVersion){urlQueue.items(account)}
+        var protocol by remember(account){mutableStateOf<OfflineProtocol?>(null)}
+        val protocolRows=urlRows.filter{protocol==null||OfflineLink.parse(it.link)?.protocol==protocol}
+        val showMagnet=protocol==null||protocol==OfflineProtocol.MAGNET
+        fun urlCategory(row:OfflineUrlItem)=when(row.state){
+            OfflineUrlState.QUEUED->MagnetQueueFilter.PARSING
+            OfflineUrlState.VERIFY->MagnetQueueFilter.ACTION
+            OfflineUrlState.DOWNLOADING->MagnetQueueFilter.DOWNLOADING
+            OfflineUrlState.COMPLETED->MagnetQueueFilter.CLOUD
+            OfflineUrlState.FAILED->MagnetQueueFilter.FAILED
+        }
+        val historyVersion by Ed2kHistory.changes.collectAsState()
+        val downloaded by produceState(emptySet<String>(),account,historyVersion){
+            value=withContext(Dispatchers.IO){Ed2kHistory.get(this@MagnetActivity).indexRows(account).map{it.identity}.toSet()}
+        }
+        LaunchedEffect(account){
+            while(account.isNotBlank()&&UserSessionManager.uid==account){
+                if(urlQueue.items(account).any{it.state in listOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)||it.classificationPending})
+                    OfflineUrlQueue.schedule(applicationContext,account)
+                delay(30_000)
+            }
+        }
+        val pending=remember(account,queueVersion){parseQueue.activeCount(account)}+urlRows.count{it.state in listOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)}
+        var filter by remember(account){mutableStateOf(MagnetQueueFilter.ALL)}
+        var protocolMenu by remember{mutableStateOf(false)}
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Box{
+                TextButton(onClick={protocolMenu=true}){Text("协议："+(protocol?.name?:"全部"))}
+                DropdownMenu(protocolMenu,{protocolMenu=false}){
+                    (listOf<OfflineProtocol?>(null)+OfflineProtocol.entries).forEach{p->
+                        DropdownMenuItem(text={Text(p?.name?:"全部协议")},onClick={protocol=p;filter=MagnetQueueFilter.ALL;protocolMenu=false})
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick={OfflineUrlQueue.schedule(applicationContext,account);parseQueue.resetRefresh(account);lifecycleScope.launch{enqueueExternal(emptyList())}}){Text("刷新")}
+        }
         LaunchedEffect(ltxEnabled,filter){if(!ltxEnabled&&filter==MagnetQueueFilter.LTX_UNVERIFIED)filter=MagnetQueueFilter.ALL}
         var visibleLimit by remember(account,filter){mutableIntStateOf(100)}
-        val counts=remember(account,queueVersion){parseQueue.counts(account)}
-        val shown=remember(account,queueVersion,filter,visibleLimit){parseQueue.page(account,filter,visibleLimit)}
+        val magnetCounts=remember(account,queueVersion){parseQueue.counts(account)}
+        val counts=MagnetQueueFilter.entries.associateWith{f->
+            (if(showMagnet)magnetCounts[f]?:0 else 0)+protocolRows.count{f==MagnetQueueFilter.ALL||urlCategory(it)==f}
+        }
+        val shown=if(showMagnet)remember(account,queueVersion,filter,visibleLimit){parseQueue.page(account,filter,visibleLimit)} else emptyList()
+        val urlShown=protocolRows.filter{filter==MagnetQueueFilter.ALL||urlCategory(it)==filter}.asReversed()
         val total=counts[MagnetQueueFilter.ALL]?:0
         val matching=counts[filter]?:0
-        Text("显示 "+shown.size+"/"+matching+" 个 · 共 "+total+" 个任务 · "+pending+" 个解析中或等待")
+        Text("显示 "+(shown.size+urlShown.size)+"/"+matching+" 个 · 共 "+total+" 个任务 · "+pending+" 个处理中")
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            MagnetQueueFilter.entries.filter{it!=MagnetQueueFilter.LTX_UNVERIFIED||ltxEnabled}.forEach{option->
+            MagnetQueueFilter.entries.filter{(it!=MagnetQueueFilter.LTX_UNVERIFIED||ltxEnabled)&&(showMagnet||it in setOf(MagnetQueueFilter.ALL,MagnetQueueFilter.ACTION,MagnetQueueFilter.DOWNLOADING,MagnetQueueFilter.PARSING,MagnetQueueFilter.CLOUD,MagnetQueueFilter.FAILED))}.forEach{option->
                 val active=option==filter
                 Surface(shape=MaterialTheme.shapes.small,
                     color=if(active)MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant){
@@ -408,27 +492,39 @@ class MagnetActivity : ComponentActivity() {
                                 filter=option
                                 MagnetQueueFilter.save(this@MagnetActivity,account,option)
                             },
-                            onLongClickLabel="清理${option.label}任务",
-                            onLongClick={
+                            onLongClickLabel="清理${option.label}磁力任务",
+                            onLongClick=if(protocol==OfflineProtocol.MAGNET) ({
                                 parseQueue.requestCleanup(this@MagnetActivity,cleanupScope,account,option){title,detail,action->
                                     cleanupConfirmation.request(title,detail,"清理",action)
                                 }
-                            }
+                            }) else null
                         ).padding(horizontal=12.dp,vertical=10.dp))
                 }
             }
         }
-        if(total==0)Text("打开磁力链接后自动加入列表")
-        else if(shown.isEmpty())Text("当前筛选没有任务",style=MaterialTheme.typography.bodySmall)
+        if(total==0)Text("选择新建离线任务，或从其他应用分享链接")
+        else if(shown.isEmpty()&&urlShown.isEmpty())Text("当前筛选没有任务",style=MaterialTheme.typography.bodySmall)
         key(filter){
         LazyColumn(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
-            // Newest additions at the top; the persisted FIFO processing order is unchanged.
-            items(shown,key={it.id}){item->
+            items(urlShown,key={"url:"+it.key}){row->
+                val uid=account
+                OfflineUrlTaskCard(row,cfg.offlineClassificationEnabled,row.key in downloaded,
+                    onOpen={locateUrl(row)},onCopy={row.link.copy(this@MagnetActivity)},
+                    onRecheck={if(UserSessionManager.uid==uid&&urlQueue.recheck(uid,row))OfflineUrlQueue.schedule(applicationContext,uid)},
+                    onRetry={cleanupConfirmation.request("重新提交离线任务？","已有云端任务可能返回10008，不会删除原有文件。"){
+                        if(UserSessionManager.uid==uid&&urlQueue.retry(uid,row))OfflineUrlQueue.schedule(applicationContext,uid)
+                    }},
+                    onRemove={cleanupConfirmation.request("移除本地任务？","保留网盘文件及永久历史。"){
+                        if(UserSessionManager.uid==uid)urlQueue.remove(uid,row)
+                    }})
+            }
+            // Magnet parsing and ordinary URL workers keep their durable state, in one list.
+            items(shown,key={"magnet:"+it.id}){item->
                 Card(modifier=Modifier.fillMaxWidth()){
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f).clickable(enabled=!item.pending&&!busy){openQueueItem(item)}){
                             Text(MagnetQueuePresentation.title(item),style=MaterialTheme.typography.titleSmall,maxLines=2)
-                            Text(if(!ltxEnabled&&item.state==MagnetQueueState.LTX_UNVERIFIED)"待重新解析" else MagnetQueuePresentation.label(item),style=MaterialTheme.typography.bodySmall,
+                            Text("MAGNET · "+(if(!ltxEnabled&&item.state==MagnetQueueState.LTX_UNVERIFIED)"待重新解析" else MagnetQueuePresentation.label(item)),style=MaterialTheme.typography.bodySmall,
                                 color=androidx.compose.ui.graphics.Color(MagnetQueuePresentation.color(
                                     MagnetQueuePresentation.tone(item),androidx.compose.foundation.isSystemInDarkTheme())))
                             if(item.state==MagnetQueueState.RUNNING||item.waitingCloud){
@@ -466,8 +562,8 @@ class MagnetActivity : ComponentActivity() {
                     }
                 }
             }
-            if(shown.size<matching)item(key="load_more"){
-                TextButton(onClick={visibleLimit+=100},modifier=Modifier.fillMaxWidth()){Text("加载更多（剩余 ${matching-shown.size} 条）")}
+            if(shown.size+urlShown.size<matching)item(key="load_more"){
+                TextButton(onClick={visibleLimit+=100},modifier=Modifier.fillMaxWidth()){Text("加载更多（剩余 ${matching-shown.size-urlShown.size} 条）")}
             }
         }
         }
@@ -478,7 +574,125 @@ class MagnetActivity : ComponentActivity() {
         Row{
             TextButton(onClick={enableFloatingIcon()}){Text(if(overlayAllowed)"显示悬浮图标" else "授权悬浮窗")}
             if(overlayAllowed)TextButton(onClick={MagnetFloatService.hide(this@MagnetActivity)}){Text("隐藏图标")}
+            TextButton(onClick={startActivity(MagnetActivity.intent(this@MagnetActivity,emptyList(),dest))}){Text("磁力高级管理")}
         }
+    }
+    @Composable private fun NewOfflineTaskDialog(){
+        val cfg by settings.settingUiStateFlow.collectAsState()
+        val links=remember(draftLinks){draftLinks.handleText().mapNotNull(OfflineLink::parse)}
+        val magnets=links.count{it.protocol==OfflineProtocol.MAGNET}
+        val directCount=links.size-magnets+if(draftDirect&&!cfg.effectiveLtxOnly)magnets else 0
+        var submitting by remember{mutableStateOf(false)}
+        var error by remember{mutableStateOf("")}
+        var picker by remember{mutableStateOf(false)}
+        val scope=rememberCoroutineScope()
+        val torrentPicker=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null&&DirectoryScope.validId(draftCid))startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.ui.activity.TorrentTaskActivity::class.java)
+                .setAction(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra("targetCid",draftCid))
+        }
+        AlertDialog(onDismissRequest={if(!submitting)clearDraft()},title={Text("新建离线任务")},text={
+            Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                OutlinedTextField(draftLinks,{draftLinks=it},label={Text("粘贴离线链接")},minLines=2,maxLines=4,modifier=Modifier.fillMaxWidth(),enabled=!submitting)
+                if(links.isEmpty())Text("支持 Magnet、ED2K、HTTP、HTTPS、FTP；BT 种子文件另选。")
+                else Text(links.groupingBy{it.protocol}.eachCount().entries.joinToString(" · "){it.key.name+" "+it.value+" 条"})
+                if(magnets>0){
+                    Text("磁力处理方式")
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        RadioButton(!draftDirect||cfg.effectiveLtxOnly,{draftDirect=false},enabled=!submitting);Text("解析并选择文件")
+                    }
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        RadioButton(draftDirect&&!cfg.effectiveLtxOnly,{draftDirect=true},enabled=!cfg.effectiveLtxOnly&&!submitting);Text("完整离线（不解析种子）")
+                    }
+                }
+                if(links.any{it.protocol==OfflineProtocol.ED2K})Text("电驴：单文件离线 · 不需要 BT 文件选择。完成后可核实、打开、播放或下载。")
+                if(directCount>0){
+                    Text("直接离线将在选定目录提交；启用的自动分类规则可能调整目标。")
+                    OutlinedTextField(draftDelay,{draftDelay=it},label={Text("延迟提交（分钟，0立即）")},singleLine=true,enabled=!submitting)
+                }
+                OutlinedTextField(draftCid,{draftCid=it},label={Text("目标文件夹 CID（0 根目录）")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!submitting)
+                Row{
+                    TextButton(enabled=!submitting,onClick={draftCid=cfg.defaultOfflineCid.ifBlank{"0"}}){Text("默认目录")}
+                    TextButton(enabled=!submitting,onClick={picker=true}){Text("选择网盘目录")}
+                }
+                TextButton(enabled=DirectoryScope.validId(draftCid)&&!submitting,onClick={torrentPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))}){Text("选择 BT 种子文件")}
+                if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+            }
+        },confirmButton={
+            TextButton(enabled=!submitting&&links.isNotEmpty()&&DirectoryScope.validId(draftCid)&&
+                (directCount==0||(draftDelay.toLongOrNull()?.let{it in 0L..1440L}==true))&&account.isNotBlank()&&UserSessionManager.uid==account,onClick={
+                submitting=true
+                val uid=account
+                scope.launch{
+                    try{
+                        val session=SessionGuard.capture(uid)
+                        val page=repo.getFiles(draftCid,limit=1,fcMix=1)
+                        session.requireValid()
+                        check(page.isSuccess&&DirectoryScope.matches(draftCid,page.cid,page.path.lastOrNull()?.cid)){"目标目录无法核实"}
+                        if(enqueueExternal(links.map{it.original},draftCid,draftDelay.toLongOrNull()?:0,draftDirect)){
+                            clearDraft();message="已加入离线任务台"
+                        }
+                    }catch(e:CancellationException){throw e}
+                    catch(e:Exception){error="无法加入任务，请确认账号及目标目录";UnifiedLog.event("offline","draft_enqueue_failed",error=e)}
+                    finally{submitting=false}
+                }
+            }){Text(if(submitting)"正在确认…" else "加入任务台")}
+        },dismissButton={TextButton(enabled=!submitting,onClick={clearDraft()}){Text("取消")}})
+        if(picker)ScopedRootPicker(account,emptyMap(),onDismiss={picker=false},onSave={chosen->
+            chosen.keys.firstOrNull()?.let{draftCid=it};picker=false
+        },single=true)
+    }
+    private fun locateUrl(row:OfflineUrlItem){
+        if(account.isBlank()||UserSessionManager.uid!=account||locatingUrl)return
+        urlResourceRow=row;urlResource=null;urlMessage="正在核实云端文件…";locatingUrl=true
+        val uid=account
+        lifecycleScope.launch{
+            try{
+                urlResource=withContext(Dispatchers.IO){resolveOfflineTaskResource(this@MagnetActivity,repo,uid,row)}
+                urlMessage=if(urlResource==null)"尚未核实到准确文件；历史完成记录已保留。可以重新核实云端任务。" else if(urlResource?.exactBinding==false)"已核实任务目录；目录内文件未建立准确身份绑定" else "已核实资源"
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){urlMessage="核实未完成，请重试";UnifiedLog.event("offline","resource_locate_failed",error=e)}
+            finally{locatingUrl=false}
+        }
+    }
+    @Composable private fun OfflineResourceDialog(row:OfflineUrlItem){
+        val scope=rememberCoroutineScope()
+        val uid=account
+        AlertDialog(onDismissRequest={if(!locatingUrl)urlResourceRow=null},title={Text(row.title)},text={
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text(urlMessage)
+                if(locatingUrl)LinearProgressIndicator(Modifier.fillMaxWidth())
+                urlResource?.let{resource->
+                    Text(resource.file?.name?:"已核实任务文件夹")
+                    TextButton(onClick={if(UserSessionManager.uid==uid)openDownloadLocation(resource.directory)}){Text("打开网盘所在目录")}
+                    resource.file?.let{file->
+                        if(file.pickCode.isNotBlank()){
+                            Button(onClick={if(UserSessionManager.uid==uid)startActivity(TransferActivity.downloadIntent(this@MagnetActivity,file))}){Text("下载到手机")}
+                            if(MagnetFilter.isVideo(file.name,file.isVideo==1))TextButton(onClick={
+                                scope.launch{
+                                    try{
+                                        val session=SessionGuard.capture(uid)
+                                        val cfg=settings.settingUiStateFlow.first{it.isLoaded&&it.uid==uid}
+                                        val video=PlaybackResolver(repo).resolve(VideoBean(pickCode=file.pickCode,fileId=file.fileId,name=file.name),0,forceTranscode=cfg.videoLinkMode)
+                                            .copy(parentId=resource.directory,fileSize=file.size)
+                                        val params=LaunchVideoParams(video,VideoAttributeBean(isAutoRotate=cfg.autoRotateEnabled,videoLinkMode=cfg.videoLinkMode,
+                                            autoJumpRetry=cfg.autoJumpRetry,hideLoading=cfg.hideLoadingView,positionAfterAt=cfg.positionAfterAt,automaticSubtitle=cfg.automaticSubtitle,
+                                            videoRepeatMode=cfg.videoRepeatMode,holdSpeedEnabled=cfg.holdSpeedEnabled,seekSeconds=cfg.seekSeconds,controlHideSeconds=cfg.controlHideSeconds),
+                                            emptyList(),listOf(file.toPlaybackItem(resource.directory)),resource.directory)
+                                        session.requireValid()
+                                        startActivity(Intent(this@MagnetActivity,VideoActivity::class.java).putExtra("bean",Gson().toJson(params)))
+                                    }catch(e:CancellationException){throw e}
+                                    catch(e:Exception){urlMessage="打开播放器失败";UnifiedLog.event("offline","resource_play_failed",error=e)}
+                                }
+                            }){Text("播放")}
+                        }
+                    }
+                }
+                if(!locatingUrl&&urlResource==null)TextButton(onClick={
+                    if(UserSessionManager.uid==uid&&OfflineUrlQueue(this@MagnetActivity).recheck(uid,row))OfflineUrlQueue.schedule(applicationContext,uid)
+                    urlResourceRow=null
+                }){Text("重新核实云端任务")}
+            }
+        },confirmButton={TextButton(enabled=!locatingUrl,onClick={urlResourceRow=null}){Text("关闭")}})
     }
     private fun enableFloatingIcon(){
         if(MagnetFloatService.hasPermission(this)){MagnetFloatService.show(this);message="悬浮图标将在任务窗口关闭后显示"}
@@ -519,7 +733,7 @@ class MagnetActivity : ComponentActivity() {
     override fun onDestroy() {
         if(externalMode&&isFinishing){
             MagnetFloatService.setListVisible(false)
-            MagnetPopupSession.set(this,account.isNotBlank()&&parseQueue.count(account)>0)
+            MagnetPopupSession.set(this,account.isNotBlank()&&(parseQueue.count(account)>0||OfflineUrlQueue(this).items(account).isNotEmpty()))
             cancelPopupNotification()
         }
         PreviewUse.screenClosed()
@@ -1324,25 +1538,20 @@ class MagnetActivity : ComponentActivity() {
                 if(externalMode&&selectedQueueId!=null&&taskCount>0)Text("任务列表 · "+taskCount+" 个任务",style=MaterialTheme.typography.bodySmall)
                 if(externalMode&&!configReady&&pendingNewLinks.isNotEmpty()){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Text("还有 ${pendingNewLinks.size} 条新磁力",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                        Text("还有 ${pendingNewLinks.size} 条新链接",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
                         TextButton(enabled=!busy,onClick={
-                            input=(input.handleText().filter{MagnetIdentity.hash(it).isNotBlank()}+pendingNewLinks).distinctBy{MagnetIdentity.hash(it)}.joinToString("\n")
+                            input=(input.handleText()+pendingNewLinks).distinctBy{OfflineLink.parse(it)?.key}.joinToString("\n")
                             pendingNewLinks=emptyList();closeResource();autoInputArmed=false;retryLink=null;unresolvedLink=null
                         }){Text("切换链接")}
                     }
                 }
                 if (metadataBusy) TextButton(onClick={job?.cancel()}){Text("取消DHT解析")}
                 if(externalMode&&selectedQueueId==null&&configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
-                    val cfg by settings.settingUiStateFlow.collectAsState()
-                    Row(Modifier.fillMaxWidth()){
-                        FilterChip(selected=!genericTab&&!ed2kHistoryTab,onClick={genericTab=false;ed2kHistoryTab=false},label={Text("磁力 / BT")})
-                        Spacer(Modifier.width(4.dp))
-                        FilterChip(selected=genericTab&&!ed2kHistoryTab,onClick={genericTab=true;ed2kHistoryTab=false},label={Text("通用离线")})
-                        Spacer(Modifier.width(4.dp))
-                        FilterChip(selected=ed2kHistoryTab,onClick={ed2kHistoryTab=true},label={Text("电驴历史")})
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                        Button(onClick={stageDraft(emptyList(),dest,false)},modifier=Modifier.weight(1f)){Text("新建离线任务")}
+                        TextButton(onClick={ed2kHistoryTab=!ed2kHistoryTab}){Text(if(ed2kHistoryTab)"返回任务" else "电驴历史")}
                     }
                     if(ed2kHistoryTab) key(account){Ed2kHistoryPanel(account,repo,Modifier.weight(1f),::openDownloadLocation)}
-                    else if(genericTab) key(account){OfflineUrlPanel(account,Modifier.weight(1f),cfg.offlineClassificationEnabled)}
                     else QueueList()
                 }else if (externalMode && !viewing) {
                     // Keep one chooser surface throughout initialization, lookup and failure.
@@ -1392,7 +1601,7 @@ class MagnetActivity : ComponentActivity() {
                     LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     item { Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     Row{
-                        TextButton(onClick={startActivity(resumeIntent(this@MagnetActivity))}){Text("打开磁力任务队列")}
+                        TextButton(onClick={startActivity(resumeIntent(this@MagnetActivity))}){Text("打开离线任务台")}
                         TextButton(onClick={enableFloatingIcon()}){Text(if(overlayAllowed)"显示悬浮图标" else "授权悬浮窗")}
                     }
                     OutlinedTextField(value = input, onValueChange = { input = it;autoInputArmed=true;retryLink=null;confirmRetry=null;unresolvedLink=null;lookupSucceeded=false;localConflict=false;confirmCloud=null }, label = { Text("磁力链接（可粘贴多个）") },
@@ -1526,6 +1735,8 @@ class MagnetActivity : ComponentActivity() {
                 }
             }
         }
+        if(draftOpen&&configReady)NewOfflineTaskDialog()
+        urlResourceRow?.let{OfflineResourceDialog(it)}
         forgetRecord?.let { item -> AlertDialog(onDismissRequest = { forgetRecord = null },
             title = { Text("移除本地记录？") },
             text = { Text("不会删除网盘目录或取消云下载。再次提交同一磁力可能消耗配额，请先检查现有任务。") },

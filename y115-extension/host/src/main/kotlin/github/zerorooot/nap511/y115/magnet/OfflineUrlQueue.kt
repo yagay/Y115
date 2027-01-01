@@ -27,7 +27,8 @@ data class OfflineUrlItem(
     val serverHash:String?=null,val progress:Int?=null,
     val category:String?=null,val dueAt:Long=0,
     val freshAccepted:Boolean=false,val classificationPending:Boolean=false,
-    val resourceId:String?=null,val totalBytes:Long?=null,val moveTarget:String?=null,val submittedAt:Long=0
+    val resourceId:String?=null,val totalBytes:Long?=null,val moveTarget:String?=null,val submittedAt:Long=0,
+    val resourceParentId:String?=null
 )
 
 /** Account-local queue; persist VERIFY before the network mutation to prevent
@@ -59,10 +60,19 @@ class OfflineUrlQueue(context:Context){
         if(previous !in rows)return@synchronized false
         save(account,rows.map{if(it==previous)next else it});true
     }
+    fun recheck(account:String,row:OfflineUrlItem):Boolean=replace(account,row,row.copy(
+        state=OfflineUrlState.VERIFY,detail="等待重新核实云端任务",progress=null,freshAccepted=false,classificationPending=false))
+    fun remove(account:String,row:OfflineUrlItem):Boolean=synchronized(lock){
+        if(row.state !in listOf(OfflineUrlState.COMPLETED,OfflineUrlState.FAILED))return@synchronized false
+        val rows=items(account)
+        if(row !in rows)return@synchronized false
+        if(row.state==OfflineUrlState.COMPLETED)Ed2kHistory.get(app).restoreQueue(account,listOf(row))
+        save(account,rows.filterNot{it==row});true
+    }
     fun retry(account:String,row:OfflineUrlItem):Boolean{
         if(row.state==OfflineUrlState.COMPLETED)Ed2kHistory.get(app).restoreQueue(account,listOf(row))
         return replace(account,row,row.copy(
-            state=OfflineUrlState.QUEUED,serverHash=null,progress=null,detail="",dueAt=0,category=null,freshAccepted=false,classificationPending=false,resourceId=null,totalBytes=null,moveTarget=null,submittedAt=0))
+            state=OfflineUrlState.QUEUED,serverHash=null,progress=null,detail="",dueAt=0,category=null,freshAccepted=false,classificationPending=false,resourceId=null,totalBytes=null,moveTarget=null,submittedAt=0,resourceParentId=null))
     }
     companion object{
         private val lock=Any()
@@ -141,7 +151,6 @@ class OfflineUrlWorker @AssistedInject constructor(
             val sign=repo.getOfflineSign().sign
             session.requireValid()
 
-            var legacyIncomplete=sign.isBlank()
             suspend fun associate(tasks:List<OfflineTask>,type:OfflineTaskType){
                 val iterator=pending.iterator()
                 while(iterator.hasNext()){
@@ -159,7 +168,7 @@ class OfflineUrlWorker @AssistedInject constructor(
                         classificationPending=status==OfflineUrlState.COMPLETED&&row.freshAccepted&&row.submittedAt>0&&task.addTime>0&&
                             (if(task.addTime<100_000_000_000L)task.addTime*1000 else task.addTime)>=row.submittedAt-120_000&&task.wpPathId==row.cid&&
                             DirectoryScope.validId(task.fileId)&&task.fileId!="0",
-                        resourceId=task.fileId.takeIf{it.isNotBlank()},totalBytes=task.size.takeIf{it>=0},
+                        resourceId=task.fileId.takeIf{it.isNotBlank()},resourceParentId=task.wpPathId.takeIf{DirectoryScope.validId(it)},totalBytes=task.size.takeIf{it>=0},
                         progress=if(status==OfflineUrlState.COMPLETED)100 else task.percentDone.takeIf{it.isFinite()&&it>=0}?.coerceIn(0.0,100.0)?.toInt())
                     if(status==OfflineUrlState.COMPLETED)
                         Ed2kHistory.get(applicationContext).remember(account,row.link,task.fileId,task.wpPathId)
@@ -195,17 +204,17 @@ class OfflineUrlWorker @AssistedInject constructor(
                 while(pending.isNotEmpty()&&page<=200){
                     session.requireValid()
                     val result=try{repo.getOfflineTaskList(account,sign,page,type)}catch(e:CancellationException){throw e}
-                        catch(e:Exception){UnifiedLog.event("offline","legacy_lookup_unavailable",error=e);legacyIncomplete=true;break}
+                        catch(e:Exception){UnifiedLog.event("offline","legacy_lookup_unavailable",error=e);break}
                     session.requireValid()
-                    if(!result.state){legacyIncomplete=true;break}
-                    if(result.tasks.isNotEmpty()&&!seen.add(result.tasks.map{it.infoHash to it.url})){legacyIncomplete=true;break}
+                    if(!result.state){break}
+                    if(result.tasks.isNotEmpty()&&!seen.add(result.tasks.map{it.infoHash to it.url})){break}
                     UnifiedLog.event("offline","reconcile_"+type.name,code=page)
                     associate(result.tasks,type)
                     if(MagnetRoutePolicy.pageFinished(page,result.page,result.pageCount,result.tasks.size))break
                     page++
                 }
             }
-            if(legacyIncomplete&&pending.isNotEmpty()){
+            if(pending.isNotEmpty()){
                 val seen=mutableSetOf<List<Pair<String,String>>>()
                 for(page in 1..200){
                     session.requireValid()
@@ -252,7 +261,7 @@ class OfflineUrlWorker @AssistedInject constructor(
             fun idOf(file:FileBean)=file.fileId.ifBlank{file.categoryId}
             val source=src.singleOrNull{idOf(it)==id}
             if(dst.any{idOf(it)==id}&&source==null){
-                queue.replace(account,row,row.copy(classificationPending=false,category=rule.name,detail="已验证分类移动"))
+                queue.replace(account,row,row.copy(classificationPending=false,category=rule.name,detail="已验证分类移动",resourceParentId=target))
                 continue
             }
             if(source==null||dst.any{it.name.equals(source.name,true)}){
@@ -274,7 +283,7 @@ class OfflineUrlWorker @AssistedInject constructor(
             repo.move(mapOf("pid" to target,"fid[0]" to id))
             session.requireValid()
             val verified=directEntries(target,session)
-            if(verified?.any{idOf(it)==id}==true)queue.replace(account,planned,planned.copy(classificationPending=false,category=rule.name,detail="已验证分类移动"))
+            if(verified?.any{idOf(it)==id}==true)queue.replace(account,planned,planned.copy(classificationPending=false,category=rule.name,detail="已验证分类移动",resourceParentId=target))
             UnifiedLog.event("offline","category_move_checked")
         }
     }

@@ -419,7 +419,7 @@ fun FileScreen(
             0->fileViewModel.openCreateFolderDialog()
             1->if(!fileViewModel.contentState.value.isQueryState) context.startActivity(github.zerorooot.nap511.y115.TransferActivity.uploadIntent(context,fileViewModel.currentCid))
                 else toastProvider.showToast("请先进入目标文件夹")
-            2->context.startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(context,emptyList(),fileViewModel.currentCid))
+            2->context.startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(context,emptyList(),fileViewModel.currentCid,external=true))
             3->context.startActivity(github.zerorooot.nap511.y115.TransferActivity.centerIntent(context))
         }
     }

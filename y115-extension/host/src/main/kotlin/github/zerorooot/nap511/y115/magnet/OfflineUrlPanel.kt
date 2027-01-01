@@ -12,87 +12,40 @@ import github.zerorooot.nap511.data.network.client.UserSessionManager
 import github.zerorooot.nap511.util.copy
 
 @Composable
-fun OfflineUrlPanel(account:String,modifier:Modifier=Modifier,showCategory:Boolean=true){
-    val context=LocalContext.current
-    val queue=remember(context){OfflineUrlQueue(context)}
-    val version by OfflineUrlQueue.changes.collectAsState()
-    val rows=remember(account,version){queue.items(account)}
-    LaunchedEffect(account){
-        while(account.isNotBlank()&&UserSessionManager.uid==account){
-            if(queue.items(account).any{it.state==OfflineUrlState.VERIFY||it.state==OfflineUrlState.DOWNLOADING||it.classificationPending})
-                OfflineUrlQueue.schedule(context,account)
-            kotlinx.coroutines.delay(30_000)
-        }
-    }
-    var filter by remember(account){mutableStateOf<OfflineUrlState?>(null)}
-    var protocolFilter by remember(account){mutableStateOf<OfflineProtocol?>(null)}
-    var protocolMenu by remember(account){mutableStateOf(false)}
-    val protocolRows=rows.filter{protocolFilter==null||OfflineLink.parse(it.link)?.protocol==protocolFilter}
-    val historyVersion by Ed2kHistory.changes.collectAsState()
-    val downloaded by produceState(emptySet<String>(),account,historyVersion){
-        value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
-            Ed2kHistory.get(context).restoreQueue(account,queue.items(account))
-            Ed2kHistory.get(context).entries(account).map{it.key}.toSet()
-        }
-    }
-    var retry by remember(account){mutableStateOf<OfflineUrlItem?>(null)}
-    var menu by remember(account){mutableStateOf<String?>(null)}
-    Column(modifier){
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-            Text("共 ${rows.size} 个链接任务")
-            TextButton(onClick={OfflineUrlQueue.schedule(context,account)}){Text("刷新云端状态")}
-        }
-        val choices=listOf(null)+OfflineUrlState.entries
-        Row(Modifier.fillMaxWidth()){
-            Box{
-                TextButton(onClick={protocolMenu=true}){Text(protocolFilter?.name?:"全部协议")}
-                DropdownMenu(expanded=protocolMenu,onDismissRequest={protocolMenu=false}){
-                    (listOf<OfflineProtocol?>(null)+OfflineProtocol.entries).forEach{p->
-                        DropdownMenuItem(text={Text(p?.name?:"全部协议")},onClick={protocolFilter=p;protocolMenu=false})
+fun OfflineUrlTaskCard(row:OfflineUrlItem,showCategory:Boolean,downloaded:Boolean,
+    onOpen:()->Unit,onCopy:()->Unit,onRecheck:()->Unit,onRetry:()->Unit,onRemove:()->Unit){
+    var menu by remember(row.key){mutableStateOf(false)}
+    val protocol=OfflineLink.parse(row.link)?.protocol?.name.orEmpty()
+    Card(Modifier.fillMaxWidth()){
+        Column(Modifier.padding(12.dp)){
+            Row(Modifier.fillMaxWidth()){
+                Text(row.title,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                Box{
+                    TextButton(onClick={menu=true}){Text("更多")}
+                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                        DropdownMenuItem(text={Text("复制原始链接")},onClick={menu=false;onCopy()})
+                        if(row.state!=OfflineUrlState.QUEUED)
+                            DropdownMenuItem(text={Text("重新核实云端任务")},onClick={menu=false;onRecheck()})
+                        if(row.state in listOf(OfflineUrlState.FAILED,OfflineUrlState.VERIFY,OfflineUrlState.COMPLETED))
+                            DropdownMenuItem(text={Text("重新提交")},onClick={menu=false;onRetry()})
+                        if(row.state in listOf(OfflineUrlState.COMPLETED,OfflineUrlState.FAILED))
+                            DropdownMenuItem(text={Text("移除本地记录")},onClick={menu=false;onRemove()})
                     }
                 }
             }
-            var filterMenu by remember{mutableStateOf(false)}
-            TextButton(onClick={filterMenu=true}){Text("筛选："+(filter?.label?:"全部"))}
-            DropdownMenu(expanded=filterMenu,onDismissRequest={filterMenu=false}){
-                choices.forEach{f->DropdownMenuItem(text={Text((f?.label?:"全部")+" (${protocolRows.count{f==null||it.state==f}})")},onClick={filter=f;filterMenu=false})}
+            Text(protocol+" · "+(if(row.state==OfflineUrlState.COMPLETED)"云端已完成" else row.state.label)+
+                (if(showCategory)row.category?.let{" · "+it}.orEmpty() else ""))
+            if(downloaded)Text("本地已下载历史",style=MaterialTheme.typography.bodySmall)
+            row.progress?.let{percent->
+                LinearProgressIndicator(progress={percent/100f},modifier=Modifier.fillMaxWidth())
+                Text("$percent%")
             }
+            if(row.detail.isNotBlank())Text(row.detail,style=MaterialTheme.typography.bodySmall)
+            if(row.state==OfflineUrlState.COMPLETED){
+                Text("云端完成不代表文件当前可用",style=MaterialTheme.typography.bodySmall)
+                Button(onClick=onOpen,modifier=Modifier.fillMaxWidth()){Text("核实并打开下载文件")}
+            }else if(row.state==OfflineUrlState.VERIFY)TextButton(onClick=onRecheck){Text("查看云端任务状态")}
         }
-        LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            items(protocolRows.filter{filter==null||it.state==filter}.asReversed(),key={it.key}){row->
-                val protocol=OfflineLink.parse(row.link)?.protocol?.name.orEmpty()
-                Card(Modifier.fillMaxWidth()){
-                    Column(Modifier.padding(12.dp)){
-                        Row(Modifier.fillMaxWidth()){
-                            Text(row.title,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-                            Box{
-                                TextButton(onClick={menu=row.key}){Text("更多")}
-                                DropdownMenu(expanded=menu==row.key,onDismissRequest={menu=null}){
-                                    DropdownMenuItem(text={Text("复制原始链接")},onClick={menu=null;row.link.copy(context)})
-                                    if(row.state in listOf(OfflineUrlState.FAILED,OfflineUrlState.VERIFY,OfflineUrlState.COMPLETED))
-                                        DropdownMenuItem(text={Text("重新提交")},onClick={menu=null;retry=row})
-                                }
-                            }
-                        }
-                        Text(protocol+" · "+row.state.label+(if(showCategory)row.category?.let{" · "+it}.orEmpty() else ""))
-                        if(row.key in downloaded)Text("电驴 · 本地已下载历史",style=MaterialTheme.typography.bodySmall)
-                        row.progress?.let{percent->
-                            LinearProgressIndicator(progress={percent/100f},modifier=Modifier.fillMaxWidth())
-                            Text("$percent%")
-                        }
-                        if(row.detail.isNotBlank())Text(row.detail,style=MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
-    }
-    retry?.let{row->
-        AlertDialog(onDismissRequest={retry=null},title={Text("重新提交离线任务？")},
-            text={Text("已有云任务可能仍然存在。不会删除已有任务，115 可能再次返回 10008。")},
-            confirmButton={TextButton(onClick={
-                if(UserSessionManager.uid==account&&queue.retry(account,row))OfflineUrlQueue.schedule(context,account)
-                retry=null
-            }){Text("确认")}},dismissButton={TextButton(onClick={retry=null}){Text("取消")}})
     }
 }
 

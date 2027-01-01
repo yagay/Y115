@@ -47,12 +47,8 @@ fun OfflineDownloadScreen(path:String,quotaBean:QuotaBean,url:String,onClick:()-
                     placeholder={Text("磁力、HTTP、HTTPS、FTP、ED2K；支持多行")},
                     supportingText={Text("${magnets.size} 条磁力 · ${other.size} 条其他链接")},
                     modifier=Modifier.fillMaxWidth(),minLines=4,maxLines=8)
-                Button(onClick={onAddTask(magnets);text=other.joinToString("\n")},
-                    enabled=magnets.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("解析磁力并选择文件")}
-                OutlinedButton(onClick={onAddTask(other);text=magnets.joinToString("\n")},
-                    enabled=other.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("加入离线任务台")}
-                OutlinedButton(onClick={onDirectTask(links);text=""},enabled=links.isNotEmpty(),modifier=Modifier.fillMaxWidth()){
-                    Text("全部直接离线（不解析种子）")
+                Button(onClick={onAddTask(links);text=""},enabled=links.isNotEmpty(),modifier=Modifier.fillMaxWidth()){
+                    Text("识别链接并选择下载方式")
                 }
                 TextButton(onClick={seedPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))}){Text("选择 BT 种子文件")}
                 HorizontalDivider()
