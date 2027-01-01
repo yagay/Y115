@@ -354,7 +354,7 @@ class MagnetParseWorker @AssistedInject constructor(
                 is AutoCloudResult.NeedsConfirmation->item.copy(state=MagnetQueueState.ACTION,detail=result.reason,localConflict=true,actionReason=result.category)
             }
         }
-        if(MagnetRoutePolicy.directCloud(cfg.magnetCloudFirst,cfg.magnetAutoConfirm)){
+        if(MagnetRoutePolicy.directCloud(cfg.magnetCloudFirst,cfg.magnetAutoConfirm,item.selectionOnly)){
             // Share positive discovery across hashes, but never authorize a write using a cached absence.
             if(service.hasLocalCloudHistory(account,item.hash)&&store.activeRecords(account).none{it.hash==item.hash})
                 return item.asLocalExisting(store.index.localCompletedName(account,item.hash))
@@ -369,7 +369,7 @@ class MagnetParseWorker @AssistedInject constructor(
             }
             return submit()
         }
-        return when(val result=MagnetLookup(applicationContext,repo,store,service).find(account,item.link,item.dest,cfg.magnetCloudFirst,if(MaintenanceReads.minimal(account))cfg.magnetHistoryPages.coerceAtMost(1)else cfg.magnetHistoryPages)){
+        return when(val result=MagnetLookup(applicationContext,repo,store,service).find(account,item.link,item.dest,cfg.magnetCloudFirst&&!item.selectionOnly,if(MaintenanceReads.minimal(account))cfg.magnetHistoryPages.coerceAtMost(1)else cfg.magnetHistoryPages)){
             is MagnetLookupResult.Managed->managed(item,result.record,service)
             is MagnetLookupResult.Cloud->cloud(item,result.tasks,service)
             is MagnetLookupResult.Seed->item.copy(state=MagnetQueueState.SEED,seed=result.bean,detail="种子清单已解析 · 点击查看").named(seedName=result.bean.torrentName)

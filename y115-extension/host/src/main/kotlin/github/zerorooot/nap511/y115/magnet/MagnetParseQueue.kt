@@ -84,9 +84,9 @@ class MagnetParseQueue(context:Context){
     fun activeItems(account:String):List<MagnetQueueItem> = synchronized(lock){database.read(account,"active=1")}
     fun refreshItems(account:String):List<MagnetQueueItem> = synchronized(lock){database.read(account,"refresh=1")}
     fun counts(account:String):Map<MagnetQueueFilter,Int> = synchronized(lock){database.counts(account)}
-    fun page(account:String,filter:MagnetQueueFilter,limit:Int,offset:Int=0):List<MagnetQueueItem> = synchronized(lock){
-        if(filter==MagnetQueueFilter.ALL)database.read(account,limit=limit,offset=offset)
-        else database.read(account,"category=?",listOf(filter.name),limit,offset)
+    fun page(account:String,filter:MagnetQueueFilter,limit:Int,offset:Int=0,newest:Boolean=false):List<MagnetQueueItem> = synchronized(lock){
+        if(filter==MagnetQueueFilter.ALL)database.read(account,limit=limit,offset=offset,newest=newest)
+        else database.read(account,"category=?",listOf(filter.name),limit,offset,newest)
     }
     private fun nameCache(account:String):LinkedHashMap<String,MagnetTitle> = try{
         gson.fromJson<LinkedHashMap<String,MagnetTitle>>(prefs.getString("names_"+account,"{}"),object:TypeToken<LinkedHashMap<String,MagnetTitle>>(){}.type)?:linkedMapOf()
@@ -104,21 +104,22 @@ class MagnetParseQueue(context:Context){
     }
     fun items(account:String):List<MagnetQueueItem> = synchronized(lock){read(account)}
     fun cachedTitle(account:String,hash:String):MagnetTitle?=synchronized(lock){nameCache(account)[hash]}
-    fun enqueue(account:String,links:List<String>,dest:String,auto:Boolean,explicitDestination:Boolean=false):Int=synchronized(lock){
+    fun enqueue(account:String,links:List<String>,dest:String,auto:Boolean,explicitDestination:Boolean=false,selectionOnly:Boolean=false):Int=synchronized(lock){
         require(account.isNotBlank())
         val items=mutableListOf<MagnetQueueItem>()
         val known=database.hashes(account).toMutableSet()
+        val urlKeys=database.urls(account).map{it.key}.toSet()
         val titles=nameCache(account)
         val index=MagnetIndex.get(app)
         val freshHashes=PreviewStore(app).activeRecords(account).filter{it.freshDownload&&it.submitted&&!it.completedProof}.map{it.hash}.toSet()
         var count=0
         for(link in links){
             val hash=MagnetIdentity.hash(link)
-            if(hash.isBlank()||hash in known)continue
+            if(hash.isBlank()||hash in known||"magnet:"+hash in urlKeys||"bt:"+hash in urlKeys)continue
             known.add(hash)
             val title=MagnetTitlePolicy.choose(hash,titles[hash],link=MagnetIdentity.displayName(link))
             val item=MagnetQueueItem(UUID.randomUUID().toString(),link,hash,title.name,dest,
-                if(auto)MagnetQueueState.QUEUED else MagnetQueueState.MANUAL,titleRank=title.rank,explicitDestination=explicitDestination)
+                if(auto)MagnetQueueState.QUEUED else MagnetQueueState.MANUAL,titleRank=title.rank,explicitDestination=explicitDestination,selectionOnly=selectionOnly,createdAt=System.currentTimeMillis())
             val resolved=if(hash !in freshHashes&&index.hasPreferredCompletedHistory(account,hash))
                 item.asLocalExisting(index.localCompletedName(account,hash))
                 else if(auto&&UserSessionManager.cookie.isBlank())
@@ -211,7 +212,7 @@ class MagnetParseQueue(context:Context){
         active
     }
     companion object{
-        private val lock=Any()
+        private val lock=MagnetQueueDatabase.taskLock
         val changes=MutableStateFlow(0L)
         private fun constraints()=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         /** Fast bounded follow-up; the periodic worker handles longer cloud synchronization delays. */

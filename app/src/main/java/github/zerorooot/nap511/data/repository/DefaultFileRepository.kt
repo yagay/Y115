@@ -153,7 +153,7 @@ class DefaultFileRepository @Inject constructor(
             val cfg=settingsRepository.settingUiStateFlow.value
             check(cfg.isLoaded&&cfg.uid==uid){"账号配置尚未载入"}
             val target=github.zerorooot.nap511.y115.resolveOfflineDestination(context,this,uid,cfg,"BT")
-            submitAndTrackSeed(infoHash,uid,target){offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign,targetCid=target.ifBlank{null})}.also{session.requireValid()}
+            submitAndTrackSeed(infoHash,uid,target,wanted){offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign,targetCid=target.ifBlank{null})}.also{session.requireValid()}
         }
     }
 
@@ -163,7 +163,7 @@ class DefaultFileRepository @Inject constructor(
             require(targetCid!="0"&&github.zerorooot.nap511.y115.DirectoryScope.validId(targetCid)&&infoHash.matches(Regex("[0-9a-fA-F]{40}"))&&wanted.matches(Regex("[0-9]+(,[0-9]+)*"))&&sign.isNotBlank()){"种子参数或目录无效"}
             session.requireValid()
             github.zerorooot.nap511.y115.verifyOfflineFolder(this,uid,targetCid)
-            submitAndTrackSeed(infoHash,uid,targetCid){offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign,targetCid=targetCid)}.also{session.requireValid()}
+            submitAndTrackSeed(infoHash,uid,targetCid,wanted){offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign,targetCid=targetCid)}.also{session.requireValid()}
         }
 
     private fun trackExternal(account:String,link:String,cid:String,receipt:OfflineSubmissionReceipt,seed:Boolean=false){
@@ -173,11 +173,13 @@ class DefaultFileRepository @Inject constructor(
         }.onFailure{UnifiedLog.event("offline","external_tracking_failed",error=it)}
     }
 
-    private suspend fun submitAndTrackSeed(hash:String,account:String,cid:String,submit:suspend()->BaseReturnMessage):BaseReturnMessage{
-        val link="magnet:?xt=urn:btih:$hash"
+    private suspend fun submitAndTrackSeed(hash:String,account:String,cid:String,wanted:String,submit:suspend()->BaseReturnMessage):BaseReturnMessage{
         val session=github.zerorooot.nap511.y115.SessionGuard.capture(account)
+        val queue=OfflineUrlQueue(context)
+        val attempt=queue.beginSeed(account,hash,cid,wanted)
+        OfflineUrlQueue.schedule(context,account)
         val result=try{submit()}catch(e:CancellationException){throw e}
-            catch(e:Exception){if(session.valid())trackExternal(account,link,cid,OfflineSubmissionReceipt(OfflineSubmissionState.UNKNOWN),true);throw e}
+            catch(e:Exception){if(session.valid())queue.finishSeed(account,attempt,OfflineSubmissionReceipt(OfflineSubmissionState.UNKNOWN));throw e}
         session.requireValid()
         val duplicate=result.errno=="10008"||Regex("(?<![0-9])10008(?![0-9])").containsMatchIn(result.errorMsg+" "+result.error+" "+result.message)
         val state=when{
@@ -185,7 +187,8 @@ class DefaultFileRepository @Inject constructor(
             result.state->OfflineSubmissionState.ACCEPTED
             else->OfflineSubmissionState.REJECTED
         }
-        trackExternal(account,link,cid,OfflineSubmissionReceipt(state),true)
+        queue.finishSeed(account,attempt,OfflineSubmissionReceipt(state))
+        OfflineUrlQueue.schedule(context,account)
         return result
     }
 

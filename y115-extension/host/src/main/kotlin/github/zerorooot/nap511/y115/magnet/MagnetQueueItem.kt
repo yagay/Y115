@@ -38,7 +38,8 @@ data class MagnetQueueItem(
     val titleRank:Int=0,val lastRefresh:Long=0,val refreshChecks:Int=0,val progressPercent:Int?=null,
     val actionReason:MagnetActionReason?=null,val completionKnown:Boolean=false,
     val resumeAfterLogin:Boolean=false,val stage:MagnetTaskStage?=null,
-    val retryReason:MagnetRetryReason?=null,val retryCount:Int=0,val nextRetryAt:Long=0,val lastAttemptAt:Long=0,val metadataAttemptAt:Long=0,val explicitDestination:Boolean=false
+    val retryReason:MagnetRetryReason?=null,val retryCount:Int=0,val nextRetryAt:Long=0,val lastAttemptAt:Long=0,val metadataAttemptAt:Long=0,val explicitDestination:Boolean=false,
+    val selectionOnly:Boolean=false,val createdAt:Long=0
 ){
     val pending get()=state==MagnetQueueState.QUEUED||state==MagnetQueueState.RUNNING
     val waitingCloud get()=!completionKnown&&(state==MagnetQueueState.MANAGED||state==MagnetQueueState.CLOUD)&&

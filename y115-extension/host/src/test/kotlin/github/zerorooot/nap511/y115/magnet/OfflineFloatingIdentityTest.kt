@@ -27,4 +27,26 @@ class OfflineFloatingIdentityTest {
         assertFalse(matches(row,OfflineTask(infoHash="a".repeat(40))))
         assertFalse(matches(row,OfflineTask(infoHash=hash,url="https://example.test/file")))
     }
+    @Test fun explicitFileSelectionOverridesAutomaticSubmit(){
+        assertTrue(MagnetRoutePolicy.directCloud(true,true))
+        assertFalse(MagnetRoutePolicy.directCloud(true,true,selectionOnly=true))
+    }
+
+    @Test fun freshAttemptDoesNotBindHistoricalCompletion(){
+        val link="https://example.test/file"
+        val now=1_800_000_000_000L
+        val row=OfflineUrlItem(link,OfflineLink.parse(link)!!.key,"download","1",submittedAt=now,freshAccepted=true)
+        assertFalse(matches(row,OfflineTask(url=link,addTime=now/1000-600,status=2)))
+        assertTrue(matches(row,OfflineTask(url=link,addTime=now/1000,status=2)))
+        assertFalse(matches(row,OfflineTask(url=link,status=2)))
+        assertTrue(matches(row.copy(duplicateReceipt=true),OfflineTask(url=link,addTime=now/1000-600,status=2)))
+    }
+
+    @Test fun receiptHashCannotBeOverriddenBySameLink(){
+        val link="ed2k://|file|example.mp4|123|0123456789abcdef0123456789abcdef|/"
+        val row=OfflineUrlItem(link,OfflineLink.parse(link)!!.key,"download","1",serverHash="receipt")
+        assertFalse(matches(row,OfflineTask(url=link,infoHash="different")))
+        assertTrue(matches(row,OfflineTask(infoHash="receipt")))
+        assertFalse(matches(row,OfflineTask(infoHash="0123456789abcdef0123456789abcdef")))
+    }
 }

@@ -25,7 +25,7 @@ object MagnetRoutePolicy {
     fun mayDeleteReplaced(newHash:String,newCid:String,oldHash:String,oldCid:String,oldSuperseded:Boolean,oldSubmitted:Boolean,confirmed:Boolean):Boolean =
         newHash.isNotBlank()&&newHash.equals(oldHash,true)&&newCid!=oldCid&&newCid!="0"&&oldCid!="0"&&
         DirectoryScope.validId(newCid)&&DirectoryScope.validId(oldCid)&&oldSuperseded&&oldSubmitted&&confirmed
-    fun directCloud(cloudFirst:Boolean,autoConfirm:Boolean)=cloudFirst&&autoConfirm
+    fun directCloud(cloudFirst:Boolean,autoConfirm:Boolean,selectionOnly:Boolean=false)=!selectionOnly&&cloudFirst&&autoConfirm
     // User-selected budget per cloud task category. Zero explicitly skips historical discovery.
     const val DEFAULT_HISTORY_PAGES=3
     const val MAX_HISTORY_PAGES=200

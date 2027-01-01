@@ -8,7 +8,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
 /** Account-local rows; sequence preserves FIFO across edits and migrations. */
-internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOpenHelper(context.applicationContext,"y115_magnet_queue.db",null,3){
+internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOpenHelper(context.applicationContext,"y115_magnet_queue.db",null,4){
     private val prefs=context.applicationContext.getSharedPreferences("y115_magnet_parse_queue",Context.MODE_PRIVATE)
     private val gson=Gson()
     private val migrated=mutableSetOf<String>()
@@ -20,6 +20,7 @@ internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOp
         db.execSQL("CREATE INDEX task_refresh ON tasks(account,refresh,seq)")
         db.execSQL("CREATE INDEX task_retry ON tasks(account,state,retry_at)")
         db.execSQL("CREATE TABLE migrated(account TEXT PRIMARY KEY NOT NULL)")
+        createUrlTables(db)
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
         if(oldVersion<2){
@@ -27,6 +28,51 @@ internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOp
             db.execSQL("CREATE INDEX task_retry ON tasks(account,state,retry_at)")
         }
         if(oldVersion<3)db.execSQL("ALTER TABLE tasks ADD COLUMN metadata_attempt_at INTEGER NOT NULL DEFAULT 0")
+        if(oldVersion<4)createUrlTables(db)
+    }
+    private fun createUrlTables(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE url_tasks(account TEXT NOT NULL,task_key TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(account,task_key))")
+        db.execSQL("CREATE TABLE url_migrated(account TEXT PRIMARY KEY NOT NULL)")
+    }
+    private val urlPrefs=context.applicationContext.getSharedPreferences("y115_offline_url_queue",Context.MODE_PRIVATE)
+    private val urlMigrated=mutableSetOf<String>()
+    private fun urlValues(account:String,row:OfflineUrlItem)=ContentValues().apply{
+        put("account",account);put("task_key",row.key);put("payload",gson.toJson(row))
+    }
+    private fun urlDb(account:String):SQLiteDatabase{
+        val db=writableDatabase
+        if(account.isBlank()||account in urlMigrated)return db
+        db.beginTransaction()
+        try{
+            if(!db.rawQuery("SELECT 1 FROM url_migrated WHERE account=?",arrayOf(account)).use{it.moveToFirst()}){
+                val rows=gson.fromJson<List<OfflineUrlItem>>(urlPrefs.getString(account,"[]"),object:TypeToken<List<OfflineUrlItem>>(){}.type)?:error("无法读取旧离线任务")
+                rows.forEach{db.insertOrThrow("url_tasks",null,urlValues(account,it))}
+                db.insertOrThrow("url_migrated",null,ContentValues().apply{put("account",account)})
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        urlMigrated.add(account)
+        // Retain legacy data as a migration backup; never import it a second time.
+        return db
+    }
+    fun urls(account:String):List<OfflineUrlItem>{
+        if(account.isBlank())return emptyList()
+        return urlDb(account).rawQuery("SELECT payload FROM url_tasks WHERE account=? ORDER BY rowid",arrayOf(account)).use{cursor->
+            buildList{while(cursor.moveToNext())add(gson.fromJson(cursor.getString(0),OfflineUrlItem::class.java))}
+        }
+    }
+    fun saveUrls(account:String,previous:List<OfflineUrlItem>,rows:List<OfflineUrlItem>){
+        val db=urlDb(account)
+        val old=previous.associateBy{it.key}
+        val next=rows.associateBy{it.key}
+        db.beginTransaction()
+        try{
+            (old.keys-next.keys).forEach{db.delete("url_tasks","account=? AND task_key=?",arrayOf(account,it))}
+            rows.filter{old[it.key]!=it}.forEach{row->
+                check(db.insertWithOnConflict("url_tasks",null,urlValues(account,row),SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
     private fun values(account:String,item:MagnetQueueItem)=ContentValues().apply{
         put("account",account);put("id",item.id);put("hash",item.hash);put("state",item.state.name)
@@ -52,10 +98,10 @@ internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOp
         prefs.edit().remove("queue_"+account).apply()
         return db
     }
-    fun read(account:String,where:String="1",args:List<String> = emptyList(),limit:Int?=null,offset:Int=0):List<MagnetQueueItem>{
+    fun read(account:String,where:String="1",args:List<String> = emptyList(),limit:Int?=null,offset:Int=0,newest:Boolean=false):List<MagnetQueueItem>{
         if(account.isBlank())return emptyList()
         val paging=limit?.let{" LIMIT ${it.coerceAtLeast(0)} OFFSET ${offset.coerceAtLeast(0)}"}.orEmpty()
-        return db(account).rawQuery("SELECT payload FROM tasks WHERE account=? AND ($where) ORDER BY seq ASC$paging",(listOf(account)+args).toTypedArray()).use{cursor->
+        return db(account).rawQuery("SELECT payload FROM tasks WHERE account=? AND ($where) ORDER BY seq ${if(newest)"DESC" else "ASC"}$paging",(listOf(account)+args).toTypedArray()).use{cursor->
             buildList{while(cursor.moveToNext())add(gson.fromJson(cursor.getString(0),MagnetQueueItem::class.java))}
         }
     }
@@ -117,6 +163,7 @@ internal class MagnetQueueDatabase private constructor(context:Context):SQLiteOp
     fun delete(account:String,where:String,args:List<String> = emptyList()):Int=
         db(account).delete("tasks","account=? AND ($where)",(listOf(account)+args).toTypedArray())
     companion object{
+        val taskLock=Any()
         @Volatile private var instance:MagnetQueueDatabase?=null
         fun get(context:Context)=instance?:synchronized(this){instance?:MagnetQueueDatabase(context).also{instance=it}}
     }
