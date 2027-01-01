@@ -599,7 +599,7 @@ class MagnetActivity : ComponentActivity() {
         val scope=rememberCoroutineScope()
         val torrentPicker=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null)startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.ui.activity.TorrentTaskActivity::class.java)
-                .setAction(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply{if(draftCid.isNotBlank())putExtra("targetCid",draftCid)})
+                .setAction(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply{if(draftCid.isNotBlank()){putExtra("targetCid",draftCid);putExtra("targetPath",draftPath)}})
         }
         AlertDialog(onDismissRequest={if(!submitting)clearDraft()},title={Text("新建离线任务")},text={
             Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -1151,7 +1151,8 @@ class MagnetActivity : ComponentActivity() {
         check(hash.isNotBlank() && wanted.matches(Regex("[0-9]+(,[0-9]+)*"))) { "账号或选择无效" }
         val sign=repo.getOfflineSign().sign
         session.requireValid()
-        val target=resolveOfflineDestination(applicationContext,repo,account,settings.settingUiStateFlow.first{it.isLoaded},"BT",intent.getStringExtra("cid"),bean.torrentName,bean.fileSize)
+        val explicit=parseQueue.find(account,selectedQueueId)?.takeIf{it.explicitDestination}?.dest?:intent.getStringExtra("cid")
+        val target=resolveOfflineDestination(applicationContext,repo,account,settings.settingUiStateFlow.first{it.isLoaded},"BT",explicit,bean.torrentName,bean.fileSize)
         check(settings.settingUiStateFlow.first{it.isLoaded}.effectiveLtxOnly==ltxOnly){"LTX 过滤设置已变更，请重新解析"}
         val result=if(target.isBlank())repo.addOfflineTorrentTask(hash,wanted,path,account,sign) else repo.addManagedOfflineTorrentTask(hash,wanted,path,account,sign,target)
         session.requireValid()

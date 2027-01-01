@@ -198,7 +198,7 @@ class OfflineUrlWorker @AssistedInject constructor(
                         else->OfflineUrlState.VERIFY
                     }
                     val next=row.copy(state=status,title=task.name.ifBlank{row.title},
-                        detail=if(row.cid.isNotBlank()&&task.wpPathId.isNotBlank()&&task.wpPathId!=row.cid)"已关联已有任务（原目录保留）" else "已关联云端任务",
+                        detail=if(row.cid.isNotBlank()&&task.wpPathId.isNotBlank()&&task.wpPathId!=row.cid)"云端实际目录与指定目录不同（保留原目录）" else "已关联云端任务",
                         serverHash=task.infoHash.ifBlank{row.serverHash.orEmpty()},
                         classificationPending=status==OfflineUrlState.COMPLETED&&!row.explicitDestination&&row.freshAccepted&&row.submittedAt>0&&task.addTime>0&&
                             (if(task.addTime<100_000_000_000L)task.addTime*1000 else task.addTime)>=row.submittedAt-120_000&&task.wpPathId==row.cid&&

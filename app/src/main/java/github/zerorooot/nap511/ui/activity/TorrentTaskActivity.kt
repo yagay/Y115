@@ -24,6 +24,7 @@ import github.zerorooot.nap511.y115.CloudDirectoryManager
 import github.zerorooot.nap511.y115.CloudFolder
 import github.zerorooot.nap511.y115.PreviewStore
 import github.zerorooot.nap511.y115.cloudLayout
+import github.zerorooot.nap511.y115.offlineDirectory
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import java.io.File
@@ -50,12 +51,16 @@ class TorrentTaskActivity : ComponentActivity() {
         github.zerorooot.nap511.y115.PreviewUse.screenOpened()
         if (intent.action != Intent.ACTION_VIEW || source == null) { finish(); return }
         setContent { github.zerorooot.nap511.y115.Y115Theme(settingsRepository) {
+            val cfg by settingsRepository.settingUiStateFlow.collectAsState()
             androidx.compose.ui.window.Dialog(onDismissRequest = { finish() },
                 properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
                 Surface(Modifier.fillMaxWidth(0.92f), shape = MaterialTheme.shapes.extraLarge) {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("BT 种子解析", style = MaterialTheme.typography.titleLarge)
                         Text(status)
+                        Text("下载目录："+(intent.getStringExtra("targetPath")?.takeIf{it.isNotBlank()}
+                            ?:if(intent.hasExtra("targetCid"))"已指定目录，提交时核验" else cfg.offlineDirectory().label("BT")),
+                            style=MaterialTheme.typography.bodySmall)
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (!busy && torrent == null && !uploaded) Button(onClick = { source?.let(::parse) }) { Text("上传并解析") }
                         if (!busy && torrent == null && uploadedHash.isNotBlank()) TextButton(onClick = { retryParse() }) { Text("重新读取文件清单") }
