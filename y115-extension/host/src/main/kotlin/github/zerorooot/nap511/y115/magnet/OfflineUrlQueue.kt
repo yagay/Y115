@@ -171,6 +171,7 @@ class OfflineUrlWorker @AssistedInject constructor(
                     // linking the child's stable file ID. Never infer old folder contents.
                     if(next.classificationPending&&OfflineLink.parse(row.link)?.protocol==OfflineProtocol.ED2K&&task.fileId!=task.wpPathId){
                         try{
+                            val evidenceEpoch=Ed2kHistory.epoch()
                             val page=repo.getFiles(task.fileId,limit=2,fcMix=1)
                             session.requireValid()
                             val file=page.fileBeanList.singleOrNull()
@@ -180,6 +181,7 @@ class OfflineUrlWorker @AssistedInject constructor(
                                 DirectoryScope.fileBelongs(task.fileId,file.parentId,file.categoryId)&&
                                 parsed!=null&&parsed.name==file.name&&parsed.size==file.size.toLongOrNull()){
                                 Ed2kHistory.get(applicationContext).remember(account,row.link,file.fileId,task.fileId)
+                                Ed2kHistory.observeExisting(applicationContext,account,task.fileId,page,evidenceEpoch)
                             }
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){UnifiedLog.event("offline","ed2k_child_verify_deferred",error=e)}

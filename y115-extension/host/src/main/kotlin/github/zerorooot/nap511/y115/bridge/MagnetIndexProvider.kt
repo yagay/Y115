@@ -50,10 +50,21 @@ class MagnetIndexProvider:ContentProvider(){
     }
     override fun getType(uri:Uri)="vnd.android.cursor.dir/vnd.y115.magnet"
     override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
-        require(uri.scheme=="content"&&uri.authority==MagnetIndex.URI.authority&&uri.path in setOf("/snapshot","/popup","/javdb-match","/ltx-snapshot"))
+        require(uri.scheme=="content"&&uri.authority==MagnetIndex.URI.authority&&uri.path in setOf("/snapshot","/popup","/javdb-match","/ltx-snapshot","/ed2k-snapshot","/ed2k-match","/javdb-ed2k-match"))
         val ctx=checkNotNull(context)
         val caller=callingPackage
         val packages=ctx.packageManager.getPackagesForUid(Binder.getCallingUid()).orEmpty()
+        if(uri.path in setOf("/ed2k-snapshot","/ed2k-match","/javdb-ed2k-match")){
+            val plugin=uri.path=="/javdb-ed2k-match"
+            if(!Ed2kHistoryPolicy.authorized(caller,packages.toList(),plugin))
+                throw SecurityException("Unauthorized ED2K caller")
+            val keys=if(uri.path=="/ed2k-snapshot")null else {
+                val values=selectionArgs.orEmpty()
+                require(values.size<=256&&values.all{it.length<=4096})
+                values.map{Ed2kHistoryPolicy.key(it)?:throw IllegalArgumentException("Invalid ED2K identity")}.distinct()
+            }
+            return ed2kSnapshot(uri,plugin,keys)
+        }
         if (uri.path == "/javdb-match") {
             // The installed companion relays authenticated requests; never grant the host app the snapshot.
             if (caller != "com.yagay.javdb115" || caller !in packages)
@@ -99,6 +110,41 @@ class MagnetIndexProvider:ContentProvider(){
             cursor.setNotificationUri(ctx.contentResolver,MagnetIndex.URI)
             return cursor
         }finally{Binder.restoreCallingIdentity(identity)}
+    }
+    /** Versioned, read-only ED2K contract. Never performs a cloud request or exposes resource IDs. */
+    private fun ed2kSnapshot(uri:Uri,plugin:Boolean,keys:List<String>?):Cursor{
+        val ctx=checkNotNull(context)
+        val cursor=MatrixCursor(arrayOf("identity","hash","size","status","verified_at","confirmed_at","has_binding","version"))
+        val identity=Binder.clearCallingIdentity()
+        try{
+            val index=Ed2kHistory.get(ctx)
+            fun allowed()=if(plugin)index.bridgeEnabled() else index.enabled()
+            fun header(status:String,version:String=""){cursor.addRow(arrayOf<Any>("","",0L,status,0L,0L,0,version))}
+            if(!allowed()){header("disabled");return cursor}
+            val ready=runBlocking{withTimeoutOrNull(4000){AccountRuntime.awaitReady()}}==true
+            val account=UserSessionManager.uid
+            if(!ready||account.isBlank()||UserSessionManager.cookie.isBlank()){header("unavailable");return cursor}
+            val session=SessionGuard.capture(account)
+            index.restoreQueue(account,OfflineUrlQueue(ctx).items(account))
+            val history=uri.getQueryParameter("history")=="1"
+            val rows=index.indexRows(account,keys).filter{history||it.verifiedAt>0}
+            val token=MagnetIndex.token(AccountRuntime.namespace,rows.map{
+                MagnetIndex.Status(it.identity,(if(it.verifiedAt>0)"verified" else "downloaded")+":"+it.bound,it.verifiedAt.takeIf{v->v>0}?:it.confirmedAt)
+            })
+            session.requireValid()
+            if(!allowed()){header("disabled");return cursor}
+            val unchanged=keys==null&&uri.getQueryParameter("version")==token
+            header(if(unchanged)"unchanged" else "ready",token)
+            if(!unchanged)rows.forEach{row->
+                val parts=row.identity.split(':')
+                cursor.addRow(arrayOf<Any>(row.identity,parts[1],parts[2].toLong(),if(row.verifiedAt>0)"verified" else "downloaded",
+                    row.verifiedAt,row.confirmedAt,if(row.bound)1 else 0,token))
+            }
+            cursor.setExtras(Bundle().apply{putInt("protocol_version",1);putBoolean("history_supported",true)})
+            cursor.setNotificationUri(ctx.contentResolver,Ed2kHistory.URI)
+            return cursor
+        }catch(e:Exception){cursor.close();throw e}
+        finally{Binder.restoreCallingIdentity(identity)}
     }
     /** Only the authorized project companion receives positive hashes, never actual filenames. */
     private fun ltxSnapshot():Cursor {

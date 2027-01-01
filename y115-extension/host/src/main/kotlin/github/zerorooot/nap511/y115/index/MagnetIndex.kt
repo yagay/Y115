@@ -322,6 +322,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
     fun setHistorySyncPage(account:String,type:String,page:Int){
         check(app.getSharedPreferences(PREFS,0).edit().putInt("cloud_sync_page_${account}_$type",page).commit()){"历史同步进度保存失败"}
     }
+    fun ed2kCloudHistoryRowCount(account:String):Int=Ed2kHistory.get(app).counts(account).cloudRows
     fun cloudHistoryRowCount(account:String):Int=readableDatabase.rawQuery("SELECT COUNT(*) FROM cloud_history WHERE account=?",arrayOf(account)).use{if(it.moveToFirst())it.getInt(0)else 0}
     fun historySyncSummary(account:String):String=app.getSharedPreferences(PREFS,0).getString("cloud_sync_summary_$account","").orEmpty()
     fun saveHistorySyncSummary(account:String,summary:String){app.getSharedPreferences(PREFS,0).edit().putString("cloud_sync_summary_$account",summary).apply()}
@@ -521,7 +522,10 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
                 }
             }.onFailure{UnifiedLog.event("magnet_index","completion_history_failed",error=it)}
         }
-        fun sessionChanged(){appContext?.let{runCatching{it.contentResolver.notifyChange(URI,null)}}}
+        fun sessionChanged(){appContext?.let{runCatching{it.contentResolver.notifyChange(URI,null)};Ed2kHistory.notify(it)}}
+        fun observeEd2k(account:String,cid:String,page:github.zerorooot.nap511.data.model.FilesBean,expectedEpoch:Long){
+            appContext?.let{Ed2kHistory.observeExisting(it,account,cid,page,expectedEpoch)}
+        }
         fun get(context:Context):MagnetIndex=instance?:synchronized(this){instance?:MagnetIndex(context.applicationContext).also{instance=it}}
         fun invalidateArchiveNames(account:String,folder:String?=null){
             LtxDestinationNames.invalidate(account,folder)
@@ -530,6 +534,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             runCatching{get(app).invalidateLtxNames(account,folder)}.onFailure{UnifiedLog.event("magnet_index","ltx_name_invalidate_failed",error=it)}
         }
         fun relocateRemote(account:String,ids:Collection<String>,destination:String){
+            appContext?.let{Ed2kHistory.invalidateExisting(it,account,ids)}
             LtxDestinationNames.onMove(account,ids,destination)
             val app=appContext?:return
             if(!app.getDatabasePath("y115_magnet_index.db").exists())return
@@ -540,6 +545,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
             }
         }
         fun invalidateRemote(account:String,ids:Collection<String>){
+            appContext?.let{Ed2kHistory.invalidateExisting(it,account,ids)}
             LtxDestinationNames.invalidate(account)
             val app=appContext?:return
             if(!app.getDatabasePath("y115_magnet_index.db").exists())return

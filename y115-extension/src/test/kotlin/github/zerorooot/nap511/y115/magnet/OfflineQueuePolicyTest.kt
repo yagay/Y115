@@ -19,12 +19,23 @@ class OfflineQueuePolicyTest {
         val hash="a".repeat(32)
         val first=Ed2kHistoryPolicy.identity("ed2k://|file|same|100|$hash|/")!!
         assertNotEquals(first.key,Ed2kHistoryPolicy.identity("ed2k://|file|same|101|$hash|/")!!.key)
+        assertEquals(first.key,Ed2kHistoryPolicy.key("ED2K:"+hash.uppercase()+":100"))
+        assertEquals(first.key,Ed2kHistoryPolicy.key(first.original))
+        assertNull(Ed2kHistoryPolicy.key(hash))
+        assertNull(Ed2kHistoryPolicy.key("ed2k:$hash:-1"))
         assertNull(Ed2kHistoryPolicy.identity(a))
         assertNull(Ed2kHistoryPolicy.identity("https://example.org/same"))
         assertTrue(Ed2kHistoryPolicy.canBind("123","456"))
         assertFalse(Ed2kHistoryPolicy.canBind("456","456"))
         assertFalse(Ed2kHistoryPolicy.canBind("0","456"))
         assertFalse(Ed2kHistoryPolicy.canBind("","456"))
+    }
+    @Test fun ed2kBridgeRequiresExpectedPackageAndUid(){
+        assertTrue(Ed2kHistoryPolicy.authorized("com.yagay.yjavdb",listOf("com.yagay.yjavdb"),false))
+        assertFalse(Ed2kHistoryPolicy.authorized("com.yagay.yjavdb",listOf("other"),false))
+        assertFalse(Ed2kHistoryPolicy.authorized("com.yagay.yjavdb",listOf("com.yagay.yjavdb"),true))
+        assertTrue(Ed2kHistoryPolicy.authorized("com.yagay.javdb115",listOf("com.yagay.javdb115"),true))
+        assertFalse(Ed2kHistoryPolicy.authorized(null,emptyList(),false))
     }
     @Test fun urlQueryAndMagnetMetadataArePreserved(){
         val url="https://example.org/a;b?x=1&dn=a%2Bb&token=xyz"

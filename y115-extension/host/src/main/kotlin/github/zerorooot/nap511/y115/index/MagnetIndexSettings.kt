@@ -37,6 +37,11 @@ fun MagnetIndexSettings(){
     var cloudNote by remember{mutableStateOf("")}
 
     var javDbBridge by remember { mutableStateOf(index.javDbBridgeEnabled()) }
+    val ed2k=remember(context){Ed2kHistory.get(context)}
+    var ed2kEnabled by remember{mutableStateOf(ed2k.enabled())}
+    var ed2kBridge by remember{mutableStateOf(ed2k.bridgeEnabled())}
+    val ed2kVersion by Ed2kHistory.changes.collectAsState()
+    var ed2kCounts by remember{mutableStateOf(Ed2kHistory.Counts(0,0,0,0))}
     var count by remember{mutableIntStateOf(0)}
     var historyCount by remember{mutableIntStateOf(0)}
     var note by remember{mutableStateOf("")}
@@ -44,6 +49,12 @@ fun MagnetIndexSettings(){
     var last by remember{mutableStateOf<MagnetIndex.RebuildOutcome?>(null)}
     val scope=rememberCoroutineScope()
     val account=UserSessionManager.uid
+    LaunchedEffect(account,ed2kVersion){
+        ed2kCounts=withContext(Dispatchers.IO){
+            ed2k.restoreQueue(account,OfflineUrlQueue(context).items(account))
+            ed2k.counts(account)
+        }
+    }
     val cleanupConfirmation=remember(account){CleanupConfirmation()}
     cleanupConfirmation.Dialog()
     var scopePaused by remember(account){mutableStateOf(historyPrefs.getBoolean("scope_paused_"+account,false))}
@@ -173,7 +184,10 @@ fun MagnetIndexSettings(){
         }
         HorizontalDivider()
         Text("云下载历史数据库",style=MaterialTheme.typography.titleMedium)
-        Text("本地永久保存 · $cloudCount 个不同 Hash · $cloudRows 条任务快照 · LTX 索引 $cloudLtxCount 条")
+        Text("磁力：$cloudCount 个不同 Hash · $cloudRows 条任务快照 · LTX 索引 $cloudLtxCount 条")
+        Text("电驴：${ed2kCounts.cloudLinks} 个不同链接 · ${ed2kCounts.cloudRows} 条云任务快照")
+        Text("电驴已完成永久历史：${ed2kCounts.history} 条",style=MaterialTheme.typography.bodySmall)
+        Text("两种协议独立保存，完整同步及增量同步同时读取两种协议。",style=MaterialTheme.typography.bodySmall)
         if(cloudSummary.isNotBlank())Text(cloudSummary,style=MaterialTheme.typography.bodySmall)
         Text(if(cloudTime==0L)"尚未手动同步" else "上次同步："+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(cloudTime)),style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
@@ -196,7 +210,7 @@ fun MagnetIndexSettings(){
         if(cloudBusy)LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
         if(cloudNote.isNotBlank())Text(cloudNote,style=MaterialTheme.typography.bodySmall)
         HorizontalDivider()
-        Text("115 磁力索引联动",style=MaterialTheme.typography.titleMedium)
+        Text("115 磁力 / 电驴索引联动",style=MaterialTheme.typography.titleMedium)
         val savedRoots=historyPrefs.getString("scope_"+account,"").orEmpty().split(",").filter{DirectoryScope.validId(it)&&it!="0"}.distinct()
         Text("同步根目录（${savedRoots.size}）",style=MaterialTheme.typography.titleSmall)
         if(savedRoots.isEmpty())Text("尚未选择文件夹",style=MaterialTheme.typography.bodySmall)
@@ -316,7 +330,7 @@ fun MagnetIndexSettings(){
         }){Text("重置扫描断点")}
         Text("未配置根目录时，仅同步历史，不扫描任何网盘目录。",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("允许 YProjectJAV / YJavDB 读取资源及已完成下载历史的 Hash",Modifier.weight(1f))
+            Text("允许 YProjectJAV / YJavDB 读取磁力资源及已完成下载历史的 Hash",Modifier.weight(1f))
             Switch(checked=enabled,onCheckedChange={value->
                 enabled=value;index.setEnabled(value)
                 scope.launch{
@@ -331,6 +345,22 @@ fun MagnetIndexSettings(){
                 index.setJavDbBridgeEnabled(it)
             })
         }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("允许 YProjectJAV / YJavDB 读取电驴资源及已完成下载历史",Modifier.weight(1f))
+            Switch(ed2kEnabled,{ed2kEnabled=it;ed2k.setEnabled(it)})
+        }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Text("允许 JavDB115 插件查询已核实电驴及下载历史",Modifier.weight(1f))
+            Switch(ed2kBridge,{ed2kBridge=it;ed2k.setBridgeEnabled(it)})
+        }
+        Text("电驴采用独立 Hash + 文件大小身份；只对准确绑定且近期核实的文件标记当前可用，历史已下载永久保留。关闭授权不会删除记录。",style=MaterialTheme.typography.bodySmall)
+        Text("当前已核实：${ed2kCounts.verified} 条电驴",style=MaterialTheme.typography.titleSmall)
+        Text("永久历史索引：${ed2kCounts.history} 条电驴",style=MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            TextButton(enabled=!cloudBusy&&account.isNotBlank(),onClick={startCloudSync(false)}){Text("同步最新电驴历史")}
+            TextButton(enabled=!cloudBusy&&account.isNotBlank(),onClick={startCloudSync(true)}){Text("恢复电驴历史")}
+        }
+        Text("电驴与磁力共用云端历史分页，并分别保存；无需重复扫描。",style=MaterialTheme.typography.bodySmall)
         Text("永久历史标记不需要目录扫描。默认后台只读取一页完成任务；实时索引24小时过期。",style=MaterialTheme.typography.bodySmall)
         Text("遇405/429/503暂停，保留已保存的同步断点。",style=MaterialTheme.typography.bodySmall)
         Text("当前已核实："+(if(running&&taskProgress!=null&&taskProgress.stage.isNotBlank())taskProgress.verified else count)+" 条磁力",

@@ -115,8 +115,9 @@ class DefaultFileRepository @Inject constructor(
         session.requireValid()
         if(result.state)withContext(Dispatchers.IO){
             session.requireValid()
-            val ed2k=result.tasks.filter{it.status==2&&it.url.startsWith("ed2k:",true)}
-            if(ed2k.isNotEmpty())github.zerorooot.nap511.y115.MagnetIndex.cacheCloudTasks(uid,OfflineTaskType.CompletedList,ed2k)
+            val ed2k=result.tasks.filter{it.url.startsWith("ed2k:",true)}
+            for((type,tasks) in ed2k.groupBy{when(it.status){2->OfflineTaskType.CompletedList;3->OfflineTaskType.FailedList;else->OfflineTaskType.DownloadingList}})
+                github.zerorooot.nap511.y115.MagnetIndex.cacheCloudTasks(uid,type,tasks)
         }
         return result
     }
@@ -266,8 +267,11 @@ class DefaultFileRepository @Inject constructor(
         offset: Int,
         fcMix: Int,
     ): FilesBean {
-        return github.zerorooot.nap511.y115.DirectoryRequestGuard.read(listOf(UserSessionManager.uid,
-            github.zerorooot.nap511.y115.AccountRuntime.namespace,UserSessionManager.revision.value,cid,showDir,aid,asc,naturalSort,order,limit,format,offset,fcMix)) { fileApi.getFiles(
+        val account=UserSessionManager.uid
+        val revision=UserSessionManager.revision.value
+        val epoch=github.zerorooot.nap511.y115.Ed2kHistory.epoch()
+        val result=github.zerorooot.nap511.y115.DirectoryRequestGuard.read(listOf(account,
+            github.zerorooot.nap511.y115.AccountRuntime.namespace,revision,cid,showDir,aid,asc,naturalSort,order,limit,format,offset,fcMix)) { fileApi.getFiles(
             cid,
             showDir,
             aid,
@@ -279,6 +283,11 @@ class DefaultFileRepository @Inject constructor(
             offset,
             fcMix
         ) }
+        if(result.isSuccess&&account.isNotBlank())withContext(Dispatchers.IO){
+            if(UserSessionManager.uid==account&&UserSessionManager.revision.value==revision&&!github.zerorooot.nap511.y115.AccountRuntime.switching.get())
+                github.zerorooot.nap511.y115.MagnetIndex.observeEd2k(account,cid,result,epoch)
+        }
+        return result
     }
 
     override suspend fun remainingSpace(countSpaceNum: Int): JsonObject {

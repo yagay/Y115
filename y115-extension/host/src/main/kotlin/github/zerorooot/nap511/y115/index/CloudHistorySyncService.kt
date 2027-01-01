@@ -123,7 +123,7 @@ internal class CloudHistorySyncService(private val repo:FileRepository,private v
         if(full){
             types.forEach{if(index.historySyncPage(account,it.name)==0)index.setHistorySyncPage(account,it.name,1)}
             val local=index.cloudHistoryCount(account)
-            val summary="云端报告总数：${expected?:"未知"} · 本地不同磁力：$local · 任务快照：${index.cloudHistoryRowCount(account)}；"+details.joinToString("；")+
+            val summary="云端报告总数：${expected?:"未知"} · 本地不同磁力：$local · 磁力任务快照：${index.cloudHistoryRowCount(account)} · 电驴任务快照：${index.ed2kCloudHistoryRowCount(account)}；"+details.joinToString("；")+
                 if(modernComplete)"。新版列表已遍历结束，历史可能仍随云端变化。" else "。未确认完整覆盖，不能以旧接口返回数作为全部历史。"
             index.saveHistorySyncSummary(account,summary)
             if(!modernComplete)error(if(modernFailure)"新版接口不可用，旧接口补充已保存" else "云历史覆盖不完整，已保存记录")
