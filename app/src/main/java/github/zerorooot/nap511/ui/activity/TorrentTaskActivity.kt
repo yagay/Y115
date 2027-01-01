@@ -67,7 +67,7 @@ class TorrentTaskActivity : ComponentActivity() {
                 CreateSelectTorrentFileDialog(bean) { hash, path, wanted ->
                     torrent = null
                     if (wanted.isBlank()) { status = "已取消；已上传种子保留在网盘" }
-                    else submit(hash, path, wanted)
+                    else submit(hash, path, wanted,bean)
                 }
             }
         } }
@@ -148,14 +148,15 @@ class TorrentTaskActivity : ComponentActivity() {
         status = "请选择需要离线的文件"
     }
 
-    private fun submit(hash: String, path: String, wanted: String) = runTask {
+    private fun submit(hash: String, path: String, wanted: String,bean:TorrentFileBean) = runTask {
         check(account.isNotBlank() && UserSessionManager.uid == account) { "账号已切换" }
         check(hash.isNotBlank() && wanted.isNotBlank())
         val cfg=settingsRepository.settingUiStateFlow.first{it.isLoaded}
-        val target=CloudDirectoryManager(fileRepository,PreviewStore(this@TorrentTaskActivity)).manual(account,cfg.cloudLayout(),intent.getStringExtra("targetCid"))
-        val result = fileRepository.addManagedOfflineTorrentTask(hash,wanted,path,account,fileRepository.getOfflineSign().sign,target)
+        val target=github.zerorooot.nap511.y115.resolveOfflineDestination(applicationContext,fileRepository,account,cfg,"BT",intent.getStringExtra("targetCid"),bean.torrentName,bean.fileSize)
+        val sign=fileRepository.getOfflineSign().sign
+        val result = if(target.isBlank())fileRepository.addOfflineTorrentTask(hash,wanted,path,account,sign) else fileRepository.addManagedOfflineTorrentTask(hash,wanted,path,account,sign,target)
         check(result.state) { result.errorMsg.ifBlank { result.message } }
         uploadedHash = ""
-        status = "已向专属手动保存目录提交所选文件，请在离线任务确认实际保存位置"
+        status = "已提交所选文件，请在离线任务核实实际保存位置"
     }
 }

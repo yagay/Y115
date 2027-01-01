@@ -13,6 +13,7 @@ class ConfigKeyUtil {
          * aria2秘钥
          */
         const val ARIA2_TOKEN = "aria2Token"
+        const val ARIA2_DOWNLOAD_DIR = "aria2DownloadDir"
 
         /**
          * aria2 url地址

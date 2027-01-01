@@ -96,10 +96,15 @@ class FileViewModel @Inject constructor(
 
     fun setDefaultOfflinePath(name: String, cid: String, path: String) {
         viewModelScope.launch {
-            settingsRepository.saveData(ConfigKeyUtil.DEFAULT_OFFLINE_CID, cid)
-            settingsRepository.saveData(ConfigKeyUtil.DEFAULT_OFFLINE_PATH, path)
+            try{
+                val cfg=settingsRepository.settingUiStateFlow.value
+                val folder=github.zerorooot.nap511.y115.verifyOfflineFolder(fileRepository,cfg.uid,cid)
+                github.zerorooot.nap511.y115.saveOfflineDirectory(getApplication<Application>(),cfg.uid,
+                    github.zerorooot.nap511.y115.parseOfflineDirectory(cfg.offlineDirectoryJson,cfg.defaultOfflineCid,cfg.defaultOfflinePath).copy(global=folder))
+                toastProvider.showToast("设置默认离线位置为: $name")
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){toastProvider.showToast("无法核实或保存目录")}
         }
-        toastProvider.showToast("设置默认离线位置为: $name")
     }
 
     fun setDefaultOfflinePath(fileBean: FileBean) {

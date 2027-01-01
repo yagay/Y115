@@ -338,11 +338,11 @@ class MagnetParseWorker @AssistedInject constructor(
         }
         suspend fun submit():MagnetQueueItem{
             queue.update(account,item.copy(state=MagnetQueueState.RUNNING,stage=MagnetTaskStage.SUBMITTING,detail="提交云下载"))
-            return when(val result=service.prepareAutomatic(account,item.link,item.dest,maxPages=if(MaintenanceReads.minimal(account))cfg.magnetHistoryPages.coerceAtMost(1)else cfg.magnetHistoryPages,
+            return when(val result=service.prepareAutomatic(account,item.link,item.dest,explicitDestination=item.explicitDestination,classificationRules=if(cfg.offlineClassificationEnabled)offlineRules(cfg.offlineRulesJson) else emptyList(),maxPages=if(MaintenanceReads.minimal(account))cfg.magnetHistoryPages.coerceAtMost(1)else cfg.magnetHistoryPages,
                 onProgress={page,total->queue.update(account,item.copy(state=MagnetQueueState.RUNNING,stage=MagnetTaskStage.HISTORY,detail="检查历史任务 "+page+"/"+total.coerceAtLeast(page)))},
                 beforeMutation={
                     val now=settings.settingUiStateFlow.first{it.isLoaded}
-                    check(now.uid==account&&now.magnetAutoConfirm&&now.magnetCloudFirst&&now.cloudLayout()==cfg.cloudLayout()&&now.magnetHistoryPages==cfg.magnetHistoryPages&&now.effectiveLtxOnly==cfg.effectiveLtxOnly){"自动下载设置已改变"}
+                    check(now.uid==account&&now.magnetAutoConfirm&&now.magnetCloudFirst&&now.cloudLayout()==cfg.cloudLayout()&&now.magnetHistoryPages==cfg.magnetHistoryPages&&now.effectiveLtxOnly==cfg.effectiveLtxOnly&&now.offlineRulesJson==cfg.offlineRulesJson&&now.offlineClassificationEnabled==cfg.offlineClassificationEnabled){"自动下载设置已改变"}
                     AccountLoginGate.verify(auth,account)
                     SessionGuard.capture(account).requireValid()
                 })){

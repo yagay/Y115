@@ -85,7 +85,8 @@ import javax.inject.Singleton
 class DefaultFileRepository @Inject constructor(
     private val fileApi: FileApi,
     private val offlineApi: OfflineApi,
-    @ApplicationContext private val context:Context
+    @ApplicationContext private val context:Context,
+    private val settingsRepository:SettingsRepository
 ) : FileRepository {
 
     private val offlineSubmissionMutex = Mutex()
@@ -149,7 +150,10 @@ class DefaultFileRepository @Inject constructor(
             if(!infoHash.matches(Regex("[0-9a-fA-F]{40}")) || !wanted.matches(Regex("[0-9]+(,[0-9]+)*")) || sign.isBlank())
                 return@withLock BaseReturnMessage(errorMsg="种子标识或文件索引无效")
             session.requireValid()
-            submitAndTrackSeed(infoHash,uid,"0"){offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign)}.also{session.requireValid()}
+            val cfg=settingsRepository.settingUiStateFlow.value
+            check(cfg.isLoaded&&cfg.uid==uid){"账号配置尚未载入"}
+            val target=github.zerorooot.nap511.y115.resolveOfflineDestination(context,this,uid,cfg,"BT")
+            submitAndTrackSeed(infoHash,uid,target){offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign,targetCid=target.ifBlank{null})}.also{session.requireValid()}
         }
     }
 
@@ -158,6 +162,7 @@ class DefaultFileRepository @Inject constructor(
             val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
             require(targetCid!="0"&&github.zerorooot.nap511.y115.DirectoryScope.validId(targetCid)&&infoHash.matches(Regex("[0-9a-fA-F]{40}"))&&wanted.matches(Regex("[0-9]+(,[0-9]+)*"))&&sign.isNotBlank()){"种子参数或目录无效"}
             session.requireValid()
+            github.zerorooot.nap511.y115.verifyOfflineFolder(this,uid,targetCid)
             submitAndTrackSeed(infoHash,uid,targetCid){offlineApi.addTorrentTask(infoHash,wanted,savePath,uid,sign,targetCid=targetCid)}.also{session.requireValid()}
         }
 
@@ -201,13 +206,14 @@ class DefaultFileRepository @Inject constructor(
     override suspend fun submitTrackedOfflineUrl(link:String,cid:String):OfflineSubmissionReceipt = offlineSubmissionMutex.withLock {
         val parsed=github.zerorooot.nap511.y115.OfflineLink.parse(link)
             ?:return@withLock OfflineSubmissionReceipt(OfflineSubmissionState.REJECTED,message="离线链接无效")
-        if(!cid.matches(Regex("[0-9]{1,32}")))return@withLock OfflineSubmissionReceipt(OfflineSubmissionState.REJECTED,message="目标目录无效")
+        if(cid.isNotBlank()&&!cid.matches(Regex("[0-9]{1,32}")))return@withLock OfflineSubmissionReceipt(OfflineSubmissionState.REJECTED,message="目标目录无效")
         val uid=UserSessionManager.uid
         val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
         val auth=getOfflineSign()
         if(auth.sign.isBlank())return@withLock OfflineSubmissionReceipt(OfflineSubmissionState.REJECTED,message="无法获取离线授权")
-        val body=hashMapOf("savepath" to "", "wp_path_id" to cid,"uid" to uid,"sign" to auth.sign,
+        val body=hashMapOf("savepath" to "", "uid" to uid,"sign" to auth.sign,
             "time" to (if(auth.time>0)auth.time.toLong() else System.currentTimeMillis()/1000).toString(),"url[0]" to parsed.original)
+        if(cid.isNotBlank())body["wp_path_id"]=cid
         session.requireValid()
         github.zerorooot.nap511.y115.UnifiedLog.event("offline","submit_"+parsed.protocol.name)
         val response=offlineApi.addTask(body)
@@ -217,23 +223,20 @@ class DefaultFileRepository @Inject constructor(
         receipt
     }
 
-    private suspend fun submitOfflineUrls(list:List<String>,currentCid:String,offlinePath:String,updateGlobalPath:Boolean,handle:(Boolean)->Unit):Pair<Boolean,String> = offlineSubmissionMutex.withLock {
+    private suspend fun submitOfflineUrls(list:List<String>,currentCid:String,offlinePath:String,trackExternalSubmission:Boolean,handle:(Boolean)->Unit):Pair<Boolean,String> = offlineSubmissionMutex.withLock {
         val account = UserSessionManager.uid
         val session=try{github.zerorooot.nap511.y115.SessionGuard.capture(account)}
             catch(_:Exception){return@withLock Pair(false,"请先登录115或等待账号切换完成")}
         val links=github.zerorooot.nap511.y115.OfflineQueuePolicy.normalize(list)
-        if(links.isEmpty() || !currentCid.matches(Regex("[0-9]{1,32}")))return@withLock Pair(false,"离线链接或目标目录无效")
-        if(updateGlobalPath){
-            val downloadPath=setDownloadPath(currentCid)
-            session.requireValid()
-            if(!downloadPath.state)return@withLock Pair(false,downloadPath.error)
-        }
+        if(links.isEmpty() || currentCid.isNotBlank()&&!currentCid.matches(Regex("[0-9]{1,32}")))return@withLock Pair(false,"离线链接或目标目录无效")
+        // Never mutate the account-global default path for a single download.
+        if(currentCid.isNotBlank())github.zerorooot.nap511.y115.verifyOfflineFolder(this,account,currentCid)
         val quota = offlineApi.quota()
         val surplus = quota.surplus - links.size
 
         val map = HashMap<String, String>()
         map["savepath"] = ""
-        map["wp_path_id"] = currentCid
+        if(currentCid.isNotBlank())map["wp_path_id"] = currentCid
         map["uid"] = account
         map["sign"] = getOfflineSign().sign
         map["time"] = (System.currentTimeMillis() / 1000).toString()
@@ -244,12 +247,12 @@ class DefaultFileRepository @Inject constructor(
         session.requireValid()
         val addTask = try{offlineApi.addTask(map)}catch(e:CancellationException){throw e}
             catch(e:Exception){
-                if(updateGlobalPath&&session.valid())links.forEach{trackExternal(account,it,currentCid,OfflineSubmissionReceipt(OfflineSubmissionState.UNKNOWN))}
+                if(trackExternalSubmission&&session.valid())links.forEach{trackExternal(account,it,currentCid,OfflineSubmissionReceipt(OfflineSubmissionState.UNKNOWN))}
                 throw e
             }
         session.requireValid()
         val rows=addTask.result
-        if(updateGlobalPath){
+        if(trackExternalSubmission){
             for(link in links){
                 val parsed=OfflineLink.parse(link)?:continue
                 val row=rows?.filter{OfflineLink.parse(it.url.orEmpty())?.key==parsed.key}?.singleOrNull()

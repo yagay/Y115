@@ -130,6 +130,11 @@ class Sha1Service : Service() {
             headerArray
         )
 
+        val dir=settingsRepository.getDataSuspend(ConfigKeyUtil.ARIA2_DOWNLOAD_DIR,"").trim()
+        if(dir.isNotBlank()){
+            require(dir.none{it.code<32}){"Aria2 路径无效"}
+            headersJsonObject.addProperty("dir",dir)
+        }
         paramsJsonArray.add(headersJsonObject)
 
         val jsonObject = JsonObject()
@@ -153,7 +158,7 @@ class Sha1Service : Service() {
         val message = try {
             val response = okHttpClient.newCall(request).execute()
             val bodyJson = JsonParser.parseString(response.body.string()).getAsJsonObject()
-            XLog.v("aria2 json $bodyJson")
+            github.zerorooot.nap511.y115.UnifiedLog.event("aria2",if(bodyJson.has("error"))"rpc_rejected" else "rpc_response")
             if (bodyJson.has("error")) {
                 "下载失败，${
                     bodyJson.getAsJsonObject("error").get("message").asString
@@ -162,8 +167,8 @@ class Sha1Service : Service() {
                 "发送成功!"
             }
         } catch (e: Exception) {
-            e.printStackTrace()
-            "下载失败！${e.message}"
+            github.zerorooot.nap511.y115.UnifiedLog.event("aria2","rpc_failed",error=e)
+            "Aria2 下载失败，请检查连接与目录"
         }
 
         toastProvider.showToast(message)

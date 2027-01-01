@@ -225,6 +225,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         onProgress:(Int,Int)->Unit={_,_->},force:Boolean=false,
         resolvedName:String?=null,deleteOld:Boolean=false,
         redownloadChecks:MagnetRoutePolicy.RedownloadChecks=MagnetRoutePolicy.RedownloadChecks(),
+        explicitDestination:Boolean=false,classificationRules:List<OfflineClassificationRule> = emptyList(),
         beforeMutation:suspend ()->Unit):AutoCloudResult=submitLock.withLock {
         val session=SessionGuard.capture(account)
         val hash=MagnetIdentity.hash(magnet)
@@ -299,7 +300,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
                 if(owned(old))store.markCompleted(old)
             }
         }
-        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty(),resolvedName=knownName,redownload=force,onProgress=onProgress,oldCleanupKeys=cleanupKeys,duplicateCheckPages=redownloadChecks.duplicatePages)
+        val record=prepareLocked(account,magnet,dest,beforeMutation,replace=force||previous.isNotEmpty(),resolvedName=knownName,redownload=force,onProgress=onProgress,oldCleanupKeys=cleanupKeys,duplicateCheckPages=redownloadChecks.duplicatePages,explicitDestination=explicitDestination,classificationRules=classificationRules)
         AutoCloudResult.Managed(record,true)
     }
     suspend fun prepare(account:String,magnet:String,dest:String):PreviewRecord=submitLock.withLock{
@@ -346,7 +347,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){if(AccountLoginGate.isRejection(e)||e is MagnetPriorityDeferred)throw e;UnifiedLog.event("magnet","redownload_rejected_cleanup_failed",error=e)}
     }
-    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null,redownload:Boolean=false,onProgress:(Int,Int)->Unit={_,_->},oldCleanupKeys:List<String> = emptyList(),duplicateCheckPages:Int=0):PreviewRecord {
+    private suspend fun prepareLocked(account:String,magnet:String,dest:String,beforeMutation:suspend ()->Unit={},replace:Boolean=false,resolvedName:String?=null,redownload:Boolean=false,onProgress:(Int,Int)->Unit={_,_->},oldCleanupKeys:List<String> = emptyList(),duplicateCheckPages:Int=0,explicitDestination:Boolean=false,classificationRules:List<OfflineClassificationRule> = emptyList()):PreviewRecord {
         val session=SessionGuard.capture(account)
         require(DirectoryScope.validId(dest)){"无效目标目录"}
         check(store.playedRoot(account)?.cid!=dest){"请勿把临时下载目标设置为已播放文件夹"}
@@ -362,8 +363,16 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         beforeMutation()
         session.requireValid()
         val magnetName=resolvedName?.takeIf{it.isNotBlank()} ?: MagnetIdentity.displayName(magnet)
-        val initialCategory=if(!layout.classifyTemp)null else store.manualCategory(account,"",hash)?:if(layout.defaultPreset&&hash in store.index.ltxHashes(account))TempCategoryPolicy.LTX else layout.tempCategory(magnet,magnetName)
-        val parent=if(initialCategory==null)cloud.resolve(account,layout,CloudFolder.TEMP).cid else cloud.tempCategory(account,layout,initialCategory).cid
+        val customRule=if(explicitDestination)null else classificationRules.firstOrNull{it.valid()&&it.routeOnSubmit&&it.matches(magnetName,null)}
+        val initialCategory=if(explicitDestination||customRule!=null||!layout.classifyTemp)null else store.manualCategory(account,"",hash)?:if(layout.defaultPreset&&hash in store.index.ltxHashes(account))TempCategoryPolicy.LTX else layout.tempCategory(magnet,magnetName)
+        val parent=when{
+            explicitDestination&&dest!="0"->verifyOfflineFolder(repo,account,dest).cid
+            customRule!=null->verifyOfflineFolder(repo,account,customRule.targetCid).cid
+            initialCategory==TempCategoryPolicy.LTX->cloud.tempCategory(account,layout,initialCategory).cid
+            dest!="0"->verifyOfflineFolder(repo,account,dest).cid
+            initialCategory!=null->cloud.tempCategory(account,layout,initialCategory).cid
+            else->cloud.resolve(account,layout,CloudFolder.TEMP).cid
+        }
         UnifiedLog.event("magnet",when(initialCategory){
             TempCategoryPolicy.LTX->"temp_category_ltx"
             TempCategoryPolicy.OTHER->"temp_category_other"
@@ -376,7 +385,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
         check(folder.state && DirectoryScope.childFolder(parent,folder.cid,parent)) { "无法创建独立临时目录" }
         val time = System.currentTimeMillis()
         val record = PreviewRecord(account, UUID.randomUUID().toString(), hash, folder.cid, parent, name, time, time,magnetName=magnetName,
-            superseded=replace,freshDownload=redownload,oldCleanupKeys=oldCleanupKeys)
+            superseded=replace,freshDownload=redownload,oldCleanupKeys=oldCleanupKeys,fixedDestination=explicitDestination||customRule!=null)
         // Journal the destination, but keep the previous active record until the new task is accepted.
         store.put(record)
         beforeMutation()
@@ -499,7 +508,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     /** Classify first; then archive bounded batches with persistent per-file progress. */
     suspend fun archiveCompletedLtx(item:PreviewRecord,allowMove:suspend ()->Boolean={true},onProgress:(Int,Int)->Unit={_,_->}):Boolean=submitLock.withLock{
         val current=store.latest(item)?:return@withLock false
-        if(!store.ltxArchivePending(current))return@withLock true
+        if(current.fixedDestination||!store.ltxArchivePending(current))return@withLock true
         if(!layout.classifyTemp||!current.submitted||!current.completedProof||current.superseded||!allowMove()||PreviewUse.busy())return@withLock false
         val manual=store.manualCategory(current.account,current.cid,current.hash)
         val resolved=store.index.resolvedLtx(current.account,current.hash)
@@ -740,7 +749,7 @@ class PreviewRepository(private val repo: FileRepository, private val store: Pre
     suspend fun reconcileCompletedCategory(item:PreviewRecord,state:PreviewTaskState,scan:PreviewScan?=null,
         allowMove:suspend ()->Boolean={true}):PreviewRecord=submitLock.withLock{
         val current=store.latest(item)?:return@withLock item
-        if(!layout.classifyTemp||current.classificationVerified||!allowMove()||PreviewUse.videoBusy())return@withLock current
+        if(current.fixedDestination||!layout.classifyTemp||current.classificationVerified||!allowMove()||PreviewUse.videoBusy())return@withLock current
         // The pending LTX pipeline owns both folder classification and video extraction.
         if(store.ltxArchivePending(current)&&(layout.defaultPreset&&store.index.resolvedLtx(current.account,current.hash)==true||
             HistoryCategoryPolicy.positive(current,state.task,store.index.hasLtx(current.account,current.hash),layout)))return@withLock current

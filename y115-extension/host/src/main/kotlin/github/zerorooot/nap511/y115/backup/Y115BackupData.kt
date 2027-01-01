@@ -109,9 +109,12 @@ internal object Y115BackupData {
                 manual.put(key.removePrefix(prefix),value)
         }
         val settings=exportSettings(context)
+        val directoryPrefs=context.settingDataStore.data.first()
+        val directoryConfig=parseOfflineDirectory(directoryPrefs[stringPreferencesKey(offlineDirectoryKey(account))].orEmpty(),
+            directoryPrefs[stringPreferencesKey(ConfigKeyUtil.DEFAULT_OFFLINE_CID)].orEmpty(),directoryPrefs[stringPreferencesKey(ConfigKeyUtil.DEFAULT_OFFLINE_PATH)].orEmpty())
         session.requireValid()
         return JSONObject().put("format",1).put("app","Y115").put("account",account).put("tables",data)
-            .put("taskArchive",tasks).put("scope",scope).put("manual",manual).put("settings",settings).toString().toByteArray(Charsets.UTF_8)
+            .put("taskArchive",tasks).put("scope",scope).put("manual",manual).put("settings",settings).put("offlineDirectories",JSONObject(Gson().toJson(directoryConfig))).toString().toByteArray(Charsets.UTF_8)
             .also{require(it.size<=CloudBackupCrypto.MAX_PLAIN)}
     }
     suspend fun restore(context:Context,account:String,session:SessionGuard,bytes:ByteArray):Int {
@@ -195,6 +198,15 @@ internal object Y115BackupData {
         }
         check(archivePrefs.edit().putString(account,JSONArray(merged.values.toList()).toString()).commit())
         restoreSettings(context,account,session,root.optJSONObject("settings")?:JSONObject())
+        root.optJSONObject("offlineDirectories")?.let{obj->
+            context.settingDataStore.edit{prefs->
+                session.requireValid()
+                check(prefs[stringPreferencesKey(ConfigKeyUtil.UID)]==account)
+                val key=stringPreferencesKey(offlineDirectoryKey(account))
+                if(prefs[key]==null&&prefs[stringPreferencesKey(ConfigKeyUtil.DEFAULT_OFFLINE_CID)].isNullOrBlank())
+                    prefs[key]=Gson().toJson(parseOfflineDirectory(obj.toString()))
+            }
+        }
         session.requireValid()
         context.contentResolver.notifyChange(MagnetIndex.URI,null)
         return count

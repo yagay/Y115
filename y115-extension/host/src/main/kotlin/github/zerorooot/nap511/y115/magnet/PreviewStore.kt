@@ -5,7 +5,7 @@ import com.google.gson.Gson
 import java.util.concurrent.atomic.AtomicInteger
 
 data class PreviewRecord(val account: String, val key: String, val hash: String, val cid: String,
-    val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false,val superseded:Boolean=false,val magnetName:String?=null,val classificationVerified:Boolean=false,val pendingCategoryParent:String?=null,val observedLtx:Boolean=false,val freshDownload:Boolean=false,val completedProof:Boolean=false,val oldCleanupKeys:List<String>?=null)
+    val parent: String, val name: String, val created: Long, val touched: Long, val submitted: Boolean = false,val superseded:Boolean=false,val magnetName:String?=null,val classificationVerified:Boolean=false,val pendingCategoryParent:String?=null,val observedLtx:Boolean=false,val freshDownload:Boolean=false,val completedProof:Boolean=false,val oldCleanupKeys:List<String>?=null,val fixedDestination:Boolean=false)
 
 data class PlayedPending(val recordKey:String,val fileId:String,val pickCode:String)
 data class PlayedRoot(val cid:String,val name:String,val parent:String?=null)
@@ -40,7 +40,7 @@ class PreviewStore(context: Context) {
         // A playback/refresh touch must never overwrite a verified cloud folder relocation.
         val merged=current?.let{item.copy(parent=it.parent,magnetName=it.magnetName?:item.magnetName,
             classificationVerified=it.classificationVerified&&(!item.observedLtx||it.observedLtx),pendingCategoryParent=it.pendingCategoryParent,observedLtx=it.observedLtx||item.observedLtx,
-            submitted=it.submitted||item.submitted,superseded=it.superseded,freshDownload=it.freshDownload||item.freshDownload,completedProof=it.completedProof||item.completedProof,oldCleanupKeys=it.oldCleanupKeys)}?:item
+            submitted=it.submitted||item.submitted,superseded=it.superseded,freshDownload=it.freshDownload||item.freshDownload,completedProof=it.completedProof||item.completedProof,oldCleanupKeys=it.oldCleanupKeys,fixedDestination=it.fixedDestination)}?:item
         database.putRecord(merged)
     }
     fun rememberTaskName(item:PreviewRecord,name:String?):PreviewRecord=synchronized(lock){
@@ -65,7 +65,7 @@ class PreviewStore(context: Context) {
     fun latest(item:PreviewRecord):PreviewRecord?=synchronized(lock){database.record(item.account,item.cid)?.takeIf{it.key==item.key}}
     fun observeLtx(item:PreviewRecord)=synchronized(lock){
         val current=database.record(item.account,item.cid)?.takeIf{it.key==item.key}?:return@synchronized
-        if(!current.observedLtx)database.putRecord(current.copy(observedLtx=true,classificationVerified=false))
+        if(!current.observedLtx)database.putRecord(current.copy(observedLtx=true,classificationVerified=current.fixedDestination))
     }
     fun categoryUpdate(item:PreviewRecord,parent:String,verified:Boolean,taskName:String?,pending:String?):PreviewRecord=synchronized(lock){
         val current=database.record(item.account,item.cid)?.takeIf{it.key==item.key}?:error("临时任务记录已不存在")
@@ -221,14 +221,14 @@ class PreviewStore(context: Context) {
         UnifiedLog.event("magnet",if(historyHashes.isEmpty())"ltx_cid_repair_archived_identity" else "ltx_cid_repair_exact_history")
         repaired
     }
-    fun ltxArchivePending(item:PreviewRecord)=prefs.getBoolean("ltx_archive_pending_"+item.account+"_"+item.key,false)
+    fun ltxArchivePending(item:PreviewRecord)=!item.fixedDestination&&prefs.getBoolean("ltx_archive_pending_"+item.account+"_"+item.key,false)
     private fun ltxCompletedKey(item:PreviewRecord)="ltx_archive_completed_v1_"+item.account+"_"+item.key
     private fun ltxLayoutStamp(layout:CloudDirectoryLayout)=gson.toJson(layout)
     fun ltxArchiveCompleted(item:PreviewRecord,layout:CloudDirectoryLayout):Boolean=
         !ltxArchivePending(item)&&prefs.getString(ltxCompletedKey(item),null)==ltxLayoutStamp(layout)
     fun enqueueExistingLtx(item:PreviewRecord,schedule:Boolean=true,layout:CloudDirectoryLayout?=null,recheck:Boolean=false):Boolean=synchronized(lock){
         val current=latest(item)?:return@synchronized false
-        if(current.superseded||!current.submitted)return@synchronized false
+        if(current.fixedDestination||current.superseded||!current.submitted)return@synchronized false
         val proof=current.completedProof||index.cloudHistory(current.account,hash=current.hash,completedOnly=true).any{it.task.status==2&&it.task.fileId==current.cid&&it.task.wpPathId!=current.cid}||index.archivedSourceHashes(current.account,current.cid)==setOf(current.hash)
         if(!proof||manualCategory(current.account,current.cid,current.hash)==TempCategoryPolicy.OTHER){
             UnifiedLog.event("magnet","ltx_existing_proof_missing")

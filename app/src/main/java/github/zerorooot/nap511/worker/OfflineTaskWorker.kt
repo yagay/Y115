@@ -72,62 +72,22 @@ class OfflineTaskWorker @AssistedInject constructor(
             return Result.failure(Data.Builder().putString("return","上次提交结果未知，请检查云端任务；不会自动重发").build())
         }
 
-        val ordinary=a.filter{github.zerorooot.nap511.y115.OfflineLink.parse(it)?.protocol?.let{p->p!=github.zerorooot.nap511.y115.OfflineProtocol.MAGNET}==true}
-        if(ordinary.size==a.size){
-            session.requireValid()
-            val queue=github.zerorooot.nap511.y115.OfflineUrlQueue(applicationContext)
-            queue.enqueue(account,ordinary,cid)
-            settingsRepository.removeSubmittedOfflineLinks(account,ordinary)
-            github.zerorooot.nap511.y115.OfflineUrlQueue.schedule(applicationContext,account)
-            (applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                .cancel(PlatformConstants.NOTIFICATION_ID_OFFLINE_PENDING)
-            return Result.success(Data.Builder().putString("return","已加入离线任务台").build())
-        }
-        val notificationManager =
-            applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.cancel(PlatformConstants.NOTIFICATION_ID_OFFLINE_PENDING)
-
-        try {
-            setForeground(getForegroundInfo())
-        } catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch (e: Exception) {
-            // Android 12+ 在后台无法启动前台服务，忽略异常继续在后台执行短任务
-            XLog.w("OfflineTaskWorker setForeground 失败，将作为普通后台任务继续运行: ${e.message}")
-        }
-
-
+        val cfg=settingsRepository.settingUiStateFlow.value
+        if(!cfg.isLoaded||cfg.uid!=account)return Result.retry()
+        val grouped=a.mapNotNull(github.zerorooot.nap511.y115.OfflineLink::parse).groupBy{it.protocol.name}
+        if(grouped.values.sumOf{it.size}!=a.size)return Result.failure()
+        val targets=try{grouped.keys.associateWith{protocol->
+            github.zerorooot.nap511.y115.resolveOfflineDestination(applicationContext,fileRepository,account,cfg,protocol,if(!inputData.getBoolean("directoryPolicyV2",false)&&cid!="0")cid else null)
+        }}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){return Result.retry()}
         session.requireValid()
-        // Detach the exact batch from the future scheduling list before the network mutation.
-        // The WorkManager request still holds the original links, for explicit recovery.
+        val queue=github.zerorooot.nap511.y115.OfflineUrlQueue(applicationContext)
+        grouped.forEach{(protocol,links)->queue.enqueue(account,links.map{it.original},targets.getValue(protocol))}
         settingsRepository.removeSubmittedOfflineLinks(account,a)
-        session.requireValid()
-        check(marker.edit().putBoolean(id.toString(),true).commit())
-        val addTaskReturn=try{fileRepository.addOfflineTask(a,cid,path){}}
-            catch(e:kotlinx.coroutines.CancellationException){throw e}
-            catch(_:Exception){
-                if(session.valid())toast("离线提交结果未知，请先检查云端任务",a,cid)
-                return Result.failure(Data.Builder().putString("return","离线提交结果未知，请检查云端任务").build())
-            }
-        session.requireValid()
-        val state=addTaskReturn.first
-        val message=addTaskReturn.second
-        if (state) {
-            toastProvider.showToast(message)
-        } else {
-            //只有失败才弹通知
-            toast(message, a, cid)
-        }
+        github.zerorooot.nap511.y115.OfflineUrlQueue.schedule(applicationContext,account)
+        (applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .cancel(PlatformConstants.NOTIFICATION_ID_OFFLINE_PENDING)
+        return Result.success(Data.Builder().putString("return","已加入离线任务台").build())
 
-        val addTaskData = Data.Builder()
-            .putBoolean("state", state)
-            .putString("return", message)
-            .build()
-        return if (state) {
-            FileCacheManager.notifyRemoteRefresh(cid)
-            Result.success(addTaskData)
-        } else {
-            Result.failure(addTaskData)
-        }
     }
 
     private fun toast(message: String, urlList: List<String>, cid: String) {

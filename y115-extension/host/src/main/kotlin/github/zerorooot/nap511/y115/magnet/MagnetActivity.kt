@@ -70,7 +70,8 @@ class MagnetActivity : ComponentActivity() {
     private var ed2kHistoryTab by mutableStateOf(false)
     private var draftLinks by mutableStateOf("")
     private var draftOpen by mutableStateOf(false)
-    private var draftCid by mutableStateOf("0")
+    private var draftCid by mutableStateOf("")
+    private var draftPath by mutableStateOf("")
     private var draftDirect by mutableStateOf(false)
     private var draftDelay by mutableStateOf("0")
     private var draftTokens=mutableListOf<Intent>()
@@ -142,7 +143,8 @@ class MagnetActivity : ComponentActivity() {
         draftOpen=savedInstanceState?.getBoolean("draftOpen")?:false
         draftDirect=savedInstanceState?.getBoolean("draftDirect")?:directOffline
         draftDelay=savedInstanceState?.getString("draftDelay")?:"0"
-        draftCid=savedInstanceState?.getString("draftCid")?:"0"
+        draftCid=savedInstanceState?.getString("draftCid")?:""
+        draftPath=savedInstanceState?.getString("draftPath").orEmpty()
         overlayDetail=externalMode&&intent.getBooleanExtra("overlayDetail",false)
         pendingOverlayItem=savedInstanceState?.getString("selectedQueueId")?:intent.getStringExtra("queueItem")
         PreviewUse.screenOpened()
@@ -171,7 +173,7 @@ class MagnetActivity : ComponentActivity() {
             autoConfirm=state.magnetAutoConfirm
             historyPages=state.magnetHistoryPages
             account = state.uid
-            dest = intent.getStringExtra("cid")?.ifBlank { null } ?: state.defaultOfflineCid.ifBlank { "0" }
+            dest = intent.getStringExtra("cid")?.ifBlank { null } ?: state.offlineDirectory().takeIf{it.independent}?.configured("MAGNET")?.cid?:"0"
             if (account.isNotBlank() && UserSessionManager.uid != account) {
                 withTimeoutOrNull(5000) { snapshotFlow { UserSessionManager.uid }.first { it == account } }
             }
@@ -183,7 +185,7 @@ class MagnetActivity : ComponentActivity() {
                 pendingNewLinks=emptyList();input=""
                 configReady=true
                 if(incoming.isNotEmpty()){
-                    stageDraft(incoming,dest,directOffline,intent)
+                    stageDraft(incoming,intent.getStringExtra("cid"),directOffline,intent)
                 }
             }
             message = when {
@@ -209,6 +211,7 @@ class MagnetActivity : ComponentActivity() {
         outState.putBoolean("draftOpen",draftOpen)
         outState.putBoolean("draftDirect",draftDirect)
         outState.putString("draftCid",draftCid)
+        outState.putString("draftPath",draftPath)
         outState.putString("draftDelay",draftDelay)
         outState.putString("selectedQueueId",selectedQueueId?:pendingOverlayItem)
         outState.putString("expectedSeedHash",expectedSeedHash)
@@ -274,7 +277,7 @@ class MagnetActivity : ComponentActivity() {
     }
     private fun stageDraft(links:List<String>,targetCid:String?,direct:Boolean,source:Intent?=null){
         if(!draftOpen){
-            draftCid=targetCid?.takeIf(DirectoryScope::validId)?:dest
+            draftCid=targetCid?.takeIf(DirectoryScope::validId).orEmpty();draftPath=""
             draftDirect=direct;draftDelay="0"
         }
         draftLinks=(draftLinks.handleText()+links).mapNotNull(OfflineLink::parse).distinctBy{it.key}.joinToString("\n"){it.original}
@@ -290,7 +293,7 @@ class MagnetActivity : ComponentActivity() {
     private suspend fun enqueueExternal(links:List<String>,targetCid:String?=null,delayMinutes:Long=0,direct:Boolean=false):Boolean{
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         if(cfg.uid!=account||account.isBlank()||UserSessionManager.uid!=account)return false
-        val target=targetCid?.takeIf{DirectoryScope.validId(it)}?:cfg.defaultOfflineCid.ifBlank{"0"}
+        val explicit=targetCid?.takeIf(DirectoryScope::validId)
         val uid=account
         val existingUrls=withContext(Dispatchers.IO){OfflineUrlQueue(applicationContext).items(uid).map{it.key}.toSet()}
         val uniqueLinks=withContext(Dispatchers.IO){links.filter{link->
@@ -299,15 +302,24 @@ class MagnetActivity : ComponentActivity() {
         }}
         val other=uniqueLinks.filter{OfflineLink.parse(it)?.protocol?.let{p->p!=OfflineProtocol.MAGNET||(direct&&!cfg.effectiveLtxOnly)}==true}
         directOffline=false
+        // Resolve each protocol independently before saving any task. Persist the selected CID
+        // so subsequent preference changes do not redirect existing queued downloads.
+        val grouped=other.groupBy{OfflineLink.parse(it)!!.protocol.name}
+        val targets=grouped.keys.associateWith{resolveOfflineDestination(applicationContext,repo,uid,cfg,it,explicit)}
+        val magnets=uniqueLinks.filterNot{it in other}
+        val magnetTarget=if(magnets.isNotEmpty())resolveOfflineDestination(applicationContext,repo,uid,cfg,"MAGNET",explicit).ifBlank{"0"} else "0"
         if(other.isNotEmpty()){
-            val added=withContext(Dispatchers.IO){OfflineUrlQueue(applicationContext).enqueue(uid,other,target,delayMinutes)}
+            val added=withContext(Dispatchers.IO){
+                check(UserSessionManager.uid==uid&&!AccountRuntime.switching.get()){"账号已切换"}
+                grouped.entries.sumOf{(protocol,items)->OfflineUrlQueue(applicationContext).enqueue(uid,items,targets.getValue(protocol),delayMinutes,explicit!=null)}
+            }
             ed2kHistoryTab=false
             OfflineUrlQueue.schedule(applicationContext,uid)
             message="已加入 $added 条离线任务"
         }
         val count=withContext(Dispatchers.IO){
             check(UserSessionManager.uid==uid&&!AccountRuntime.switching.get()){"账号已切换"}
-            parseQueue.enqueue(uid,uniqueLinks.filterNot{it in other},target,cfg.magnetAutoParse)
+            parseQueue.enqueue(uid,magnets,magnetTarget,cfg.magnetAutoParse,explicit!=null)
         }
         if(account!=uid||UserSessionManager.uid!=uid)return true
         refreshQueueView()
@@ -586,8 +598,8 @@ class MagnetActivity : ComponentActivity() {
         var picker by remember{mutableStateOf(false)}
         val scope=rememberCoroutineScope()
         val torrentPicker=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()){uri->
-            if(uri!=null&&DirectoryScope.validId(draftCid))startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.ui.activity.TorrentTaskActivity::class.java)
-                .setAction(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra("targetCid",draftCid))
+            if(uri!=null)startActivity(Intent(this@MagnetActivity,github.zerorooot.nap511.ui.activity.TorrentTaskActivity::class.java)
+                .setAction(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply{if(draftCid.isNotBlank())putExtra("targetCid",draftCid)})
         }
         AlertDialog(onDismissRequest={if(!submitting)clearDraft()},title={Text("新建离线任务")},text={
             Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -608,26 +620,28 @@ class MagnetActivity : ComponentActivity() {
                     Text("直接离线将在选定目录提交；启用的自动分类规则可能调整目标。")
                     OutlinedTextField(draftDelay,{draftDelay=it},label={Text("延迟提交（分钟，0立即）")},singleLine=true,enabled=!submitting)
                 }
-                OutlinedTextField(draftCid,{draftCid=it},label={Text("目标文件夹 CID（0 根目录）")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!submitting)
+                Text("下载目录",style=MaterialTheme.typography.titleSmall)
+                if(draftCid.isNotBlank())Text(draftPath.ifBlank{"已指定目录 · 提交时核实"})
+                else (links.map{it.protocol.name}.distinct().ifEmpty{listOf("BT")}).forEach{protocol->
+                    Text("$protocol： "+cfg.offlineDirectory().label(protocol),style=MaterialTheme.typography.bodySmall)
+                }
                 Row{
-                    TextButton(enabled=!submitting,onClick={draftCid=cfg.defaultOfflineCid.ifBlank{"0"}}){Text("默认目录")}
+                    TextButton(enabled=!submitting,onClick={draftCid="";draftPath=""}){Text("按协议默认目录")}
                     TextButton(enabled=!submitting,onClick={picker=true}){Text("选择网盘目录")}
                 }
-                TextButton(enabled=DirectoryScope.validId(draftCid)&&!submitting,onClick={torrentPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))}){Text("选择 BT 种子文件")}
+                TextButton(enabled=!submitting,onClick={torrentPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))}){Text("选择 BT 种子文件")}
                 if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
             }
         },confirmButton={
-            TextButton(enabled=!submitting&&links.isNotEmpty()&&DirectoryScope.validId(draftCid)&&
+            TextButton(enabled=!submitting&&links.isNotEmpty()&&(draftCid.isBlank()||DirectoryScope.validId(draftCid))&&
                 (directCount==0||(draftDelay.toLongOrNull()?.let{it in 0L..1440L}==true))&&account.isNotBlank()&&UserSessionManager.uid==account,onClick={
                 submitting=true
                 val uid=account
                 scope.launch{
                     try{
                         val session=SessionGuard.capture(uid)
-                        val page=repo.getFiles(draftCid,limit=1,fcMix=1)
                         session.requireValid()
-                        check(page.isSuccess&&DirectoryScope.matches(draftCid,page.cid,page.path.lastOrNull()?.cid)){"目标目录无法核实"}
-                        if(enqueueExternal(links.map{it.original},draftCid,draftDelay.toLongOrNull()?:0,draftDirect)){
+                        if(enqueueExternal(links.map{it.original},draftCid.ifBlank{null},draftDelay.toLongOrNull()?:0,draftDirect)){
                             clearDraft();message="已加入离线任务台"
                         }
                     }catch(e:CancellationException){throw e}
@@ -637,8 +651,8 @@ class MagnetActivity : ComponentActivity() {
             }){Text(if(submitting)"正在确认…" else "加入任务台")}
         },dismissButton={TextButton(enabled=!submitting,onClick={clearDraft()}){Text("取消")}})
         if(picker)ScopedRootPicker(account,emptyMap(),onDismiss={picker=false},onSave={chosen->
-            chosen.keys.firstOrNull()?.let{draftCid=it};picker=false
-        },single=true)
+            chosen.entries.firstOrNull()?.let{draftCid=it.key;draftPath=it.value};picker=false
+        },single=true,allowCreate=true)
     }
     private fun locateUrl(row:OfflineUrlItem){
         if(account.isBlank()||UserSessionManager.uid!=account||locatingUrl)return
@@ -1053,7 +1067,7 @@ class MagnetActivity : ComponentActivity() {
         message=if(budget==0)"已关闭历史检查，准备自动云下载" else "正在检查已有云任务，完成后自动下载并过滤"
         var mutationAnnounced=false
         val result=try{
-            service.prepareAutomatic(account,link,dest,maxPages=budget,onProgress={page,total->
+            service.prepareAutomatic(account,link,dest,maxPages=budget,explicitDestination=parseQueue.find(account,selectedQueueId)?.explicitDestination==true,classificationRules=activeOfflineRules(),onProgress={page,total->
                 message="检查已有任务 第 $page 页 / "+(if(total>0)minOf(total,budget) else budget)+"（每类）"
             },beforeMutation={
                 val cfg=settings.settingUiStateFlow.first{it.isLoaded}
@@ -1137,13 +1151,17 @@ class MagnetActivity : ComponentActivity() {
         check(hash.isNotBlank() && wanted.matches(Regex("[0-9]+(,[0-9]+)*"))) { "账号或选择无效" }
         val sign=repo.getOfflineSign().sign
         session.requireValid()
-        val target=cloud.manual(account,settings.settingUiStateFlow.first{it.isLoaded}.cloudLayout(),intent.getStringExtra("cid"))
+        val target=resolveOfflineDestination(applicationContext,repo,account,settings.settingUiStateFlow.first{it.isLoaded},"BT",intent.getStringExtra("cid"),bean.torrentName,bean.fileSize)
         check(settings.settingUiStateFlow.first{it.isLoaded}.effectiveLtxOnly==ltxOnly){"LTX 过滤设置已变更，请重新解析"}
-        val result=repo.addManagedOfflineTorrentTask(hash,wanted,path,account,sign,target)
+        val result=if(target.isBlank())repo.addOfflineTorrentTask(hash,wanted,path,account,sign) else repo.addManagedOfflineTorrentTask(hash,wanted,path,account,sign,target)
         session.requireValid()
         check(result.state){result.errorMsg.ifBlank{result.message}}
-        message="已向专属手动保存目录提交选中的种子文件，请在离线任务确认实际保存位置"
+        message="已提交选中的种子文件，请在离线任务核实实际保存位置"
         DiagnosticReport.event(this@MagnetActivity,"magnet","selected_submit")
+    }
+    private fun activeOfflineRules():List<OfflineClassificationRule>{
+        val cfg=settings.settingUiStateFlow.value
+        return if(cfg.offlineClassificationEnabled)offlineRules(cfg.offlineRulesJson) else emptyList()
     }
     private fun submit(link:String)=runTask{submitInternal(link,automatic=false)}
     private suspend fun submitInternal(link:String,automatic:Boolean) {
@@ -1161,7 +1179,7 @@ class MagnetActivity : ComponentActivity() {
         if(!force&&blockKnownHistory(link))return
         if(!force&&openIndexed(MagnetIdentity.hash(link)))return
         if(!allowLtx(link,cfg.effectiveLtxOnly))return
-        val result=service.prepareAutomatic(account,link,dest,maxPages=budget,force=force,deleteOld=deleteOld,redownloadChecks=checks,
+        val result=service.prepareAutomatic(account,link,dest,maxPages=budget,explicitDestination=parseQueue.find(account,selectedQueueId)?.explicitDestination==true,classificationRules=activeOfflineRules(),force=force,deleteOld=deleteOld,redownloadChecks=checks,
             resolvedName=cachedTorrent?.takeIf{it.infoHash.equals(MagnetIdentity.hash(link),true)}?.torrentName,onProgress={page,total->
             message="检查云任务 第 $page 页 / "+(if(total>0)minOf(total,displayBudget)else displayBudget)+"（每类）"
         },beforeMutation={
@@ -1547,7 +1565,7 @@ class MagnetActivity : ComponentActivity() {
                 if (metadataBusy) TextButton(onClick={job?.cancel()}){Text("取消DHT解析")}
                 if(externalMode&&selectedQueueId==null&&configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                        Button(onClick={stageDraft(emptyList(),dest,false)},modifier=Modifier.weight(1f)){Text("新建离线任务")}
+                        Button(onClick={stageDraft(emptyList(),null,false)},modifier=Modifier.weight(1f)){Text("新建离线任务")}
                         TextButton(onClick={ed2kHistoryTab=!ed2kHistoryTab}){Text(if(ed2kHistoryTab)"返回任务" else "电驴历史")}
                     }
                     if(ed2kHistoryTab) key(account){Ed2kHistoryPanel(account,repo,Modifier.weight(1f),::openDownloadLocation)}

@@ -30,7 +30,7 @@ data class OfflineUrlItem(
     val category:String?=null,val dueAt:Long=0,
     val freshAccepted:Boolean=false,val classificationPending:Boolean=false,
     val resourceId:String?=null,val totalBytes:Long?=null,val moveTarget:String?=null,val submittedAt:Long=0,
-    val resourceParentId:String?=null,val attemptId:String?=null,val seedSubmission:Boolean=false
+    val resourceParentId:String?=null,val attemptId:String?=null,val seedSubmission:Boolean=false,val explicitDestination:Boolean=false
 ){
     val active get()=state in setOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)
     val protocolLabel get()=if(seedSubmission)"BT" else OfflineLink.parse(link)?.protocol?.name?:"URL"
@@ -53,12 +53,12 @@ class OfflineUrlQueue(context:Context){
         changes.value++
         MagnetFloatService.onAnyQueueChanged(app,account)
     }
-    fun enqueue(account:String,links:List<String>,cid:String,delayMinutes:Long=0):Int=synchronized(lock){
-        require(account.isNotBlank()&&cid.matches(Regex("[0-9]{1,32}")))
+    fun enqueue(account:String,links:List<String>,cid:String,delayMinutes:Long=0,explicitDestination:Boolean=false):Int=synchronized(lock){
+        require(account.isNotBlank()&&(cid.isEmpty()||DirectoryScope.validId(cid)))
         val old=items(account)
         val known=old.map{it.key}.toMutableSet()
         val added=links.mapNotNull(OfflineLink::parse).filter{known.add(it.key)}.map{
-            OfflineUrlItem(it.original,it.key,it.name?:it.protocol.name,cid,dueAt=System.currentTimeMillis()+delayMinutes.coerceIn(0,1440)*60_000,attemptId=UUID.randomUUID().toString())
+            OfflineUrlItem(it.original,it.key,it.name?:it.protocol.name,cid,dueAt=System.currentTimeMillis()+delayMinutes.coerceIn(0,1440)*60_000,attemptId=UUID.randomUUID().toString(),explicitDestination=explicitDestination)
         }
         if(added.isNotEmpty())save(account,old+added)
         added.size
@@ -67,7 +67,7 @@ class OfflineUrlQueue(context:Context){
      * A seed's internal magnet identity is only for cloud association, not a user-provided link. */
     fun trackExternal(account:String,link:String,cid:String,receipt:OfflineSubmissionReceipt,seed:Boolean=false):Boolean=synchronized(lock){
         val parsed=OfflineLink.parse(link)?:return@synchronized false
-        if(account.isBlank()||!DirectoryScope.validId(cid)||receipt.state==OfflineSubmissionState.REJECTED)return@synchronized false
+        if(account.isBlank()||cid.isNotEmpty()&&!DirectoryScope.validId(cid)||receipt.state==OfflineSubmissionState.REJECTED)return@synchronized false
         if(seed&&parsed.protocol!=OfflineProtocol.MAGNET)return@synchronized false
         val key=if(seed)"bt:"+MagnetIdentity.hash(parsed.original) else parsed.key
         val old=items(account)
@@ -140,7 +140,7 @@ class OfflineUrlWorker @AssistedInject constructor(
                 session.requireValid()
                 val parsed=OfflineLink.parse(row.link)?:continue
                 val current=settings.settingUiStateFlow.value
-                val rules=if(current.offlineClassificationEnabled) offlineRules(current.offlineRulesJson) else emptyList()
+                val rules=if(current.offlineClassificationEnabled&&!row.explicitDestination) offlineRules(current.offlineRulesJson) else emptyList()
                 val rule=rules.firstOrNull{it.valid()&&it.routeOnSubmit&&it.matches(parsed.name,parsed.size)}
                 var target=row.cid
                 if(rule!=null){
@@ -153,12 +153,17 @@ class OfflineUrlWorker @AssistedInject constructor(
                         !settings.settingUiStateFlow.value.offlineClassificationEnabled)continue
                     target=rule.targetCid
                 }
-                if(rule==null&&current.cloudLayout().classifyTemp&&current.cloudLayout().matchesPreset(parsed.name)){
+                if(!row.explicitDestination&&rule==null&&current.cloudLayout().classifyTemp&&current.cloudLayout().matchesPreset(parsed.name)){
                     val manager=CloudDirectoryManager(repo,PreviewStore(applicationContext))
                     val layout=current.cloudLayout()
                     val archive=layout.archiveLtx&&parsed.size?.let{LtxArchivePolicy.accepts(it.toString(),parsed.name.orEmpty(),false,layout.ltxMinMb,layout.ltxMaxMb)}==true
                     target=if(archive)manager.ltxArchive(account,layout).cid else manager.tempCategory(account,layout,TempCategoryPolicy.LTX).cid
                     if(settings.settingUiStateFlow.value.cloudLayout()!=layout)continue
+                }
+                if(target.isNotBlank()){
+                    try{verifyOfflineFolder(repo,account,target)}
+                    catch(e:CancellationException){throw e}
+                    catch(e:Exception){queue.replace(account,row,row.copy(state=OfflineUrlState.FAILED,detail="目标目录无法核实，请重新选择"));continue}
                 }
                 val verifying=row.copy(state=OfflineUrlState.VERIFY,detail="正在核验云端提交结果",submittedAt=System.currentTimeMillis(),cid=target,category=rule?.name?:current.cloudLayout().ltxLabel.takeIf{target!=row.cid&&current.cloudLayout().classifyTemp&&current.cloudLayout().matchesPreset(parsed.name)})
                 if(!queue.replace(account,row,verifying))continue
@@ -193,9 +198,9 @@ class OfflineUrlWorker @AssistedInject constructor(
                         else->OfflineUrlState.VERIFY
                     }
                     val next=row.copy(state=status,title=task.name.ifBlank{row.title},
-                        detail=if(task.wpPathId.isNotBlank()&&task.wpPathId!=row.cid)"已关联已有任务（原目录保留）" else "已关联云端任务",
+                        detail=if(row.cid.isNotBlank()&&task.wpPathId.isNotBlank()&&task.wpPathId!=row.cid)"已关联已有任务（原目录保留）" else "已关联云端任务",
                         serverHash=task.infoHash.ifBlank{row.serverHash.orEmpty()},
-                        classificationPending=status==OfflineUrlState.COMPLETED&&row.freshAccepted&&row.submittedAt>0&&task.addTime>0&&
+                        classificationPending=status==OfflineUrlState.COMPLETED&&!row.explicitDestination&&row.freshAccepted&&row.submittedAt>0&&task.addTime>0&&
                             (if(task.addTime<100_000_000_000L)task.addTime*1000 else task.addTime)>=row.submittedAt-120_000&&task.wpPathId==row.cid&&
                             DirectoryScope.validId(task.fileId)&&task.fileId!="0",
                         resourceId=task.fileId.takeIf{it.isNotBlank()},resourceParentId=task.wpPathId.takeIf{DirectoryScope.validId(it)},totalBytes=task.size.takeIf{it>=0},

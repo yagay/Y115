@@ -34,7 +34,7 @@ internal class PreviewCategoryRepairService(
                 val session=SessionGuard.capture(account)
                 publish(progress.copy(stage="读取本地索引和任务记录"))
                 val records=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
-                    store.activeRecords(account).filter{it.submitted&&it.name.startsWith("Y115-preview-")&&(onlyCids==null||it.cid in onlyCids)}
+                    store.activeRecords(account).filter{!it.fixedDestination&&it.submitted&&it.name.startsWith("Y115-preview-")&&(onlyCids==null||it.cid in onlyCids)}
                 }
                 val indexed=if(useLocal)kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){store.index.ltxHashes(account)}else emptySet()
                 publish(progress.copy(stage="准备检查",total=records.size))
@@ -234,7 +234,7 @@ internal class PreviewCategoryRepairService(
             submitLock.withLock{
                 if(!layout.classifyTemp||!allowMove())return@withLock emptyList()
                 val session=SessionGuard.capture(account)
-                val local=store.activeRecords(account).filter{it.submitted&&it.created>=minCreated&&it.name.startsWith("Y115-preview-")&&
+                val local=store.activeRecords(account).filter{!it.fixedDestination&&it.submitted&&it.created>=minCreated&&it.name.startsWith("Y115-preview-")&&
                     (includeVerified||!it.classificationVerified||it.pendingCategoryParent!=null)}
                 if(local.isEmpty())return@withLock emptyList()
                 val byCid=local.associateBy{it.cid}

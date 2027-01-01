@@ -104,7 +104,7 @@ class MagnetParseQueue(context:Context){
     }
     fun items(account:String):List<MagnetQueueItem> = synchronized(lock){read(account)}
     fun cachedTitle(account:String,hash:String):MagnetTitle?=synchronized(lock){nameCache(account)[hash]}
-    fun enqueue(account:String,links:List<String>,dest:String,auto:Boolean):Int=synchronized(lock){
+    fun enqueue(account:String,links:List<String>,dest:String,auto:Boolean,explicitDestination:Boolean=false):Int=synchronized(lock){
         require(account.isNotBlank())
         val items=mutableListOf<MagnetQueueItem>()
         val known=database.hashes(account).toMutableSet()
@@ -118,7 +118,7 @@ class MagnetParseQueue(context:Context){
             known.add(hash)
             val title=MagnetTitlePolicy.choose(hash,titles[hash],link=MagnetIdentity.displayName(link))
             val item=MagnetQueueItem(UUID.randomUUID().toString(),link,hash,title.name,dest,
-                if(auto)MagnetQueueState.QUEUED else MagnetQueueState.MANUAL,titleRank=title.rank)
+                if(auto)MagnetQueueState.QUEUED else MagnetQueueState.MANUAL,titleRank=title.rank,explicitDestination=explicitDestination)
             val resolved=if(hash !in freshHashes&&index.hasPreferredCompletedHistory(account,hash))
                 item.asLocalExisting(index.localCompletedName(account,hash))
                 else if(auto&&UserSessionManager.cookie.isBlank())

@@ -101,6 +101,9 @@ data class SettingUiState(
     /** 单次请求加载的文件数量 */
     @SerializedName(ConfigKeyUtil.REQUEST_LIMIT_COUNT) val requestLimitCount: String = "200",
 
+    val offlineDirectoryJson:String="",
+    val aria2DownloadDir:String="",
+
     /** 默认离线保存目录的文件夹 CID */
     @SerializedName(ConfigKeyUtil.DEFAULT_OFFLINE_CID) val defaultOfflineCid: String = "",
 

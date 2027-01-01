@@ -412,7 +412,7 @@ fun MagnetIndexSettings(){
 
 /** User-driven directory navigation; no recursive listing or file mutations. */
 @Composable
-internal fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismiss:()->Unit,onSave:(Map<String,String>)->Unit,single:Boolean=false){
+internal fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismiss:()->Unit,onSave:(Map<String,String>)->Unit,single:Boolean=false,allowCreate:Boolean=false){
     val context=LocalContext.current.applicationContext
     val selected=remember(account){mutableStateMapOf<String,String>().apply{putAll(initial)}}
     var trail by remember(account){mutableStateOf(listOf("0" to "我的网盘"))}
@@ -425,6 +425,10 @@ internal fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismis
     var error by remember(account,cid){mutableStateOf("")}
     var request by remember(account,cid){mutableIntStateOf(0)}
     var retry by remember(account,cid){mutableIntStateOf(0)}
+    var creating by remember(account,cid){mutableStateOf(false)}
+    var folderName by remember(account,cid){mutableStateOf("")}
+    var createBusy by remember(account,cid){mutableStateOf(false)}
+    val pickerScope=rememberCoroutineScope()
     LaunchedEffect(account,cid,request,retry){
         loading=true;error=""
         try{
@@ -445,13 +449,14 @@ internal fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismis
         finally{loading=false}
     }
     fun toggle(id:String,name:String){if(id in selected)selected.remove(id) else {if(single)selected.clear();selected[id]=name}}
-    AlertDialog(onDismissRequest=onDismiss,title={Text(if(single)"选择关联文件夹" else "选择同步文件夹（${selected.size}）")},
+    AlertDialog(onDismissRequest=onDismiss,title={Text(if(single)"选择网盘文件夹" else "选择同步文件夹（${selected.size}）")},
         text={Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
             Text(trail.joinToString(" / "){it.second},style=MaterialTheme.typography.bodySmall)
             Row(verticalAlignment=Alignment.CenterVertically){
                 TextButton(enabled=trail.size>1,onClick={trail=trail.dropLast(1)}){Text("上一级")}
-                if(cid!="0")TextButton(onClick={toggle(cid,trail.last().second)}){Text(if(cid in selected)"取消当前目录" else "选择当前目录")}
+                if(cid!="0")TextButton(onClick={toggle(cid,if(allowCreate)trail.joinToString("/"){it.second} else trail.last().second)}){Text(if(cid in selected)"取消当前目录" else "选择当前目录")}
             }
+            if(allowCreate)TextButton(enabled=!loading&&!createBusy,onClick={creating=true}){Text("新建文件夹")}
             if(loading)LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
             if(error.isNotBlank()){
                 Text(error,color=MaterialTheme.colorScheme.error)
@@ -460,7 +465,7 @@ internal fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismis
             LazyColumn(Modifier.fillMaxWidth().heightIn(max=320.dp)){
                 items(entries,key={it.categoryId}){folder->
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Checkbox(folder.categoryId in selected,{toggle(folder.categoryId,folder.name)})
+                        Checkbox(folder.categoryId in selected,{toggle(folder.categoryId,if(allowCreate)(trail.map{it.second}+folder.name).joinToString("/") else folder.name)})
                         Column(Modifier.weight(1f).clickable{trail=trail+(folder.categoryId to folder.name)}.padding(vertical=12.dp)){
                             Text(folder.name)
                             Text("进入子目录",style=MaterialTheme.typography.bodySmall)
@@ -487,4 +492,23 @@ internal fun ScopedRootPicker(account:String,initial:Map<String,String>,onDismis
         }},
         confirmButton={TextButton(enabled=UserSessionManager.uid==account&&(!single||selected.size==1),onClick={onSave(selected.toMap())}){Text("保存选择")}},
         dismissButton={TextButton(onClick=onDismiss){Text("取消")}})
+    if(creating)AlertDialog(onDismissRequest={if(!createBusy)creating=false},title={Text("新建文件夹")},
+        text={OutlinedTextField(folderName,{folderName=it},label={Text("文件夹名称")},singleLine=true)},
+        confirmButton={TextButton(enabled=!createBusy&&CloudDirectoryPolicy.validName(folderName.trim()),onClick={
+            createBusy=true
+            pickerScope.launch{
+                try{
+                    val session=SessionGuard.capture(account)
+                    val access=dagger.hilt.android.EntryPointAccessors.fromApplication(context,CategorySettingsAccess::class.java)
+                    val created=access.categoryFileRepository().createFolder(cid,folderName.trim())
+                    session.requireValid()
+                    check(created.state&&DirectoryScope.childFolder(cid,created.cid,cid)){"创建目录失败"}
+                    verifyOfflineFolder(access.categoryFileRepository(),account,created.cid)
+                    if(single){selected.clear();selected[created.cid]=folderName.trim()}
+                    creating=false;folderName="";request=0;retry++
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){error="无法创建或核实目录";creating=false}
+                finally{createBusy=false}
+            }
+        }){Text("创建")}},dismissButton={TextButton(enabled=!createBusy,onClick={creating=false}){Text("取消")}})
 }

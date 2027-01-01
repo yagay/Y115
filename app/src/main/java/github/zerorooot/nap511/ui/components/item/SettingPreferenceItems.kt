@@ -95,14 +95,11 @@ fun LazyListScope.downloadAria2PreferenceItems(
         )
     }
     item {
-        EditTextPreferenceItem(
-            title = "默认离线保存目录",
-            summary = if (uiState.defaultOfflinePath.isEmpty()) "长按目录可设置为默认位置" else "默认离线位置为: ${uiState.defaultOfflinePath}",
-            value = uiState.defaultOfflineCid,
-            label = "文件夹CID",
-            onValueSave = { onSaveConfig(ConfigKeyUtil.DEFAULT_OFFLINE_CID, it) }
-        )
+        EditTextPreferenceItem(title="Aria2 单任务下载目录",
+            summary=uiState.aria2DownloadDir.ifBlank{"留空跟随 Aria2 全局目录；填写服务器本地路径"},
+            value=uiState.aria2DownloadDir,onValueSave={onSaveConfig(ConfigKeyUtil.ARIA2_DOWNLOAD_DIR,it.trim())})
     }
+    item { github.zerorooot.nap511.y115.OfflineDirectoryPreferences(uiState) }
     item {
         EditTextPreferenceItem(
             title = "离线任务延迟时间",

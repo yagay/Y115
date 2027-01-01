@@ -181,6 +181,8 @@ class DataStoreSettingsRepository @Inject constructor(
                     ?: default.currentOfflineTask,
                 requestLimitCount = pref[stringPreferencesKey(ConfigKeyUtil.REQUEST_LIMIT_COUNT)]
                     ?: default.requestLimitCount,
+                offlineDirectoryJson = pref[stringPreferencesKey(github.zerorooot.nap511.y115.offlineDirectoryKey(pref[stringPreferencesKey(ConfigKeyUtil.UID)].orEmpty()))].orEmpty(),
+                aria2DownloadDir = pref[stringPreferencesKey(ConfigKeyUtil.ARIA2_DOWNLOAD_DIR)].orEmpty(),
                 defaultOfflineCid = pref[stringPreferencesKey(ConfigKeyUtil.DEFAULT_OFFLINE_CID)]
                     ?: default.defaultOfflineCid,
                 defaultOfflinePath = pref[stringPreferencesKey(ConfigKeyUtil.DEFAULT_OFFLINE_PATH)]

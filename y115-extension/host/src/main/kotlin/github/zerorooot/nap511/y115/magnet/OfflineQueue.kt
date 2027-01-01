@@ -34,7 +34,7 @@ object OfflineQueue {
             manager.cancelWorkById(work.id).result.await()
         session.requireValid()
         val request=OneTimeWorkRequestBuilder<OfflineTaskWorker>()
-            .setInputData(workDataOf("list" to json,"account" to account,"cid" to cid,"path" to path))
+            .setInputData(workDataOf("list" to json,"account" to account,"cid" to cid,"path" to path,"directoryPolicyV2" to true))
             .addTag(ConfigKeyUtil.OFFLINE_TASK_WORKER).addTag("account:$account")
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInitialDelay(delayMinutes.coerceIn(0,1440),TimeUnit.MINUTES).build()
