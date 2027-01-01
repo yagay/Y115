@@ -57,4 +57,15 @@ class OfflineFloatingIdentityTest {
         assertTrue(row.copy(state=OfflineUrlState.FAILED).mayRetry)
         assertFalse(row.copy(state=OfflineUrlState.FAILED,seedSubmission=true).mayRetry)
     }
+    @Test fun duplicateWaitsForUserDecision(){
+        val link="https://example.test/file"
+        val row=OfflineUrlItem(link,OfflineLink.parse(link)!!.key,"download","1",state=OfflineUrlState.VERIFY,duplicateReceipt=true)
+        assertTrue(row.duplicateNeedsDecision)
+        assertFalse(row.active)
+        assertTrue(row.mayRetry)
+        assertFalse(row.copy(seedSubmission=true).mayRetry)
+        assertTrue(row.copy(manualDuplicateCheck=true).active)
+        assertFalse(row.copy(manualDuplicateCheck=true).mayRetry)
+        assertTrue(row.copy(duplicateReceipt=false,detail="10008 任务已存在，等待关联").duplicateNeedsDecision)
+    }
 }

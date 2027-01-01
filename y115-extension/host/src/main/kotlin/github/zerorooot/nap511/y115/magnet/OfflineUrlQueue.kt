@@ -31,10 +31,11 @@ data class OfflineUrlItem(
     val freshAccepted:Boolean=false,val classificationPending:Boolean=false,
     val resourceId:String?=null,val totalBytes:Long?=null,val moveTarget:String?=null,val submittedAt:Long=0,
     val resourceParentId:String?=null,val attemptId:String?=null,val seedSubmission:Boolean=false,val explicitDestination:Boolean=false,
-    val requestedCid:String?=null,val createdAt:Long=0,val duplicateReceipt:Boolean=false,val lookupAttempts:Int=0,val nextLookupAt:Long=0,val selectedIndexes:String?=null
+    val requestedCid:String?=null,val createdAt:Long=0,val duplicateReceipt:Boolean=false,val lookupAttempts:Int=0,val nextLookupAt:Long=0,val selectedIndexes:String?=null,val manualDuplicateCheck:Boolean=false
 ){
-    val active get()=state in setOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)
-    val mayRetry get()=!seedSubmission&&(state==OfflineUrlState.COMPLETED||state==OfflineUrlState.FAILED||state==OfflineUrlState.VERIFY&&lookupAttempts>=5)
+    val duplicateNeedsDecision get()=state==OfflineUrlState.VERIFY&&!manualDuplicateCheck&&(duplicateReceipt||detail.contains("10008"))
+    val active get()=!duplicateNeedsDecision&&state in setOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)
+    val mayRetry get()=!seedSubmission&&(state==OfflineUrlState.COMPLETED||state==OfflineUrlState.FAILED||state==OfflineUrlState.VERIFY&&(lookupAttempts>=5||duplicateNeedsDecision))
     val protocolLabel get()=if(seedSubmission)"BT" else OfflineLink.parse(link)?.protocol?.name?:"URL"
     // Never put original URL/token or filename into the floating service preferences.
     val floatId get()="url:"+MessageDigest.getInstance("SHA-256").digest((key+"|"+attemptId.orEmpty()).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
@@ -48,7 +49,7 @@ class OfflineUrlQueue(context:Context){
     fun items(account:String):List<OfflineUrlItem> = synchronized(lock){
         database.urls(account)
     }
-    fun activeItems(account:String):List<OfflineUrlItem> = synchronized(lock){database.urls(account,activeOnly=true)}
+    fun activeItems(account:String):List<OfflineUrlItem> = synchronized(lock){database.urls(account,activeOnly=true).filter{it.active}}
     fun count(account:String):Int=synchronized(lock){database.urlCount(account)}
     private fun save(account:String,rows:List<OfflineUrlItem>){
         database.saveUrls(account,database.urls(account),rows)
@@ -82,7 +83,7 @@ class OfflineUrlQueue(context:Context){
         val row=OfflineUrlItem(parsed.original,key,parsed.name?:if(seed)"BT 种子" else parsed.protocol.name,cid,
             state=OfflineUrlState.VERIFY,detail=when(receipt.state){
                 OfflineSubmissionState.ACCEPTED->"服务器已接受，等待核实云端任务"
-                OfflineSubmissionState.DUPLICATE->"10008 任务已存在，等待关联"
+                OfflineSubmissionState.DUPLICATE->"115 提示任务已存在（10008）"
                 else->"提交结果未知，等待核验"
             },serverHash=receipt.serverHash,submittedAt=System.currentTimeMillis(),attemptId=UUID.randomUUID().toString(),seedSubmission=seed,requestedCid=cid,createdAt=System.currentTimeMillis(),duplicateReceipt=receipt.state==OfflineSubmissionState.DUPLICATE)
         // Legacy/direct submissions may target arbitrary user folders. Track only, do not auto-move.
@@ -107,7 +108,7 @@ class OfflineUrlQueue(context:Context){
         state=if(receipt.state==OfflineSubmissionState.REJECTED)OfflineUrlState.FAILED else OfflineUrlState.VERIFY,
         detail=when(receipt.state){
             OfflineSubmissionState.ACCEPTED->"服务器已接受所选种子文件，等待核验"
-            OfflineSubmissionState.DUPLICATE->"10008 任务已存在，等待关联"
+            OfflineSubmissionState.DUPLICATE->"115 提示任务已存在（10008）"
             OfflineSubmissionState.REJECTED->"种子提交失败"
             OfflineSubmissionState.UNKNOWN->"种子提交结果未知，等待核验"
         },serverHash=receipt.serverHash,duplicateReceipt=receipt.state==OfflineSubmissionState.DUPLICATE,nextLookupAt=0))
@@ -117,7 +118,7 @@ class OfflineUrlQueue(context:Context){
         save(account,rows.map{if(it==previous)next else it});true
     }
     fun recheck(account:String,row:OfflineUrlItem):Boolean=if(row.detail=="正在提交所选种子文件"&&row.nextLookupAt>System.currentTimeMillis())false else replace(account,row,row.copy(
-        state=OfflineUrlState.VERIFY,detail="等待重新核实云端任务",duplicateReceipt=row.duplicateReceipt||row.detail.contains("10008"),progress=null,lookupAttempts=0,nextLookupAt=0,freshAccepted=false,classificationPending=false))
+        state=OfflineUrlState.VERIFY,detail="等待重新核实云端任务",duplicateReceipt=row.duplicateReceipt||row.detail.contains("10008"),progress=null,lookupAttempts=0,nextLookupAt=0,manualDuplicateCheck=row.duplicateReceipt||row.detail.contains("10008"),freshAccepted=false,classificationPending=false))
     fun changeDestination(account:String,row:OfflineUrlItem,cid:String):Boolean{
         if(row.seedSubmission||row.state !in setOf(OfflineUrlState.QUEUED,OfflineUrlState.FAILED)||!DirectoryScope.validId(cid))return false
         return replace(account,row,row.copy(cid=cid,requestedCid=cid,explicitDestination=true,category=null,
@@ -134,7 +135,7 @@ class OfflineUrlQueue(context:Context){
         if(!row.mayRetry)return false // selected file indexes cannot be reconstructed from a magnet
         if(row.state==OfflineUrlState.COMPLETED)Ed2kHistory.get(app).restoreQueue(account,listOf(row))
         return replace(account,row,row.copy(
-            state=OfflineUrlState.QUEUED,cid=row.requestedCid?:row.cid,duplicateReceipt=false,lookupAttempts=0,nextLookupAt=0,serverHash=null,progress=null,detail="",dueAt=0,category=null,freshAccepted=false,classificationPending=false,resourceId=null,totalBytes=null,moveTarget=null,submittedAt=0,resourceParentId=null,attemptId=UUID.randomUUID().toString()))
+            state=OfflineUrlState.QUEUED,cid=row.requestedCid?:row.cid,duplicateReceipt=false,manualDuplicateCheck=false,lookupAttempts=0,nextLookupAt=0,serverHash=null,progress=null,detail="",dueAt=0,category=null,freshAccepted=false,classificationPending=false,resourceId=null,totalBytes=null,moveTarget=null,submittedAt=0,resourceParentId=null,attemptId=UUID.randomUUID().toString()))
     }
     companion object{
         private val lock=MagnetQueueDatabase.taskLock
@@ -205,13 +206,13 @@ class OfflineUrlWorker @AssistedInject constructor(
                 session.requireValid()
                 val next=when(receipt.state){
                     OfflineSubmissionState.ACCEPTED->verifying.copy(detail="服务器已接受，等待云端任务",serverHash=receipt.serverHash,freshAccepted=true)
-                    OfflineSubmissionState.DUPLICATE->verifying.copy(duplicateReceipt=true,detail="10008 任务已存在，等待关联",serverHash=receipt.serverHash)
+                    OfflineSubmissionState.DUPLICATE->verifying.copy(duplicateReceipt=true,detail="115 提示任务已存在（10008）",serverHash=receipt.serverHash)
                     OfflineSubmissionState.UNKNOWN->verifying.copy(detail="提交结果未知，等待核验",serverHash=receipt.serverHash)
                     OfflineSubmissionState.REJECTED->verifying.copy(state=OfflineUrlState.FAILED,detail="提交失败"+receipt.code?.let{" ($it)"}.orEmpty()+(if(receipt.message.contains("请验证账号"))" 请验证账号" else ""))
                 }
                 queue.replace(account,verifying,next)
             }
-            val pending=queue.items(account).filter{(it.state==OfflineUrlState.VERIFY||it.state==OfflineUrlState.DOWNLOADING)&&it.nextLookupAt<=System.currentTimeMillis()}.toMutableList()
+            val pending=queue.items(account).filter{!it.duplicateNeedsDecision&&(it.state==OfflineUrlState.VERIFY||it.state==OfflineUrlState.DOWNLOADING)&&it.nextLookupAt<=System.currentTimeMillis()}.toMutableList()
             if(pending.isEmpty()){classifyCompleted(account,queue);return@withLock if(queue.items(account).any{it.state==OfflineUrlState.QUEUED&&it.dueAt<=System.currentTimeMillis()})Result.retry() else Result.success()}
             // All three statuses, complete pagination, match original protocol identity or a trusted
             // receipt hash. Never infer identity from a file title, destination or ED2K hash alone.
@@ -239,7 +240,7 @@ class OfflineUrlWorker @AssistedInject constructor(
                         type==OfflineTaskType.DownloadingList->OfflineUrlState.DOWNLOADING
                         else->OfflineUrlState.VERIFY
                     }
-                    val next=row.copy(state=status,lookupAttempts=0,nextLookupAt=0,title=task.name.ifBlank{row.title},
+                    val next=row.copy(state=status,manualDuplicateCheck=false,lookupAttempts=0,nextLookupAt=0,title=task.name.ifBlank{row.title},
                         detail=if(row.cid.isNotBlank()&&task.wpPathId.isNotBlank()&&task.wpPathId!=row.cid)"云端实际目录与指定目录不同（保留原目录）" else "已关联云端任务",
                         serverHash=task.infoHash.ifBlank{row.serverHash.orEmpty()},
                         classificationPending=status==OfflineUrlState.COMPLETED&&!row.explicitDestination&&row.freshAccepted&&row.submittedAt>0&&task.addTime>0&&
@@ -312,6 +313,11 @@ class OfflineUrlWorker @AssistedInject constructor(
             for(row in pending){
                 val attempts=(row.lookupAttempts+1).coerceAtMost(20)
                 val ambiguous=(candidates[row.key]?.size?:0)>1
+                if(row.manualDuplicateCheck){
+                    val detail=if(ambiguous)"发现多个匹配任务，请手动确认" else "本轮核实未能关联云端任务"
+                    queue.replace(account,row,row.copy(duplicateReceipt=true,manualDuplicateCheck=false,detail=detail))
+                    continue
+                }
                 queue.replace(account,row,row.copy(lookupAttempts=attempts,duplicateReceipt=row.duplicateReceipt||row.detail.contains("10008"),
                     nextLookupAt=System.currentTimeMillis()+minOf(6*60*60_000L,30_000L*(1L shl minOf(attempts,10))),
                     detail=if(ambiguous)"发现多个匹配云端任务，待人工核实" else if(attempts>=5)"多次未找到对应云端任务，待人工核实" else row.detail))

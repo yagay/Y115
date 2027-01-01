@@ -111,10 +111,24 @@ class OfflineTaskActivity : ComponentActivity() {
 
         if(intent.action==Intent.ACTION_SEND)textToHandle=intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         val links=textToHandle.orEmpty().handleText().toList()
-        if(links.isNotEmpty()){
-            startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(this,links,intent.getStringExtra("cid"),external=true))
-        }else toastProvider.showToast("没有识别到有效离线链接")
-        finishAndRemoveTask()
+        if(links.isEmpty()){
+            toastProvider.showToast("没有识别到有效离线链接")
+            finishAndRemoveTask()
+            return
+        }
+        val cid=intent.getStringExtra("cid")
+        incomingJobs++
+        lifecycleScope.launch{
+            try{
+                kotlinx.coroutines.withTimeoutOrNull(5000L){github.zerorooot.nap511.y115.AccountRuntime.awaitReady()}
+                if(!github.zerorooot.nap511.y115.MagnetFloatService.showWorkbench(this@OfflineTaskActivity,links,cid)){
+                    startActivity(github.zerorooot.nap511.y115.MagnetActivity.intent(this@OfflineTaskActivity,links,cid,external=true))
+                }
+            }finally{
+                incomingJobs--
+                if(incomingJobs==0)finishAndRemoveTask()
+            }
+        }
     }
 
     private fun startOfflineTaskImmediately() {

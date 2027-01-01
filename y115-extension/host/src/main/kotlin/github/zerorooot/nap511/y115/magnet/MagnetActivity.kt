@@ -43,7 +43,7 @@ import kotlinx.coroutines.flow.collect
 import javax.inject.Inject
 
 @AndroidEntryPoint
-class MagnetActivity : ComponentActivity() {
+open class MagnetActivity : ComponentActivity() {
     @Inject lateinit var repo: FileRepository
     @Inject lateinit var settings: SettingsRepository
     @Inject lateinit var auth: github.zerorooot.nap511.data.repository.AuthRepository
@@ -63,7 +63,7 @@ class MagnetActivity : ComponentActivity() {
     private var historyPages by mutableIntStateOf(MagnetRoutePolicy.DEFAULT_HISTORY_PAGES)
     private var automaticCheckBlocked=false
     private var configReady by mutableStateOf(false)
-    private val externalMode by lazy { intent.getBooleanExtra("external", false) }
+    private val externalMode get() = this is OfflineWorkbenchActivity
     private var resumed by mutableStateOf(false)
     private var pendingNewLinks by mutableStateOf(emptyList<String>())
     private val parseQueue by lazy{MagnetParseQueue(applicationContext)}
@@ -138,7 +138,6 @@ class MagnetActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        if (externalMode) setTheme(github.zerorooot.nap511.R.style.Theme_TransparentNoAnimation)
         super.onCreate(savedInstanceState)
         directOffline=intent.getBooleanExtra("directOffline",false)
         ed2kHistoryTab=savedInstanceState?.getBoolean("ed2kHistoryTab")?:false
@@ -160,14 +159,7 @@ class MagnetActivity : ComponentActivity() {
             else savedInstanceState?.getString("input") ?: initialLinks.joinToString("\n")
         autoInputArmed=!externalMode&&savedInstanceState==null&&input.isNotBlank()
         if (externalMode) message = "正在初始化磁力解析…"
-        setContent { Y115Theme(settings) {
-            if (externalMode) {
-                androidx.compose.ui.window.Dialog(onDismissRequest = { finish() },
-                    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-                    Surface(Modifier.fillMaxWidth(0.94f).fillMaxHeight(0.90f), shape = MaterialTheme.shapes.extraLarge) { Screen() }
-                }
-            } else Screen()
-        } }
+        setContent { Y115Theme(settings) { Screen() } }
         lifecycleScope.launch {
             if(!AccountRuntime.awaitReady()){message="账号初始化失败或正在切换，请关闭后重试";configReady=true;return@launch}
             val state = settings.settingUiStateFlow.first { it.isLoaded }
@@ -254,10 +246,7 @@ class MagnetActivity : ComponentActivity() {
     }
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
-        if(!externalMode){
-            if(intent.getBooleanExtra("external",false))startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
-            return
-        }
+        if(!externalMode)return
         directOffline=intent.getBooleanExtra("directOffline",false)
         val incomingLinks=MagnetImportPayload.read(this,intent)
         if(intent.getBooleanExtra("overlayDetail",false)){
@@ -301,37 +290,16 @@ class MagnetActivity : ComponentActivity() {
     private suspend fun enqueueExternal(links:List<String>,targetCid:String?=null,delayMinutes:Long=0,direct:Boolean=false):Boolean{
         val cfg=settings.settingUiStateFlow.first{it.isLoaded}
         if(cfg.uid!=account||account.isBlank()||UserSessionManager.uid!=account)return false
-        val explicit=targetCid?.takeIf(DirectoryScope::validId)
         val uid=account
-        val existingUrls=withContext(Dispatchers.IO){OfflineUrlQueue(applicationContext).items(uid).map{it.key}.toSet()}
-        val uniqueLinks=withContext(Dispatchers.IO){links.filter{link->
-            val parsed=OfflineLink.parse(link)?:return@filter false
-            parsed.key !in existingUrls&&(parsed.protocol!=OfflineProtocol.MAGNET||parseQueue.findHash(uid,MagnetIdentity.hash(link))==null)
-        }}
-        val other=uniqueLinks.filter{OfflineLink.parse(it)?.protocol?.let{p->p!=OfflineProtocol.MAGNET||(direct&&!cfg.effectiveLtxOnly)}==true}
         directOffline=false
-        // Resolve each protocol independently before saving any task. Persist the selected CID
-        // so subsequent preference changes do not redirect existing queued downloads.
-        val grouped=other.groupBy{OfflineLink.parse(it)!!.protocol.name}
-        val targets=grouped.keys.associateWith{resolveOfflineDestination(applicationContext,repo,uid,cfg,it,explicit)}
-        val magnets=uniqueLinks.filterNot{it in other}
-        val magnetTarget=if(magnets.isNotEmpty())resolveOfflineDestination(applicationContext,repo,uid,cfg,"MAGNET",explicit).ifBlank{"0"} else "0"
-        if(other.isNotEmpty()){
-            val added=withContext(Dispatchers.IO){
-                check(UserSessionManager.uid==uid&&!AccountRuntime.switching.get()){"账号已切换"}
-                grouped.entries.sumOf{(protocol,items)->OfflineUrlQueue(applicationContext).enqueue(uid,items,targets.getValue(protocol),delayMinutes,explicit!=null)}
-            }
+        val (added,count)=enqueueOfflineWorkbenchLinks(applicationContext,repo,cfg,uid,links,targetCid,delayMinutes,direct)
+        if(added>0){
             ed2kHistoryTab=false
-            OfflineUrlQueue.schedule(applicationContext,uid)
             message="已加入 $added 条离线任务"
-        }
-        val count=withContext(Dispatchers.IO){
-            check(UserSessionManager.uid==uid&&!AccountRuntime.switching.get()){"账号已切换"}
-            parseQueue.enqueue(uid,magnets,magnetTarget,cfg.magnetAutoParse,explicit!=null,selectionOnly=true)
         }
         if(account!=uid||UserSessionManager.uid!=uid)return true
         refreshQueueView()
-        if(selectedQueueId==null&&other.isEmpty())message=if(count>0)"已加入 $count 条磁力任务" else "离线任务列表"
+        if(selectedQueueId==null&&added==0)message=if(count>0)"已加入 $count 条磁力任务" else "离线任务列表"
         if(parseQueue.hasPending(account)||parseQueue.hasWaitingLogin(account)||parseQueue.hasScheduledRetry(account)||parseQueue.hasRefresh(account)){
             try{MagnetParseQueue.schedule(applicationContext,account)}
             catch(e:CancellationException){throw e}catch(e:Exception){message="队列已保存，后台调度失败，请重试";UnifiedLog.event("magnet_queue","schedule_failed",error=e)}
@@ -469,12 +437,12 @@ class MagnetActivity : ComponentActivity() {
         }
         LaunchedEffect(account){
             while(account.isNotBlank()&&UserSessionManager.uid==account){
-                if(urlQueue.items(account).any{it.state in listOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)||it.classificationPending})
+                if(urlQueue.items(account).any{it.active||it.classificationPending})
                     OfflineUrlQueue.schedule(applicationContext,account)
                 delay(30_000)
             }
         }
-        val pending=remember(account,queueVersion){parseQueue.activeCount(account)}+urlRows.count{it.state in listOf(OfflineUrlState.QUEUED,OfflineUrlState.VERIFY,OfflineUrlState.DOWNLOADING)}
+        val pending=remember(account,queueVersion){parseQueue.activeCount(account)}+urlRows.count{it.active}
         var filter by remember(account){mutableStateOf(MagnetQueueFilter.read(this@MagnetActivity,account))}
         var protocolMenu by remember{mutableStateOf(false)}
         var directoryEdit by remember(account){mutableStateOf<OfflineUrlItem?>(null)}
@@ -752,7 +720,6 @@ class MagnetActivity : ComponentActivity() {
     private fun minimizePopup(){
         if(!externalMode||!isTaskRoot){message="当前窗口不能独立折叠";return}
         MagnetPopupSession.set(this,true)
-        MagnetFloatService.clearReturnToOverlayList()
         MagnetFloatService.show(this)
         if(moveTaskToBack(true)){MagnetFloatService.setListVisible(false)}
         else{MagnetPopupSession.set(this,false);message="暂时无法折叠窗口"}
@@ -1584,7 +1551,7 @@ class MagnetActivity : ComponentActivity() {
             else if(externalMode&&selectedQueueId==null)minimizePopup()
             else if(!externalMode&&viewing && !busy) closeResource()
             else finish()
-        },dialog=externalMode,actions={
+        },actions={
             if(externalMode&&selectedQueueId!=null)TextButton(
                 enabled=!busy&&account.isNotBlank()&&UserSessionManager.uid==account&&selectedTask?.pending!=true,
                 onClick={requestClearViewed()}){Text("清除任务")}
@@ -1911,12 +1878,16 @@ class MagnetActivity : ComponentActivity() {
         fun resumeIntent(context:Context)=intent(context,emptyList(),external=true)
         fun queueItemIntent(context:Context,account:String,id:String)=resumeIntent(context)
             .putExtra("overlayDetail",true).putExtra("queueAccount",account).putExtra("queueItem",id)
-        fun intent(context: Context, links: List<String>, cid: String? = null, external: Boolean = false) = Intent(context, MagnetActivity::class.java)
-            .putExtra("external", external)
+        fun intent(context: Context, links: List<String>, cid: String? = null, external: Boolean = false) = Intent(
+            context, if(external) OfflineWorkbenchActivity::class.java else MagnetActivity::class.java
+        )
             .apply {
                 MagnetImportPayload.put(context,this,links)
                 if (cid != null) putExtra("cid", cid)
-                if(external)addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                if(external)addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
     }
 }
+
+/** The offline workbench has its own task so it can fold independently of magnet tools. */
+class OfflineWorkbenchActivity : MagnetActivity()

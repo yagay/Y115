@@ -27,7 +27,7 @@ fun OfflineUrlTaskCard(row:OfflineUrlItem,showCategory:Boolean,downloaded:Boolea
                         if(row.state!=OfflineUrlState.QUEUED)
                             DropdownMenuItem(text={Text("重新核实云端任务")},onClick={menu=false;onRecheck()})
                         if(row.mayRetry)
-                            DropdownMenuItem(text={Text("重新提交")},onClick={menu=false;onRetry()})
+                            DropdownMenuItem(text={Text(if(row.duplicateNeedsDecision)"重新下载" else "重新提交")},onClick={menu=false;onRetry()})
                         if(!row.seedSubmission&&row.state in listOf(OfflineUrlState.QUEUED,OfflineUrlState.FAILED))
                             DropdownMenuItem(text={Text("更改目标目录")},onClick={menu=false;onChangeTarget()})
                         if(row.state in listOf(OfflineUrlState.QUEUED,OfflineUrlState.COMPLETED,OfflineUrlState.FAILED))
@@ -35,7 +35,7 @@ fun OfflineUrlTaskCard(row:OfflineUrlItem,showCategory:Boolean,downloaded:Boolea
                     }
                 }
             }
-            Text(protocol+" · "+(if(row.state==OfflineUrlState.COMPLETED)"云端已完成" else row.state.label)+
+            Text(protocol+" · "+(if(row.state==OfflineUrlState.COMPLETED)"云端已完成" else if(row.duplicateNeedsDecision)"任务已存在（10008）" else row.state.label)+
                 (if(showCategory)row.category?.let{" · "+it}.orEmpty() else ""))
             if(row.seedSubmission)Text("所选种子文件 · 重新提交需重新选择种子",style=MaterialTheme.typography.bodySmall)
             if(downloaded)Text("本地已下载历史",style=MaterialTheme.typography.bodySmall)
@@ -43,7 +43,7 @@ fun OfflineUrlTaskCard(row:OfflineUrlItem,showCategory:Boolean,downloaded:Boolea
                 LinearProgressIndicator(progress={percent/100f},modifier=Modifier.fillMaxWidth())
                 Text("$percent%")
             }
-            if(row.detail.isNotBlank())Text(row.detail,style=MaterialTheme.typography.bodySmall)
+            if(row.detail.isNotBlank()&&!(row.duplicateNeedsDecision&&row.detail.contains("10008")))Text(row.detail,style=MaterialTheme.typography.bodySmall)
             if(row.state==OfflineUrlState.COMPLETED){
                 Text("云端完成不代表文件当前可用",style=MaterialTheme.typography.bodySmall)
                 Button(onClick=onOpen,modifier=Modifier.fillMaxWidth()){Text("核实并打开下载文件")}
