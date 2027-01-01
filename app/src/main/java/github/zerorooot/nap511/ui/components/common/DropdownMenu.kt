@@ -70,6 +70,7 @@ enum class MenuItemAction(
     OFFLINE_CID("设为离线", Icons.Outlined.DownloadForOffline),
     CLASSIFY_FOLDER("重新分类", Icons.Outlined.AutoFixHigh),
     MAGNET_INFO("磁力信息", Icons.Outlined.FindInPage),
+    ED2K_INFO("电驴信息", Icons.Outlined.FindInPage),
     UNZIP_FILE("解压文件", Icons.Outlined.FolderZip),
     FORCE_OPEN("强行打开", Icons.AutoMirrored.Outlined.OpenInNew),
     ARIA2_DOWNLOAD("下载文件", Icons.Outlined.Download),
@@ -187,6 +188,7 @@ fun FileMoreMenu(
         MenuItemAction.RENAME_FILE,
         MenuItemAction.FILE_INFO,
         MenuItemAction.MAGNET_INFO,
+        MenuItemAction.ED2K_INFO,
         MenuItemAction.FORCE_OPEN,
         if (isZip) MenuItemAction.UNZIP_FILE else null,
         if (isPinned) MenuItemAction.UN_TOP_FILE else MenuItemAction.TOP_FILE,
@@ -211,6 +213,7 @@ fun FolderMoreMenu(
         MenuItemAction.OFFLINE_CID,
         MenuItemAction.FILE_INFO,
         MenuItemAction.MAGNET_INFO,
+        MenuItemAction.ED2K_INFO,
         if (isPinned) MenuItemAction.UN_TOP_FILE else MenuItemAction.TOP_FILE,
         if (isStar) MenuItemAction.UN_STAR_FILE else MenuItemAction.STAR_FILE,
         MenuItemAction.DELETE_FILE

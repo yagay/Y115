@@ -25,6 +25,16 @@ fun OfflineUrlPanel(account:String,modifier:Modifier=Modifier,showCategory:Boole
         }
     }
     var filter by remember(account){mutableStateOf<OfflineUrlState?>(null)}
+    var protocolFilter by remember(account){mutableStateOf<OfflineProtocol?>(null)}
+    var protocolMenu by remember(account){mutableStateOf(false)}
+    val protocolRows=rows.filter{protocolFilter==null||OfflineLink.parse(it.link)?.protocol==protocolFilter}
+    val historyVersion by Ed2kHistory.changes.collectAsState()
+    val downloaded by produceState(emptySet<String>(),account,historyVersion){
+        value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+            Ed2kHistory.get(context).restoreQueue(account,queue.items(account))
+            Ed2kHistory.get(context).entries(account).map{it.key}.toSet()
+        }
+    }
     var retry by remember(account){mutableStateOf<OfflineUrlItem?>(null)}
     var menu by remember(account){mutableStateOf<String?>(null)}
     Column(modifier){
@@ -34,14 +44,22 @@ fun OfflineUrlPanel(account:String,modifier:Modifier=Modifier,showCategory:Boole
         }
         val choices=listOf(null)+OfflineUrlState.entries
         Row(Modifier.fillMaxWidth()){
+            Box{
+                TextButton(onClick={protocolMenu=true}){Text(protocolFilter?.name?:"全部协议")}
+                DropdownMenu(expanded=protocolMenu,onDismissRequest={protocolMenu=false}){
+                    (listOf<OfflineProtocol?>(null)+OfflineProtocol.entries).forEach{p->
+                        DropdownMenuItem(text={Text(p?.name?:"全部协议")},onClick={protocolFilter=p;protocolMenu=false})
+                    }
+                }
+            }
             var filterMenu by remember{mutableStateOf(false)}
             TextButton(onClick={filterMenu=true}){Text("筛选："+(filter?.label?:"全部"))}
             DropdownMenu(expanded=filterMenu,onDismissRequest={filterMenu=false}){
-                choices.forEach{f->DropdownMenuItem(text={Text((f?.label?:"全部")+" (${rows.count{f==null||it.state==f}})")},onClick={filter=f;filterMenu=false})}
+                choices.forEach{f->DropdownMenuItem(text={Text((f?.label?:"全部")+" (${protocolRows.count{f==null||it.state==f}})")},onClick={filter=f;filterMenu=false})}
             }
         }
         LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            items(rows.filter{filter==null||it.state==filter}.asReversed(),key={it.key}){row->
+            items(protocolRows.filter{filter==null||it.state==filter}.asReversed(),key={it.key}){row->
                 val protocol=OfflineLink.parse(row.link)?.protocol?.name.orEmpty()
                 Card(Modifier.fillMaxWidth()){
                     Column(Modifier.padding(12.dp)){
@@ -57,6 +75,7 @@ fun OfflineUrlPanel(account:String,modifier:Modifier=Modifier,showCategory:Boole
                             }
                         }
                         Text(protocol+" · "+row.state.label+(if(showCategory)row.category?.let{" · "+it}.orEmpty() else ""))
+                        if(row.key in downloaded)Text("电驴 · 本地已下载历史",style=MaterialTheme.typography.bodySmall)
                         row.progress?.let{percent->
                             LinearProgressIndicator(progress={percent/100f},modifier=Modifier.fillMaxWidth())
                             Text("$percent%")

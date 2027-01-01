@@ -518,6 +518,12 @@ fun FileScreen(
             }},confirmButton={TextButton(enabled=!categoryBusy,onClick={categoryFolder=null}){Text("关闭")}})
     }
 
+    var ed2kInfoFile by remember(settingUiState.uid){mutableStateOf<FileBean?>(null)}
+    ed2kInfoFile?.let{bean->
+        androidx.compose.runtime.key(settingUiState.uid,bean.uniqueId){
+            github.zerorooot.nap511.y115.Ed2kFileInfoDialog(settingUiState.uid,bean,onDismiss={ed2kInfoFile=null})
+        }
+    }
     var magnetInfoFile by remember(settingUiState.uid){mutableStateOf<FileBean?>(null)}
     var magnetInfoRows by remember(settingUiState.uid){mutableStateOf<List<PreviewStore.ReverseMagnet>>(emptyList())}
     var magnetInfoBusy by remember(settingUiState.uid){mutableStateOf(false)}
@@ -837,6 +843,7 @@ fun FileScreen(
             canClassify = ::canClassify,
             onClassify = { openCategoryChooser(it) },
             onMagnetInfo = { showMagnetInfo(it) },
+            onEd2kInfo = { ed2kInfoFile=it },
             onLoadImage = { fileBean ->
                 fileViewModel.getImage(fileBean)
             })

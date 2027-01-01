@@ -33,7 +33,8 @@ data class OfflineUrlItem(
 /** Account-local queue; persist VERIFY before the network mutation to prevent
  * unattended re-submission after process death or ambiguous HTTP failure. */
 class OfflineUrlQueue(context:Context){
-    private val prefs=context.applicationContext.getSharedPreferences("y115_offline_url_queue",0)
+    private val app=context.applicationContext
+    private val prefs=app.getSharedPreferences("y115_offline_url_queue",0)
     private val gson=Gson()
     fun items(account:String):List<OfflineUrlItem> = synchronized(lock){
         if(account.isBlank())emptyList() else gson.fromJson<List<OfflineUrlItem>>(prefs.getString(account,"[]"),
@@ -58,8 +59,11 @@ class OfflineUrlQueue(context:Context){
         if(previous !in rows)return@synchronized false
         save(account,rows.map{if(it==previous)next else it});true
     }
-    fun retry(account:String,row:OfflineUrlItem)=replace(account,row,row.copy(
-        state=OfflineUrlState.QUEUED,serverHash=null,progress=null,detail="",dueAt=0,category=null,freshAccepted=false,classificationPending=false,resourceId=null,totalBytes=null,moveTarget=null,submittedAt=0))
+    fun retry(account:String,row:OfflineUrlItem):Boolean{
+        if(row.state==OfflineUrlState.COMPLETED)Ed2kHistory.get(app).restoreQueue(account,listOf(row))
+        return replace(account,row,row.copy(
+            state=OfflineUrlState.QUEUED,serverHash=null,progress=null,detail="",dueAt=0,category=null,freshAccepted=false,classificationPending=false,resourceId=null,totalBytes=null,moveTarget=null,submittedAt=0))
+    }
     companion object{
         private val lock=Any()
         internal val workerMutex=Mutex()
@@ -88,6 +92,7 @@ class OfflineUrlWorker @AssistedInject constructor(
         if(account.isBlank()||UserSessionManager.uid!=account||UserSessionManager.cookie.isBlank())return@withLock Result.success()
         val queue=OfflineUrlQueue(applicationContext)
         try{
+            Ed2kHistory.get(applicationContext).restoreQueue(account,queue.items(account))
             val session=SessionGuard.capture(account)
             settings.settingUiStateFlow.first{it.isLoaded&&it.uid==account}
             // Do not let a newly submitted task erase or move an existing remote download.
@@ -137,7 +142,7 @@ class OfflineUrlWorker @AssistedInject constructor(
             session.requireValid()
 
             var legacyIncomplete=sign.isBlank()
-            fun associate(tasks:List<OfflineTask>,type:OfflineTaskType){
+            suspend fun associate(tasks:List<OfflineTask>,type:OfflineTaskType){
                 val iterator=pending.iterator()
                 while(iterator.hasNext()){
                     val row=iterator.next()
@@ -156,9 +161,29 @@ class OfflineUrlWorker @AssistedInject constructor(
                             DirectoryScope.validId(task.fileId)&&task.fileId!="0",
                         resourceId=task.fileId.takeIf{it.isNotBlank()},totalBytes=task.size.takeIf{it>=0},
                         progress=if(status==OfflineUrlState.COMPLETED)100 else task.percentDone.takeIf{it.isFinite()&&it>=0}?.coerceIn(0.0,100.0)?.toInt())
+                    if(status==OfflineUrlState.COMPLETED)
+                        Ed2kHistory.get(applicationContext).remember(account,row.link,task.fileId,task.wpPathId)
                     queue.replace(account,row,next)
                     UnifiedLog.event("offline","linked_"+status.name)
                     iterator.remove()
+                    // For newly created single-file ED2K tasks, 115 may return a task
+                    // folder as file_id. Verify its exact scope and sole child before
+                    // linking the child's stable file ID. Never infer old folder contents.
+                    if(next.classificationPending&&OfflineLink.parse(row.link)?.protocol==OfflineProtocol.ED2K&&task.fileId!=task.wpPathId){
+                        try{
+                            val page=repo.getFiles(task.fileId,limit=2,fcMix=1)
+                            session.requireValid()
+                            val file=page.fileBeanList.singleOrNull()
+                            val parsed=OfflineLink.parse(row.link)
+                            if(page.isSuccess&&page.count==1&&DirectoryScope.matches(task.fileId,page.cid,page.path.lastOrNull()?.cid)&&
+                                file!=null&&DirectoryScope.validId(file.fileId)&&file.fileId!="0"&&file.fileId!=task.fileId&&
+                                DirectoryScope.fileBelongs(task.fileId,file.parentId,file.categoryId)&&
+                                parsed!=null&&parsed.name==file.name&&parsed.size==file.size.toLongOrNull()){
+                                Ed2kHistory.get(applicationContext).remember(account,row.link,file.fileId,task.fileId)
+                            }
+                        }catch(e:CancellationException){throw e}
+                        catch(e:Exception){UnifiedLog.event("offline","ed2k_child_verify_deferred",error=e)}
+                    }
                 }
             }
             for(type in listOf(OfflineTaskType.DownloadingList,OfflineTaskType.CompletedList,OfflineTaskType.FailedList)){
@@ -279,5 +304,5 @@ fun offlineRules(json:String):List<OfflineClassificationRule> =
 internal fun matches(row:OfflineUrlItem,task:OfflineTask):Boolean{
     val remote=OfflineLink.parse(task.url)
     if(remote!=null)return remote.key==row.key
-    return !row.serverHash.isNullOrBlank()&&row.serverHash.equals(task.infoHash,true)
+    return task.url.isBlank()&&!row.serverHash.isNullOrBlank()&&row.serverHash.equals(task.infoHash,true)
 }

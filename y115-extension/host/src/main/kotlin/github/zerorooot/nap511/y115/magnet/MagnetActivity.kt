@@ -66,6 +66,7 @@ class MagnetActivity : ComponentActivity() {
     private var pendingNewLinks by mutableStateOf(emptyList<String>())
     private val parseQueue by lazy{MagnetParseQueue(applicationContext)}
     private var genericTab by mutableStateOf(false)
+    private var ed2kHistoryTab by mutableStateOf(false)
     private var directOffline by mutableStateOf(false)
     private var queueVersion by mutableStateOf(0L)
     private fun refreshQueueView(){queueVersion=MagnetParseQueue.changes.value}
@@ -126,6 +127,7 @@ class MagnetActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         directOffline=intent.getBooleanExtra("directOffline",false)
         genericTab=savedInstanceState?.getBoolean("genericTab")?:directOffline
+        ed2kHistoryTab=savedInstanceState?.getBoolean("ed2kHistoryTab")?:false
         overlayDetail=externalMode&&intent.getBooleanExtra("overlayDetail",false)
         pendingOverlayItem=savedInstanceState?.getString("selectedQueueId")?:intent.getStringExtra("queueItem")
         PreviewUse.screenOpened()
@@ -186,6 +188,7 @@ class MagnetActivity : ComponentActivity() {
     }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("genericTab",genericTab)
+        outState.putBoolean("ed2kHistoryTab",ed2kHistoryTab)
         outState.putString("selectedQueueId",selectedQueueId?:pendingOverlayItem)
         outState.putString("expectedSeedHash",expectedSeedHash)
         outState.putString("input", input.take(50000))
@@ -255,6 +258,7 @@ class MagnetActivity : ComponentActivity() {
         if(other.isNotEmpty()){
             val added=withContext(Dispatchers.IO){OfflineUrlQueue(applicationContext).enqueue(uid,other,target)}
             genericTab=true
+            ed2kHistoryTab=false
             OfflineUrlQueue.schedule(applicationContext,uid)
             message="已加入 $added 条其他离线任务"
         }
@@ -1331,11 +1335,14 @@ class MagnetActivity : ComponentActivity() {
                 if(externalMode&&selectedQueueId==null&&configReady&&account.isNotBlank()&&UserSessionManager.uid==account){
                     val cfg by settings.settingUiStateFlow.collectAsState()
                     Row(Modifier.fillMaxWidth()){
-                        FilterChip(selected=!genericTab,onClick={genericTab=false},label={Text("磁力 / BT")})
-                        Spacer(Modifier.width(8.dp))
-                        FilterChip(selected=genericTab,onClick={genericTab=true},label={Text("通用离线")})
+                        FilterChip(selected=!genericTab&&!ed2kHistoryTab,onClick={genericTab=false;ed2kHistoryTab=false},label={Text("磁力 / BT")})
+                        Spacer(Modifier.width(4.dp))
+                        FilterChip(selected=genericTab&&!ed2kHistoryTab,onClick={genericTab=true;ed2kHistoryTab=false},label={Text("通用离线")})
+                        Spacer(Modifier.width(4.dp))
+                        FilterChip(selected=ed2kHistoryTab,onClick={ed2kHistoryTab=true},label={Text("电驴历史")})
                     }
-                    if(genericTab) OfflineUrlPanel(account,Modifier.weight(1f),cfg.offlineClassificationEnabled)
+                    if(ed2kHistoryTab) key(account){Ed2kHistoryPanel(account,repo,Modifier.weight(1f),::openDownloadLocation)}
+                    else if(genericTab) key(account){OfflineUrlPanel(account,Modifier.weight(1f),cfg.offlineClassificationEnabled)}
                     else QueueList()
                 }else if (externalMode && !viewing) {
                     // Keep one chooser surface throughout initialization, lookup and failure.

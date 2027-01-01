@@ -15,6 +15,17 @@ class OfflineQueuePolicyTest {
         assertEquals(a,OfflineLink.parse(a)?.original)
         assertNull(OfflineLink.parse("ed2k://|file|a|0|bad|/"))
     }
+    @Test fun ed2kHistoryIdentityIsIndependentOfMagnetAndSize(){
+        val hash="a".repeat(32)
+        val first=Ed2kHistoryPolicy.identity("ed2k://|file|same|100|$hash|/")!!
+        assertNotEquals(first.key,Ed2kHistoryPolicy.identity("ed2k://|file|same|101|$hash|/")!!.key)
+        assertNull(Ed2kHistoryPolicy.identity(a))
+        assertNull(Ed2kHistoryPolicy.identity("https://example.org/same"))
+        assertTrue(Ed2kHistoryPolicy.canBind("123","456"))
+        assertFalse(Ed2kHistoryPolicy.canBind("456","456"))
+        assertFalse(Ed2kHistoryPolicy.canBind("0","456"))
+        assertFalse(Ed2kHistoryPolicy.canBind("","456"))
+    }
     @Test fun urlQueryAndMagnetMetadataArePreserved(){
         val url="https://example.org/a;b?x=1&dn=a%2Bb&token=xyz"
         val magnet=a+"&dn=test&tr=http%3A%2F%2Fexample.org"

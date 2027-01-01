@@ -113,6 +113,11 @@ class DefaultFileRepository @Inject constructor(
         val session=github.zerorooot.nap511.y115.SessionGuard.capture(uid)
         val result=CloudReadCoordinator.read(uid){offlineApi.allTaskList(page)}
         session.requireValid()
+        if(result.state)withContext(Dispatchers.IO){
+            session.requireValid()
+            val ed2k=result.tasks.filter{it.status==2&&it.url.startsWith("ed2k:",true)}
+            if(ed2k.isNotEmpty())github.zerorooot.nap511.y115.MagnetIndex.cacheCloudTasks(uid,OfflineTaskType.CompletedList,ed2k)
+        }
         return result
     }
 

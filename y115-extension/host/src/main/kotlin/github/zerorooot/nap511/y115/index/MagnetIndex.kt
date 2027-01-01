@@ -277,6 +277,7 @@ class MagnetIndex private constructor(private val app: Context) : SQLiteOpenHelp
     data class CloudHistoryRow(val task:github.zerorooot.nap511.data.model.OfflineTask,val type:github.zerorooot.nap511.data.model.OfflineTaskType,val seen:Long)
     fun saveCloudHistory(account:String,type:github.zerorooot.nap511.data.model.OfflineTaskType,tasks:List<github.zerorooot.nap511.data.model.OfflineTask>):Int{
         if(account.isBlank())return 0
+        Ed2kHistory.get(app).rememberTasks(account,type,tasks)
         val db=writableDatabase
         var added=0
         val now=System.currentTimeMillis()

@@ -132,6 +132,7 @@ fun FileCellItem(
                     MenuItemAction.RENAME_FILE -> itemActions.onRename.invoke(fileBean)
                     MenuItemAction.CLASSIFY_FOLDER -> itemActions.onClassify(fileBean)
                     MenuItemAction.MAGNET_INFO -> itemActions.onMagnetInfo(fileBean)
+                    MenuItemAction.ED2K_INFO -> itemActions.onEd2kInfo(fileBean)
                     MenuItemAction.OFFLINE_CID -> itemActions.onSetOfflineCid.invoke(fileBean)
                     MenuItemAction.FILE_INFO -> itemActions.onFileInfo.invoke(fileBean)
                     MenuItemAction.ARIA2_DOWNLOAD -> itemActions.onAria2Download.invoke(fileBean)

@@ -353,7 +353,8 @@ data class FileItemActions(
     val onLoadImage: ((FileBean) -> Unit)? = null,
     val canClassify: (FileBean) -> Boolean = { false },
     val onClassify: (FileBean) -> Unit = {},
-    val onMagnetInfo: (FileBean) -> Unit = {}
+    val onMagnetInfo: (FileBean) -> Unit = {},
+    val onEd2kInfo: (FileBean) -> Unit = {}
 )
 
 /**
