@@ -7,7 +7,7 @@ kotlin {
     sourceSets {
         main {
             kotlin.srcDirs("../../y115-api/src/main/kotlin", "../../y115-extension/src/main/kotlin")
-            kotlin.include("**/MagnetFilter.kt", "**/MagnetIdentity.kt", "**/MagnetTitlePolicy.kt", "**/TempCategoryPolicy.kt", "**/DownloadRangePolicy.kt", "**/TorrentInfoHash.kt", "**/UploadStreamPolicy.kt", "**/UploadFingerprint.kt", "**/VerifiedUploadSource.kt", "**/ExpiringCache.kt", "**/SelectionPolicy.kt", "**/OfflineQueuePolicy.kt", "**/OfflineLink.kt", "**/OfflineClassificationRule.kt", "**/DirectoryScope.kt", "**/MagnetRoutePolicy.kt", "**/OpenAuthorizationPolicy.kt", "**/LogSafety.kt", "**/QualityPolicy.kt", "**/MediaInfoPolicy.kt", "**/DhtMetadataPolicy.kt", "**/MagnetParsePriority.kt", "**/MagnetTaskPolicy.kt", "**/FolderSizeFilter.kt", "**/FileFilterPolicy.kt")
+            kotlin.include("**/MagnetFilter.kt", "**/MagnetIdentity.kt", "**/MagnetTitlePolicy.kt", "**/TempCategoryPolicy.kt", "**/DownloadRangePolicy.kt", "**/TorrentInfoHash.kt", "**/UploadStreamPolicy.kt", "**/UploadFingerprint.kt", "**/VerifiedUploadSource.kt", "**/ExpiringCache.kt", "**/SelectionPolicy.kt", "**/OfflineQueuePolicy.kt", "**/OfflineLink.kt", "**/Ed2kHistoryPolicy.kt", "**/OfflineClassificationRule.kt", "**/DirectoryScope.kt", "**/MagnetRoutePolicy.kt", "**/OpenAuthorizationPolicy.kt", "**/LogSafety.kt", "**/QualityPolicy.kt", "**/MediaInfoPolicy.kt", "**/DhtMetadataPolicy.kt", "**/MagnetParsePriority.kt", "**/MagnetTaskPolicy.kt", "**/FolderSizeFilter.kt", "**/FileFilterPolicy.kt")
         }
         test {
             kotlin.srcDirs("../../y115-api/src/test/kotlin", "../../y115-extension/src/test/kotlin")

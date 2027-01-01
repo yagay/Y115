@@ -862,7 +862,8 @@ fun FileScreen(
         imageLoader,
         clipboardManager,
         scope,
-        context
+        context,
+        settingUiState.uid
     ) {
         fileContentActions()
     }
